@@ -40,19 +40,31 @@ var screens = []screen{
 	{"logs-k", []tea.Msg{key("8"), key("k")}},
 	{"logs-entry", []tea.Msg{key("8"), key("k"), key("k"), special(tea.KeyEnter)}},
 	{"config", []tea.Msg{key("4")}},
-	{"config-inherited", []tea.Msg{key("4"), key("j"), key("j")}},
-	{"config-pick", []tea.Msg{key("4"), special(tea.KeyEnter)}},
-	{"config-level", []tea.Msg{key("4"), special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter)}},
-	{"config-confirm", []tea.Msg{key("4"), special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter)}},
-	{"config-saved", []tea.Msg{key("4"), special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter), special(tea.KeyEnter)}},
-	{"config-reset", []tea.Msg{key("4"), key("j"), key("j"), key("j"), key("x")}},
+	{"config-workspace", inScope("Documents")},
+	{"config-next", inScope("Documents", key("n"), key("n"))},
+	{"config-inherited", inScope("Documents", key("j"), key("j"))},
+	{"config-pick", inScope("Documents", special(tea.KeyEnter))},
+	{"config-level", inScope("Documents", special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter))},
+	{"config-confirm", inScope("Documents", special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter))},
+	{"config-saved", inScope("Documents", special(tea.KeyEnter), key("s"), key("o"), key("n"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter), special(tea.KeyEnter))},
+	{"config-reset", inScope("Documents", key("j"), key("j"), key("j"), key("x"))},
 	{"config-find", []tea.Msg{key("4"), key("/")}},
-	{"config-broken", []tea.Msg{key("4"), key("]")}},
-	{"config-newfile", []tea.Msg{key("4"), key("]"), key("]"), special(tea.KeyEnter), key("o"), key("p"), key("u"), key("s"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter)}},
+	{"config-broken", inScope("projects/zdx")},
+	{"config-newfile", inScope("example-app", special(tea.KeyEnter), key("o"), key("p"), key("u"), key("s"), special(tea.KeyEnter), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter))},
 	{"transcript", []tea.Msg{special(tea.KeyEnter)}},
 	{"tooldetail", []tea.Msg{special(tea.KeyEnter), key("p"), key("p"), special(tea.KeyEnter)}},
 	{"trajectory", []tea.Msg{special(tea.KeyEnter), key("i")}},
 	{"help", []tea.Msg{key("?")}},
+}
+
+// inScope opens the Config tab, picks the first workspace the filter
+// matches, then runs more.
+func inScope(filter string, more ...tea.Msg) []tea.Msg {
+	steps := []tea.Msg{key("4"), key("/")}
+	for _, r := range filter {
+		steps = append(steps, key(string(r)))
+	}
+	return append(append(steps, special(tea.KeyEnter)), more...)
 }
 
 // capture builds a model on scenario at w×h, runs steps, and returns the
@@ -192,6 +204,9 @@ var golden = []struct {
 	{fixture.Full, 120, 34, "config"},
 	{fixture.Full, 80, 24, "config"},
 	{fixture.Full, 60, 16, "config"},
+	{fixture.Full, 120, 34, "config-workspace"},
+	{fixture.Full, 80, 24, "config-workspace"},
+	{fixture.Full, 120, 34, "config-next"},
 	{fixture.Full, 120, 34, "config-pick"},
 	{fixture.Full, 120, 34, "config-confirm"},
 	{fixture.Full, 120, 34, "config-reset"},

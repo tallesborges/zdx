@@ -74,9 +74,9 @@ type configTab struct {
 }
 
 func (t *configTab) set(v data.Workspaces) {
-	keep, had := "", false
+	keep, keepGlobal, had := "", false, false
 	if s := t.scope(); s != nil {
-		keep, had = s.root, true
+		keep, keepGlobal, had = s.root, s.global, true
 	}
 	t.data = &v
 	t.scopes = t.scopes[:0]
@@ -90,9 +90,11 @@ func (t *configTab) set(v data.Workspaces) {
 		}
 		t.scopes = append(t.scopes, configScope{name: w.Name, root: w.Root, current: w.Current, file: file, hasFile: w.HasOverlay || w.OverlayIsGlobal, err: w.Error, settings: w.Settings})
 	}
+	// The tab opens on the global config; a workspace is shown only after
+	// the picker selects it.
 	t.index = 0
 	for i, s := range t.scopes {
-		if (had && s.root == keep) || (!had && s.current) {
+		if (had && s.root == keep && s.global == keepGlobal) || (!had && s.global) {
 			t.index = i
 			break
 		}
@@ -142,17 +144,44 @@ func (t *configTab) selectedRow() *configRow {
 	return nil
 }
 
-func (t *configTab) cycle(up bool) {
-	if len(t.scopes) == 0 {
+// showScope shows scope i from the top of its list.
+func (t *configTab) showScope(i int) {
+	if i != t.index {
+		t.index, t.list, t.view = i, listState{}, listState{}
+	}
+}
+
+// nextOverride selects the next (or previous) setting this scope's own file
+// sets, wrapping around, or says why there is none.
+func (t *configTab) nextOverride(forward bool) {
+	s := t.scope()
+	if s == nil || s.err != nil {
 		return
 	}
-	n := len(t.scopes)
-	if up {
-		t.index = (t.index + 1) % n
-	} else {
-		t.index = (t.index + n - 1) % n
+	n, known := s.setHereCount()
+	switch {
+	case !known:
+		t.notice, t.noticeBad = "the engine service does not say which settings this file sets", true
+		return
+	case n == 0:
+		t.notice, t.noticeBad = "nothing to jump to: "+s.relFile()+" sets no setting", true
+		return
 	}
-	t.list, t.view = listState{}, listState{}
+	rows := t.rows()
+	total := len(rows)
+	for step := 1; step <= total; step++ {
+		i := (t.list.selected + step) % total
+		if !forward {
+			i = (t.list.selected - step + 2*total) % total
+		}
+		if rows[i].mode < 0 {
+			if here, _ := setHere(rows[i].setting); here {
+				t.list.selected = i
+				t.list.remember(t.ids())
+				return
+			}
+		}
+	}
 }
 
 // clearFeedback drops the last action's notice and saved mark: they last
@@ -181,6 +210,32 @@ func (s *configScope) setHereCount() (n int, ok bool) {
 		}
 	}
 	return n, true
+}
+
+// overridesText counts what the scope's own file sets: a workspace's
+// overrides, or how many settings the global file sets. It is "" when
+// unknown.
+func (s *configScope) overridesText() string {
+	n, known := s.setHereCount()
+	switch {
+	case s.err != nil || !known:
+		return ""
+	case s.global:
+		return dim.Render(fmt.Sprintf("%d set", n))
+	case n == 0:
+		return dim.Render("no overrides")
+	}
+	return accent.Bold(true).Render("● " + count(n, "override", "overrides"))
+}
+
+// overrides is how many settings a workspace's own file overrides; 0 for
+// the global scope, a broken config, or a service that does not say.
+func (s *configScope) overrides() int {
+	if s.global || s.err != nil {
+		return 0
+	}
+	n, _ := s.setHereCount()
+	return n
 }
 
 // relFile is the scope's file relative to its root, or with ~ when it lies
@@ -438,35 +493,36 @@ func (m *Model) renderConfig(width, h int) []string {
 	return out
 }
 
-// configHead is the scope strip, the scope's path and file, and the lines
-// that need attention: a config that does not load, the last action.
+// configHead names the one scope shown (the only scope name on screen, so
+// it cannot be read as another), its path, the file an edit writes, how
+// many settings that file sets, and the lines that need attention: a
+// config that does not load, the last action.
 func (m *Model) configHead(width int) []string {
 	t := &m.config
 	s := t.scope()
-	right := dim.Render(fmt.Sprintf("%d/%d ", t.index+1, len(t.scopes)))
-	left := " " + bold.Render("Config") + " " + t.scopeStrip(width-ansi.StringWidth(right)-10)
+	right := keyStyle.Render("/") + dim.Render(" switch workspace ")
+	left := " " + bold.Render("Config") + "  " + chipStyle.Render(" "+s.name+" ") + "  "
+	if s.global {
+		left += dim.Render("every workspace inherits it")
+	} else {
+		left += muted.Render(tildePath(s.root))
+		if s.current {
+			left += "  " + ok.Render("cwd")
+		}
+	}
 	out := []string{leftRight(left, right, width)}
 
-	where := tildePath(s.root)
-	if s.current {
-		where += ok.Render("  current")
-	}
-	if s.global {
-		where = dim.Render("every workspace inherits it")
-	}
-	line := "  " + where + dim.Render("  ·  writes ") + s.relFile()
+	line := dim.Render("  writes ") + s.relFile()
 	if !s.hasFile {
 		line += warn.Render(" (new file)")
 	}
-	switch n, known := s.setHereCount(); {
-	case s.err != nil:
+	if s.err != nil {
 		line += dim.Render("  ·  ") + bad.Render("does not load")
-	case known:
-		style := dim
-		if n > 0 {
-			style = accent.Bold(true)
+	} else if c := s.overridesText(); c != "" {
+		line += dim.Render("  ·  ") + c
+		if s.overrides() > 0 {
+			line += dim.Render("  ") + keyStyle.Render("n") + dim.Render(" next")
 		}
-		line += dim.Render("  ·  ") + style.Render(fmt.Sprint(n)) + dim.Render(fmt.Sprintf(" of %d set here", len(s.settings)))
 	}
 	out = append(out, fit(line, width))
 	if s.err != nil {
@@ -478,58 +534,6 @@ func (m *Model) configHead(width int) []string {
 			mark, style = "! ", bad
 		}
 		out = append(out, fit("  "+style.Bold(true).Render(mark)+style.Render(oneLine(t.notice)), width))
-	}
-	return out
-}
-
-// scopeStrip names every scope, the shown one as a chip, with • for the
-// current root and ! for a config that does not load. When they do not fit,
-// it keeps the shown scope and its neighbors and counts the rest.
-func (t *configTab) scopeStrip(maxw int) string {
-	items := make([]string, len(t.scopes))
-	for i, s := range t.scopes {
-		name := " " + muted.Render(s.name) + " "
-		if s.global {
-			name = " " + globalStyle.Render(s.name) + " "
-		}
-		if i == t.index {
-			name = chipStyle.Render(" " + s.name + " ")
-		}
-		mark := " "
-		switch {
-		case s.err != nil:
-			mark = bad.Bold(true).Render("!")
-		case s.current:
-			mark = ok.Render("•")
-		}
-		items[i] = name + mark
-	}
-	width := func(xs []string) int {
-		n := 0
-		for _, x := range xs {
-			n += ansi.StringWidth(x)
-		}
-		return n
-	}
-	if width(items) <= maxw {
-		return strings.Join(items, "")
-	}
-	a, b := t.index, t.index+1
-	for grew := true; grew; {
-		grew = false
-		if b < len(items) && width(items[a:b+1])+10 <= maxw {
-			b, grew = b+1, true
-		}
-		if a > 0 && width(items[a-1:b])+10 <= maxw {
-			a, grew = a-1, true
-		}
-	}
-	out := strings.Join(items[a:b], "")
-	if a > 0 {
-		out = dim.Render(fmt.Sprintf("‹+%d ", a)) + out
-	}
-	if b < len(items) {
-		out += dim.Render(fmt.Sprintf(" +%d›", len(items)-b))
 	}
 	return out
 }
@@ -588,6 +592,8 @@ func (m *Model) configTable(width, h int, rows []configRow, narrow bool) []strin
 			here, _ := setHere(st)
 			label = "  " + st.Label
 			switch {
+			case here && !t.scope().global:
+				label = accent.Bold(true).Render("● ") + bold.Render(st.Label)
 			case here:
 				label = "  " + bold.Render(st.Label)
 			case st.Source.Layer == "default":

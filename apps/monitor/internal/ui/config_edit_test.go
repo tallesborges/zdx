@@ -68,7 +68,16 @@ func (f *configFake) written() []source.SettingChange {
 	return out
 }
 
+// configModel is the Config tab on the workspace "proj"; startConfig leaves
+// it where it opens.
 func configModel(t *testing.T) (*Model, *configFake) {
+	t.Helper()
+	m, f := startConfig(t)
+	openScope(t, m, "proj")
+	return m, f
+}
+
+func startConfig(t *testing.T) (*Model, *configFake) {
 	t.Helper()
 	f := &configFake{fake: &fake{}}
 	m, _ := newModel(t, f.fake)
@@ -93,12 +102,49 @@ func selectRow(t *testing.T, m *Model, id string) {
 	t.Fatalf("no row %q in %v", id, m.config.ids())
 }
 
-// Each mode is its own row, and the current workspace is shown first.
+// openScope shows the named scope through the picker: `/`, the name, then
+// down to it and ↵.
+func openScope(t *testing.T, m *Model, name string) {
+	t.Helper()
+	press(m, key("/"))
+	for _, r := range name {
+		press(m, key(string(r)))
+	}
+	for _, i := range m.config.scopeMatches() {
+		if m.config.scopes[i].name == name {
+			break
+		}
+		press(m, special(tea.KeyDown))
+	}
+	press(m, special(tea.KeyEnter))
+	if s := m.config.scope(); m.config.pick != nil || s == nil || s.name != name {
+		t.Fatalf("did not open %q: %+v", name, s)
+	}
+}
+
+// The tab opens on the global config even when started in a workspace; a
+// workspace is shown only once the picker opens it, and a refresh keeps it.
+func TestConfigOpensOnGlobal(t *testing.T) {
+	t.Parallel()
+	m, _ := startConfig(t)
+	got := mustShow(t, m, "Config   global   every workspace inherits it", "/ switch workspace", "writes /h/config.toml")
+	if strings.Contains(got, "proj") {
+		t.Fatalf("a workspace is named before it is picked:\n%s", got)
+	}
+	openScope(t, m, "proj")
+	mustShow(t, m, "Config   proj   /r  cwd", "writes .zdx/config.toml (new file)")
+	press(m, key("r"))
+	if s := m.config.scope(); s.name != "proj" {
+		t.Fatalf("a refresh moved to %q", s.name)
+	}
+}
+
+// Each mode is its own row, and the header names the file an edit writes.
 func TestConfigShowsEveryModeAndTheWriteTarget(t *testing.T) {
 	t.Parallel()
 	m, _ := configModel(t)
 	got := plain(m)
-	for _, want := range []string{"2/2", "writes .zdx/config.toml", "├ fast", "└ deep", "█ max"} {
+	for _, want := range []string{"writes .zdx/config.toml", "├ fast", "└ deep", "█ max"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q:\n%s", want, got)
 		}
@@ -107,7 +153,7 @@ func TestConfigShowsEveryModeAndTheWriteTarget(t *testing.T) {
 	if got := plain(m); !strings.Contains(got, "quick  ·  or p:b") || !strings.Contains(got, "pick the model for mode fast") {
 		t.Fatalf("mode row detail:\n%s", got)
 	}
-	press(m, key("["))
+	openScope(t, m, "global")
 	if got := plain(m); !strings.Contains(got, "every workspace inherits it") || !strings.Contains(got, "writes /h/config.toml") {
 		t.Fatalf("global scope:\n%s", got)
 	}
@@ -187,42 +233,43 @@ func TestConfigEditModeToggleAndReset(t *testing.T) {
 	}
 }
 
-// `/` opens the scope list; typing filters it by name, path, or `global`,
-// enter switches, esc keeps the shown scope; `[` `]` still step.
+// `/` opens the workspace list; typing filters it by name, path, or
+// `global`, enter opens one, esc keeps the shown scope. `[` `]` no longer
+// change it.
 func TestConfigScopePickerFiltersByTyping(t *testing.T) {
 	t.Parallel()
-	m, _ := configModel(t)
-	if m.config.scope().name != "proj" {
+	m, _ := startConfig(t)
+	if !m.config.scope().global {
 		t.Fatalf("starts on %q", m.config.scope().name)
 	}
 	press(m, key("/"))
-	if got := plain(m); !strings.Contains(got, "name, path, or file") || !strings.Contains(got, "global") || !strings.Contains(got, "proj") {
+	if got := plain(m); !strings.Contains(got, "type a name, path, or file") || !strings.Contains(got, "global") || !strings.Contains(got, "proj") {
 		t.Fatalf("picker:\n%s", got)
 	}
-	for _, r := range "glob" {
+	for _, r := range "pro" {
 		press(m, key(string(r)))
 	}
 	if n := len(m.config.scopeMatches()); n != 1 {
-		t.Fatalf("%d matches for glob", n)
+		t.Fatalf("%d matches for pro", n)
 	}
 	press(m, special(tea.KeyEnter))
-	if m.config.pick != nil || !m.config.scope().global {
-		t.Fatalf("did not switch to global: %+v", m.config.scope())
+	if m.config.pick != nil || m.config.scope().name != "proj" {
+		t.Fatalf("did not open proj: %+v", m.config.scope())
 	}
 
 	press(m, key("/"))
-	for _, r := range "/r" {
+	for _, r := range "glob" {
 		press(m, key(string(r)))
 	}
 	press(m, special(tea.KeyEscape))
-	if m.config.pick != nil || !m.config.scope().global {
+	if m.config.pick != nil || m.config.scope().name != "proj" {
 		t.Fatal("esc must keep the shown scope")
 	}
 	press(m, key("/"))
 	for _, r := range "nothing" {
 		press(m, key(string(r)))
 	}
-	if !strings.Contains(plain(m), "no scope matches") {
+	if !strings.Contains(plain(m), "no workspace matches") {
 		t.Fatalf("empty filter:\n%s", plain(m))
 	}
 	press(m, special(tea.KeyEnter))
@@ -231,8 +278,9 @@ func TestConfigScopePickerFiltersByTyping(t *testing.T) {
 	}
 	press(m, special(tea.KeyEscape))
 	press(m, key("]"))
+	press(m, key("["))
 	if m.config.scope().name != "proj" {
-		t.Fatalf("] steps to %q", m.config.scope().name)
+		t.Fatalf("[ ] moved to %q", m.config.scope().name)
 	}
 }
 

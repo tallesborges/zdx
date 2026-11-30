@@ -1,7 +1,7 @@
  1 Agents 6  2 Threads  3 Svcs  4 Config  5 Usage  6 Jobs  7 Procs  8 Logs
 
- Config  global   Documents • zdx ! example-app                             4/4
-  /Users/example/Documents/projects/example-app  ·  writes .zdx/config.toml (ne…
+ Config   example-app   /Users/example/Documents/projects/example-app
+  writes .zdx/config.toml (new file)  ·  no overrides
    ╭─ Edit model  in example-app ───────────────────────────────────────────╮
   S│ model                                        .zdx/config.toml new file │
   c│                                                                        │

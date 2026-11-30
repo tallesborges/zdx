@@ -1,15 +1,15 @@
  1 Agents 6  2 Threads  3 Services  4 Config  5 Usage  6 Jobs  7 Background  8 Logs
 
- Config  global   Documents • zdx ! example-app                                                                     2/4
-  /Users/example/Documents  current  ·  writes .zdx/config.toml  ·  2 of 14 set here
+ Config   Documents   /Users/example/Documents  cwd                                                  / switch workspace
+  writes .zdx/config.toml  ·  ● 2 overrides  n next
                     ╭─ Edit model  in Documents ───────────────────────────────────────────────────╮
   SETTING           │ model                                                       .zdx/config.toml │
   core              │                                                                              │
-▌   model           │ - mode:deep → claude-cli:claude-opus-5-5@max                                 │
+▌ ● model           │ - mode:deep → claude-cli:claude-opus-5-5@max                                 │
   helper models     │ + claude-cli:claude-sonnet-5-5@high                                          │
     title_model     │ ──────────────────────────────────────────────────────────────────────────── │
     tldr_model      │ reach  ✓ Documents   ? zdx   ✓ example-app                                   │
-    handoff_model   │        ? config does not load, reach unknown                                 │
+  ● handoff_model   │        ? config does not load, reach unknown                                 │
     prompt_builder_m│                                                                              │
     read_thread_mode│ ↵ write   esc cancel                     dry run ok · zdx config set-setting │
   audio             ╰──────────────────────────────────────────────────────────────────────────────╯

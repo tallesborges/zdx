@@ -61,6 +61,7 @@ func tidyModel(t *testing.T, width int, legacy bool) (*Model, *tidyBackend) {
 	m.Update(tea.WindowSizeMsg{Width: width, Height: 34})
 	pump(m, m.refresh(clock()))
 	press(m, key("4"))
+	openScope(t, m, "Documents")
 	return m, b
 }
 
@@ -82,8 +83,9 @@ func TestConfigTableShowsSourcesLevelsAndReset(t *testing.T) {
 	t.Parallel()
 	m, _ := tidyModel(t, 120, false)
 	mustShow(t, m,
-		"Config  global   Documents • zdx ! example-app", "2/4",
-		"current  ·  writes .zdx/config.toml  ·  2 of 14 set here",
+		"Config   Documents   /Users/example/Documents  cwd", "/ switch workspace",
+		"writes .zdx/config.toml  ·  ● 2 overrides  n next",
+		"▌ ● model", "  ● handoff_model",
 		"mode:deep → claude-cli:claude-opus-5-5    █ max     ● Documents",
 		"tldr_model                gemini:gemini-3.8-flash                   ▂ low     ○ global",
 		"· default",
@@ -93,7 +95,7 @@ func TestConfigTableShowsSourcesLevelsAndReset(t *testing.T) {
 	if strings.Contains(plain(m), "Default") {
 		t.Fatal("the Default line repeats the model row")
 	}
-	if foot := lastLine(plain(m)); !strings.Contains(foot, "↵ edit  x reset  / find scope") {
+	if foot := lastLine(plain(m)); !strings.Contains(foot, "↵ edit  x reset  n next override  / switch workspace") {
 		t.Fatalf("footer %q", foot)
 	}
 }
@@ -165,9 +167,8 @@ func TestConfigPickerMarksTheCurrentValue(t *testing.T) {
 		}
 	}
 	press(m, special(tea.KeyEscape))
-	press(m, key("]"))
-	press(m, key("]"))
-	mustShow(t, m, "writes .zdx/config.toml (new file)  ·  0 of 14 set here", "↵ set it here (creates the file)")
+	openScope(t, m, "example-app")
+	mustShow(t, m, "writes .zdx/config.toml (new file)  ·  no overrides", "↵ set it here (creates the file)")
 	press(m, special(tea.KeyEnter))
 	press(m, special(tea.KeyEnter)) // mode:fast
 	mustShow(t, m, "model                                              .zdx/config.toml new file",
@@ -178,8 +179,8 @@ func TestConfigPickerMarksTheCurrentValue(t *testing.T) {
 func TestConfigBrokenScope(t *testing.T) {
 	t.Parallel()
 	m, _ := tidyModel(t, 120, false)
-	press(m, key("]"))
-	got := mustShow(t, m, "3/4", "writes .zdx/config.toml  ·  does not load",
+	openScope(t, m, "zdx")
+	got := mustShow(t, m, "writes .zdx/config.toml  ·  does not load",
 		"! parse .zdx/config.toml: expected `=` at line 4", "No settings: this scope's config does not load")
 	if strings.Contains(got, "SETTING") || strings.Contains(got, "set here") {
 		t.Fatalf("a broken scope shows rows:\n%s", got)
@@ -199,13 +200,41 @@ func TestConfigNarrowDropsTheProvider(t *testing.T) {
 	}
 }
 
+// n and N step through the settings the workspace overrides, wrapping; a
+// workspace with none says so. The picker counts each workspace's
+// overrides.
+func TestConfigNextOverride(t *testing.T) {
+	t.Parallel()
+	m, _ := tidyModel(t, 120, false)
+	step := func(k, want string) {
+		t.Helper()
+		press(m, key(k))
+		if r := m.config.selectedRow(); r == nil || r.id != want {
+			t.Fatalf("%s selects %+v, want %s", k, r, want)
+		}
+	}
+	step("n", "handoff_model")
+	step("n", "model")
+	step("N", "handoff_model")
+	press(m, key("/"))
+	mustShow(t, m, "Documents     /Users/example/Documents                    shown  ● 2 overrides",
+		"example-app", "no overrides", "does not load", "12 set")
+	press(m, special(tea.KeyEscape))
+	openScope(t, m, "example-app")
+	press(m, key("n"))
+	mustShow(t, m, "! nothing to jump to: .zdx/config.toml sets no setting")
+	if foot := lastLine(plain(m)); strings.Contains(foot, "next override") {
+		t.Fatalf("footer offers n with no overrides: %q", foot)
+	}
+}
+
 // A service built before set_here: no marks or counts are guessed, and x
 // still runs the dry run (Rust says whether the file changes).
 func TestConfigWithoutSetHereGuessesNothing(t *testing.T) {
 	t.Parallel()
 	m, b := tidyModel(t, 120, true)
 	got := plain(m)
-	for _, no := range []string{"● Documents", "○ global", "set here  ·", "of 14 set here", "nothing to reset"} {
+	for _, no := range []string{"● Documents", "○ global", "set here  ·", "override", "n next", "nothing to reset"} {
 		if strings.Contains(got, no) {
 			t.Fatalf("unknown set_here shows %q:\n%s", no, got)
 		}

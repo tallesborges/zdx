@@ -1,15 +1,15 @@
  1 Agents 6  2 Threads  3 Services  4 Config  5 Usage  6 Jobs  7 Background  8 Logs
 
- Config  global   Documents • zdx ! example-app                                                                     2/4
-  /Users/example/Documents  current  ·  writes .zdx/config.toml  ·  2 of 14 set here
+ Config   Documents   /Users/example/Documents  cwd                                                  / switch workspace
+  writes .zdx/config.toml  ·  ● 2 overrides  n next
                     ╭─ Reset handoff_model  in Documents ──────────────────────────────────────────╮
   SETTING           │ handoff_model                                               .zdx/config.toml │
   core              │                                                                              │
-    model           │ - claude-cli:claude-sonnet-5-5@medium                                        │
+  ● model           │ - claude-cli:claude-sonnet-5-5@medium                                        │
   helper models     │ + removed · falls back to gemini:gemini-3.8-flash from global                │
     title_model     │ ──────────────────────────────────────────────────────────────────────────── │
     tldr_model      │ reach  ✓ Documents   ? zdx   ✓ example-app                                   │
-▌   handoff_model   │        ? config does not load, reach unknown                                 │
+▌ ● handoff_model   │        ? config does not load, reach unknown                                 │
     prompt_builder_m│                                                                              │
     read_thread_mode│ ↵ write   esc cancel                   dry run ok · zdx config reset-setting │
   audio             ╰──────────────────────────────────────────────────────────────────────────────╯

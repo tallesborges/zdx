@@ -1,0 +1,24 @@
+ 1 Agents 6  2 Threads  3 Svcs  4 Config  5 Usage  6 Jobs  7 Procs  8 Logs
+
+ Config   Documents   /Users/example/Documents  cwd          / switch workspace
+  writes .zdx/config.toml  ·  ● 2 overrides  n next
+
+  SETTING                     VALUE                     THINK     FROM
+  core
+▌ ● model                     deep → claude-opus-5-5    █ max     ● Documents
+  helper models
+    title_model               gemini-3.5-flash-lite               · default
+    tldr_model                gemini-3.8-flash          ▂ low     ○ global
+  ● handoff_model             claude-sonnet-5-5         ▄ medium  ● Documents
+    prompt_builder_model      gpt-6-astra               ▂ low     ○ global
+    read_thread_model         gpt-6-astra               ▂ low     ○ global
+  audio
+    transcription             unset                               · default
+    speech                    voxtral-mini-tts-latest             ○ global
+  model modes
+    modes                     2 modes                             ○ global
+      ├ fast                  claude-sonnet-5-5         ▄ medium
+── model claude-cli:claude-opus-5-5@max ────────────────── ● here ○ inherited ──
+  ● set here  ·  overrides openai-codex:gpt-6-astra@high from global
+  ↵ pick a model or mode     x reset → openai-codex:gpt-6-astra@high (global)
+ ↵ edit  x reset  n next override         updated 0s ago · ● connected · ? help

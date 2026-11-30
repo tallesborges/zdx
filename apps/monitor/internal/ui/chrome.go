@@ -383,7 +383,7 @@ func (m *Model) hints(width int) string {
 	case tabConfig:
 		switch c := &m.config; {
 		case c.pick != nil:
-			return hintFit(width, "↵", "switch", "esc", "cancel")
+			return hintFit(width, "↵", "open", "esc", "cancel")
 		case c.edit != nil && c.edit.stage == stageLevel:
 			return hintFit(width, "esc", "back")
 		case c.edit != nil:
@@ -402,8 +402,11 @@ func (m *Model) hints(width int) string {
 				tabHints = append(tabHints, "x", "reset")
 			}
 		}
-		if m.config.scope() != nil {
-			tabHints = append(tabHints, "/", "find scope", "[ ]", "scope")
+		if s := m.config.scope(); s != nil {
+			if s.overrides() > 0 {
+				tabHints = append(tabHints, "n", "next override")
+			}
+			tabHints = append(tabHints, "/", "switch workspace")
 		}
 	}
 	return hintFit(width, append(tabHints, "q", "quit", "1-8", "tabs")...)
@@ -427,7 +430,7 @@ func (m *Model) helpLines() []string {
 		"  " + bold.Render("Tabs"),
 		key("Agents  ↵", "open the selected run's transcript"),
 		key("Threads  ↵  t", "open transcript · all threads or workers only"),
-		key("Config  ↵ x / [ ]", "edit · reset · find a scope by typing · previous/next scope"),
+		key("Config  ↵ x n N /", "edit · reset · next/previous override (● rows) · switch workspace; opens on global"),
 		key("Usage  Q  [ ]", "fetch quotas now · token window 1/7/30/90/365 days"),
 		key("Usage  m  p", "daily chart: tokens, tokens without cache reads, or requests · split by provider"),
 		key("Jobs  ↵ R t", "run history · run now (asks first) · last run's thread"),

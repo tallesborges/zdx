@@ -1,15 +1,15 @@
  1 Agents 6  2 Threads  3 Services  4 Config  5 Usage  6 Jobs  7 Background  8 Logs
 
- Config  global   Documents • zdx ! example-app                                                                     2/4
-  /Users/example/Documents  current  ·  writes .zdx/config.toml  ·  2 of 14 set here
+ Config   Documents   /Users/example/Documents  cwd                                                  / switch workspace
+  writes .zdx/config.toml  ·  ● 2 overrides  n next
                     ╭─ Edit model  in Documents ───────────────────────────────────────────────────╮
   SETTING           │ now   mode:deep → claude-cli:claude-opus-5-5@max                             │
   core              │ find  /▏   model or mode                                                     │
-▌   model           │ ──────────────────────────────────────────────────────────────────────────── │
+▌ ● model           │ ──────────────────────────────────────────────────────────────────────────── │
   helper models     │ ▌ mode:fast  → claude-cli:claude-sonnet-5-5  ▄ medium                        │
     title_model     │   mode:deep  → claude-cli:claude-opus-5-5  █ max                       ● now │
     tldr_model      │   claude-cli:claude-opus-5-5              5 levels ›                         │
-    handoff_model   │   claude-cli:claude-sonnet-5-5            5 levels ›                         │
+  ● handoff_model   │   claude-cli:claude-sonnet-5-5            5 levels ›                         │
     prompt_builder_m│   google-antigravity:gemini-4-argon-high  no levels                          │
     read_thread_mode│                                                                              │
   audio             │ ↑↓ move  ↵ choose  esc cancel                                                │

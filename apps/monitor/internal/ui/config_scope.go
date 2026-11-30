@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -48,9 +47,7 @@ func (t *configTab) scopeKey(msg tea.KeyPressMsg) tea.Cmd {
 		t.pick = nil
 	case "enter":
 		if p.list.selected < len(matches) {
-			if i := matches[p.list.selected]; i != t.index {
-				t.index, t.list = i, listState{}
-			}
+			t.showScope(matches[p.list.selected])
 			t.pick = nil
 		}
 	case "up", "down", "pgup", "pgdown", "home", "end", "ctrl+u", "ctrl+d":
@@ -69,22 +66,23 @@ func (t *configTab) scopeKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// scopeBox is the scope finder: each scope with its path, whether it is
-// shown, current, or broken, and how many settings its own file sets.
+// scopeBox is the workspace list: each scope with its path, whether it is
+// shown, the cwd, or broken, and how many settings its own file sets.
 func (m *Model) scopeBox(width int) []string {
 	t := &m.config
-	bw := min(width-6, 78)
+	bw := min(width-6, 84)
 	iw := bw - 4
 	lines := []string{
-		dim.Render("find  ") + accent.Render("/"+t.pick.filter+"▏") + dim.Render("   name, path, or file"),
+		dim.Render("find  ") + accent.Render("/"+t.pick.filter+"▏") + dim.Render("   type a name, path, or file"),
 		ruleStyle.Render(strings.Repeat("─", iw)),
 	}
 	matches := t.scopeMatches()
 	if len(matches) == 0 {
-		lines = append(lines, dim.Render("no scope matches"))
+		lines = append(lines, dim.Render("no workspace matches"))
 	} else {
 		lefts, rights := make([]string, len(matches)), make([]string, len(matches))
-		pathW := max(iw-14-18, 8)
+		const countW = 13
+		pathW := max(iw-14-9-countW-2, 8)
 		for n, i := range matches {
 			s := &t.scopes[i]
 			name, path := bold.Render(s.name), tildePath(s.root)
@@ -99,21 +97,19 @@ func (m *Model) scopeBox(width int) []string {
 			switch {
 			case i == t.index:
 				mark = accent.Render("shown")
-			case s.current:
-				mark = ok.Render("current")
 			case s.err != nil:
 				mark = bad.Render("error")
+			case s.current:
+				mark = ok.Render("cwd")
 			}
-			set := ""
+			set := s.overridesText()
 			if s.err != nil {
-				set = bad.Render("!")
-			} else if c, known := s.setHereCount(); known {
-				set = dim.Render(fmt.Sprintf("%d set", c))
+				set = bad.Render("does not load")
 			}
-			rights[n] = pad(mark, 8) + strings.Repeat(" ", max(6-ansi.StringWidth(set), 0)) + set
+			rights[n] = pad(mark, 7) + strings.Repeat(" ", max(countW-ansi.StringWidth(set), 0)) + set
 		}
-		lines = append(lines, listLines(lefts, rights, &t.pick.list, 8, iw)...)
+		lines = append(lines, listLines(lefts, rights, &t.pick.list, 10, iw)...)
 	}
-	lines = append(lines, "", keyStyle.Render("↑↓")+dim.Render(" move  ")+keyStyle.Render("↵")+dim.Render(" switch  ")+keyStyle.Render("esc")+dim.Render(" cancel"))
-	return box(bold.Render("Scopes"), lines, bw)
+	lines = append(lines, "", keyStyle.Render("↑↓")+dim.Render(" move  ")+keyStyle.Render("↵")+dim.Render(" open  ")+keyStyle.Render("esc")+dim.Render(" cancel"))
+	return box(bold.Render("Workspaces"), lines, bw)
 }

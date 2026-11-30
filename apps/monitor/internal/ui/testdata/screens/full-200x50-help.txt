@@ -12,7 +12,7 @@
   Tabs
     Agents  ↵               open the selected run's transcript
     Threads  ↵  t           open transcript · all threads or workers only
-    Config  ↵ x / [ ]       edit · reset · find a scope by typing · previous/next scope
+    Config  ↵ x n N /       edit · reset · next/previous override (● rows) · switch workspace; opens on global
     Usage  Q  [ ]           fetch quotas now · token window 1/7/30/90/365 days
     Usage  m  p             daily chart: tokens, tokens without cache reads, or requests · split by provider
     Jobs  ↵ R t             run history · run now (asks first) · last run's thread

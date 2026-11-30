@@ -1,0 +1,34 @@
+ 1 Agents 6  2 Threads  3 Services  4 Config  5 Usage  6 Jobs  7 Background  8 Logs
+
+ Config   Documents   /Users/example/Documents  cwd                                                  / switch workspace
+  writes .zdx/config.toml  ·  ● 2 overrides  n next
+
+  SETTING                     VALUE                                     THINK     FROM
+  core
+▌ ● model                     mode:deep → claude-cli:claude-opus-5-5    █ max     ● Documents
+  helper models
+    title_model               gemini:gemini-3.5-flash-lite                        · default
+    tldr_model                gemini:gemini-3.8-flash                   ▂ low     ○ global
+  ● handoff_model             claude-cli:claude-sonnet-5-5              ▄ medium  ● Documents
+    prompt_builder_model      openai-codex:gpt-6-astra                  ▂ low     ○ global
+    read_thread_model         openai-codex:gpt-6-astra                  ▂ low     ○ global
+  audio
+    transcription             unset                                               · default
+    speech                    mistral:voxtral-mini-tts-latest                     ○ global
+  model modes
+    modes                     2 modes                                             ○ global
+      ├ fast                  claude-cli:claude-sonnet-5-5              ▄ medium
+      └ deep                  claude-cli:claude-opus-5-5                █ max
+  subagents
+    enabled                   on                                                  ○ global
+    orchestrator              openai-codex:gpt-6-astra                  ▆ high    ○ global
+    explorer                  mode:fast → claude-cli:claude-sonnet-5-5  ▄ medium  ○ global
+    html-artifact-specialist  claude-cli:claude-opus-5-5                ▆ high    ○ global
+    oracle                    claude-cli:claude-opus-5-5                █ max     ○ global
+
+
+
+── model ───────────────────────────────────────────────────────────────────────── ● set here  ○ inherited  · default ──
+  ● set here  ·  overrides openai-codex:gpt-6-astra@high from global
+  ↵ pick a model or mode     x reset → openai-codex:gpt-6-astra@high (global)
+ ↵ edit  x reset  n next override  / switch workspace  q quit  1-8 tabs           updated 0s ago · ● connected · ? help

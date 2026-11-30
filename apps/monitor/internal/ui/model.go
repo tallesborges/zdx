@@ -426,8 +426,8 @@ func (m *Model) tabKey(key string) tea.Cmd {
 	case tabConfig:
 		m.config.clearFeedback()
 		switch key {
-		case "]", "[":
-			m.config.cycle(key == "]")
+		case "n", "N":
+			m.config.nextOverride(key == "n")
 			return nil
 		case "/":
 			m.config.openScopePicker()
