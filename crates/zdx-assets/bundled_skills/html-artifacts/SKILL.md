@@ -46,7 +46,8 @@ This section is the one place these facts live.
   - Scripts, buttons, inputs, and other script-driven controls work.
   - Storage and cookies are not available (access throws). Keep state in memory, or wrap access in `try`.
   - The sandbox flags block native form submission, popups and new tabs, `alert`/`confirm` dialogs, and downloads. Drive controls with click or input handlers. (This follows from the flags; not every case was tested in the viewer.)
-  - A plain link navigates the frame away from the page, and annotation stops there.
+  - A tap on an `http`/`https` link opens it outside the Mini App (Telegram's browser or the system browser), and the page stays. Use plain `<a href>` links; do not intercept the click to call `window.open`, because a handler that cancels the click keeps the link from opening.
+  - Relative links to other files do not work in the frame (one can replace the page with a blank one). `#id` links scroll within the page, but CSS `:target` styles do not change.
   - Sibling files do not resolve. Keep local images, styles, and data inside the one file.
   - No content policy blocks remote resources in the current viewer, so a pinned library or font from a CDN can load. A CDN can still fail (network, CORS). Stay self-contained by default and load a library when it does real work.
 

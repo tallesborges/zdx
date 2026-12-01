@@ -10,6 +10,7 @@
     draftIsEmpty,
     helperMessage,
     injectHelper,
+    linkOpenAction,
     marksFor,
     newId,
     newNonce,
@@ -49,7 +50,7 @@
     type NoteCheck,
   } from "$lib/versionMatch";
   import { limitArea, type ImagePoint, type Size, type StageMark } from "$lib/imageMarks";
-  import { confirmAction, haptic, notify, setClosingConfirmation, telegramUserId } from "$lib/telegram";
+  import { confirmAction, haptic, notify, openExternalLink, setClosingConfirmation, telegramUserId } from "$lib/telegram";
   import type { ArtifactAttachment, ArtifactImageCopy, ArtifactVersion } from "$lib/types";
   import Icon from "./Icon.svelte";
   import ImageStage from "./ImageStage.svelte";
@@ -375,6 +376,10 @@
       if (selection && parsed.node === selection.node) selection.state = parsed.state;
       return;
     }
+    if (parsed.type === "open-link") {
+      openPageLink(parsed.url);
+      return;
+    }
     if (parsed.viewport) lastViewport = parsed.viewport;
     if (parsed.type === "ready") {
       helperReady = true;
@@ -402,6 +407,33 @@
       pendingText = null;
       textSel = parsed.selection;
     }
+  }
+
+  /** When the last page link was handled: one open per tap. */
+  let lastLinkAt = -Infinity;
+  let linkConfirmOpen = false;
+
+  /** A web link the user tapped in the page (`open-link`, untrusted). */
+  function openPageLink(url: string) {
+    if (mode !== "browse" || linkConfirmOpen) return;
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    const now = performance.now();
+    const action = linkOpenAction(activation ? activation.isActive : null, now - lastLinkAt);
+    if (action === "ignore") return;
+    lastLinkAt = now;
+    if (action === "open") {
+      openExternalLink(url);
+      return;
+    }
+    linkConfirmOpen = true;
+    confirmAction(`Open this link in your browser?\n\n${url}`)
+      .then((ok) => {
+        if (ok) openExternalLink(url);
+      })
+      .catch(() => {})
+      .finally(() => {
+        linkConfirmOpen = false;
+      });
   }
 
   function onFrameLoad() {

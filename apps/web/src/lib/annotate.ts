@@ -21,6 +21,12 @@
  *   selection follows the same rule: while Browse is open the parent asks for
  *   the current selection on a timer, and only the user's Add note tap turns
  *   an answer into a draft.
+ * - One exception: `open-link`. The sandbox blocks popups and top navigation,
+ *   so a web link the user taps in Browse would only load inside the frame
+ *   (where most sites refuse to be framed). The bridge reports the tap and the
+ *   parent opens the address in the external browser. The parent treats the
+ *   report as untrusted: http(s) only (`externalLinkUrl`), only while the
+ *   parent itself has user activation from that tap, at most one per tap.
  * - The parent sends the frame geometry, ids, and mode only — never comments,
  *   media, thread ids, or credentials: page scripts can read anything sent in.
  *
@@ -177,7 +183,11 @@ export function targetDrawsPixels(target: DraftTarget): boolean {
  * globals, keeps private copies of the DOM methods it relies on, and only ever
  * posts to `window.parent` (never `top`: in Telegram Web the Mini App itself is
  * framed). It does not intercept input: the parent covers the frame while the
- * user taps or draws, so links and page handlers never fire.
+ * user taps or draws, so links and page handlers never fire. In Browse, for a
+ * real click on a link the page did not handle itself, it reports an http(s)
+ * link (`open-link`) instead of loading it in the frame, and follows a
+ * same-page `#fragment` link itself (scroll, hash, hashchange), because the
+ * sandbox refuses that navigation.
  */
 const HELPER_SOURCE = String.raw`(() => {
   const NS = "zdx-annotate", V = 1, NONCE = "__NONCE__";
@@ -535,6 +545,101 @@ const HELPER_SOURCE = String.raw`(() => {
       if (selected && connected.call(selected)) { try { reveal(selected); } catch (_) {} }
     }));
   });
+  // Links. Window, bubble phase: it runs only when the page's own handlers
+  // let the click through, which is exactly when the frame would follow the
+  // link. Only a real click (isTrusted), never a script's a.click().
+  // - Web links: the sandbox has no popups or top navigation, so the frame
+  //   would load the site itself, and most sites refuse to be framed. The
+  //   parent opens them outside (open-link).
+  // - Same-page links (#id): the browser refuses the frame's own fragment
+  //   navigation (an opaque origin may not load its blob: URL), so the bridge
+  //   does what that navigation would: scroll the target to the top, update
+  //   the hash with replaceState (no history entry, so Back stays the app's),
+  //   and fire hashchange. :target cannot follow.
+  // Other links keep the sandbox's own behaviour.
+  const preventDefault = Event.prototype.preventDefault;
+  const prevented = getter(Event.prototype, "defaultPrevented");
+  const targetOf = getter(Event.prototype, "target");
+  const closest = Element.prototype.closest;
+  const attr = Element.prototype.getAttribute;
+  const baseOf = getter(Node.prototype, "baseURI");
+  const urlOf = getter(Document.prototype, "URL");
+  const byId = Document.prototype.getElementById;
+  const replaceState = History.prototype.replaceState;
+  const hist = win.history;
+  const URLs = win.URL;
+  const HashChange = win.HashChangeEvent;
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  const later = win.setTimeout.bind(win);
+  const px = (v) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
+  const indicated = (frag) => {
+    let decoded = frag;
+    try { decoded = decodeURIComponent(frag); } catch (_) {}
+    for (const f of [frag, decoded]) {
+      if (!f) continue;
+      const el = byId.call(doc, f);
+      if (el && !own(el)) return el;
+    }
+    let anchors = [];
+    try { anchors = qsa.call(doc, "a[name]"); } catch (_) {}
+    for (const f of [frag, decoded]) {
+      if (!f) continue;
+      for (const el of anchors) if (attr.call(el, "name") === f && !own(el)) return el;
+    }
+    return null;
+  };
+  // Like the browser's fragment scroll: the target's top (less its
+  // scroll-margin and the box's scroll-padding) at the top of every box that
+  // scrolls it, then of the view. Computed up front, so smooth scrolling
+  // (CSS scroll-behavior, kept by scrollTo) cannot skew the later steps.
+  // Never scrollIntoView: it can also scroll the app around the frame.
+  function scrollToTarget(el) {
+    for (let p = parentOf.call(el), n = 0; p && n < 64; p = parentOf.call(p), n++) {
+      if (p.localName === "details" && !p.open) p.open = true;
+    }
+    const margin = px(style(el).scrollMarginTop);
+    let top = rectOf.call(el).top - margin;
+    for (let p = parentOf.call(el), n = 0; p && p !== doc.body && p !== doc.documentElement && n < 64; p = parentOf.call(p), n++) {
+      const s = style(p);
+      if (!/(auto|scroll|overlay)/.test(s.overflowY) || p.scrollHeight <= p.clientHeight) continue;
+      const pr = rectOf.call(p);
+      const want = p.scrollTop + top - (pr.top + p.clientTop + px(s.scrollPaddingTop));
+      const next = Math.max(0, Math.min(want, p.scrollHeight - p.clientHeight));
+      top -= next - p.scrollTop;
+      p.scrollTo({ top: next, left: p.scrollLeft });
+    }
+    const root = doc.documentElement;
+    win.scrollTo({ top: win.scrollY + top - (root ? px(style(root).scrollPaddingTop) : 0), left: win.scrollX });
+  }
+  function followFragment(frag) {
+    const el = indicated(frag);
+    if (el) scrollToTarget(el);
+    else if (frag === "" || frag.toLowerCase() === "top") win.scrollTo({ top: 0, left: win.scrollX });
+    const before = urlOf.call(doc);
+    const after = before.split("#")[0] + "#" + frag;
+    if (after === before) return;
+    try { replaceState.call(hist, hist.state, "", after); } catch (_) { return; }
+    // Queued, like the browser's own hashchange.
+    later(() => { try { dispatch.call(win, new HashChange("hashchange", { oldURL: before, newURL: after })); } catch (_) {} }, 0);
+  }
+  win.addEventListener("click", (e) => {
+    try {
+      if (!e.isTrusted || prevented.call(e)) return;
+      const t = targetOf.call(e);
+      const a = t && t.nodeType === 1 ? closest.call(t, "a[href], area[href]") : null;
+      if (!a || own(a)) return;
+      const url = new URLs(attr.call(a, "href"), baseOf.call(doc));
+      const href = url.href, hash = href.indexOf("#");
+      if (hash >= 0 && href.slice(0, hash) === urlOf.call(doc).split("#")[0]) {
+        preventDefault.call(e);
+        followFragment(href.slice(hash + 1));
+        return;
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") return;
+      preventDefault.call(e);
+      post({ type: "open-link", url: href });
+    } catch (_) {}
+  });
   win.addEventListener("message", (e) => {
     if (e.source !== P) return;
     const d = e.data;
@@ -864,7 +969,48 @@ export type HelperEvent =
   /** The checked page is loaded and its fonts are ready (answer to `settle`). */
   | { type: "settled"; id: number; viewport: PageViewport | null }
   /** The page's text selection now, or null when nothing is selected. */
-  | { type: "text-selected"; id: number; selection: TextSelection | null; viewport: PageViewport | null };
+  | { type: "text-selected"; id: number; selection: TextSelection | null; viewport: PageViewport | null }
+  /** The user clicked a web link the page did not handle. Page-initiated and
+   *  untrusted: the URL is checked, and the parent opens it only on a fresh
+   *  user activation. */
+  | { type: "open-link"; url: string };
+
+export const LINK_MAX_CHARS = 2048;
+
+/**
+ * The address to open for an `open-link` report, or `null`. Only absolute
+ * http(s) URLs with a host and no user name or password (a `user@host`
+ * address can pass for another site), at most `LINK_MAX_CHARS` long.
+ * Returns the parsed, normalized form, never the page's raw string.
+ */
+export function externalLinkUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > LINK_MAX_CHARS) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!url.hostname || url.username || url.password) return null;
+  return url.href.length > LINK_MAX_CHARS ? null : url.href;
+}
+
+/** Shortest time between two link opens: one tap, one open. */
+export const LINK_GAP_MS = 1000;
+
+/**
+ * What the parent does with an `open-link` report. `activation` is the
+ * parent's own `navigator.userActivation.isActive` (a tap inside the frame
+ * activates its ancestors too), or `null` when the WebView has no User
+ * Activation API: then a page script and a tap look the same, so the user
+ * confirms the address first.
+ */
+export function linkOpenAction(activation: boolean | null, sinceLastMs: number): "open" | "confirm" | "ignore" {
+  if (!(sinceLastMs >= LINK_GAP_MS)) return "ignore";
+  if (activation === null) return "confirm";
+  return activation ? "open" : "ignore";
+}
 
 /** `null` for anything that is not a well-formed message from this load's bridge. */
 export function parseHelperEvent(data: unknown, nonce: string): HelperEvent | null {
@@ -912,6 +1058,10 @@ export function parseHelperEvent(data: unknown, nonce: string): HelperEvent | nu
     case "text-selected": {
       if (typeof d.id !== "number") return null;
       return { type: "text-selected", id: d.id, selection: parseTextSelection(d.selection), viewport };
+    }
+    case "open-link": {
+      const url = externalLinkUrl(d.url);
+      return url ? { type: "open-link", url } : null;
     }
     case "marks-status": {
       const unresolved = Array.isArray(d.unresolved)

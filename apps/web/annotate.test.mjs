@@ -3,8 +3,12 @@ import {
   HELPER_NS,
   LIMITS,
   TREE_LIMITS,
+  LINK_GAP_MS,
+  LINK_MAX_CHARS,
   buildPayload,
+  externalLinkUrl,
   injectHelper,
+  linkOpenAction,
   marksFor,
   headUnits,
   parseHelperEvent,
@@ -22,6 +26,10 @@ test("bridge goes right after the doctype, or first when there is none", () => {
   expect(withDoctype.startsWith("<!DOCTYPE html><script>")).toBe(true);
   expect(withDoctype).toContain(NONCE);
   expect(withDoctype).not.toContain("Object.assign(");
+  // Same-page links: no history entry (Back stays the app's) and no
+  // scrollIntoView (it can scroll the app around the frame).
+  expect(withDoctype).not.toContain("pushState");
+  expect(withDoctype).not.toContain("scrollIntoView(");
   expect(injectHelper("<p>x</p>", NONCE).startsWith("<script>")).toBe(true);
   // Comments, whitespace, and a BOM may precede the doctype without quirks mode.
   const commented = injectHelper("\uFEFF<!-- generated -->\n<!doctype html><html></html>", NONCE);
@@ -249,4 +257,44 @@ test("an emoji at every selection boundary still makes a sendable payload", asyn
   const body = JSON.stringify(payload);
   expect(noLoneSurrogate(body)).toBe(true);
   expect(payload.annotations[1].target.element.text).toBe("half \ufffd");
+});
+
+test("a link report opens only absolute http(s) addresses, in normalized form", () => {
+  const open = (url) => parseHelperEvent(msg({ type: "open-link", url }), NONCE);
+  expect(open("https://github.com/example/repo/issues/1")).toEqual({
+    type: "open-link",
+    url: "https://github.com/example/repo/issues/1",
+  });
+  expect(open("HTTP://Example.COM/a b")?.url).toBe("http://example.com/a%20b");
+  for (const bad of [
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "blob:https://example.com/x",
+    "file:///etc/passwd",
+    "tg://resolve?domain=x",
+    "//example.com/x",
+    "/relative",
+    "#section",
+    "https://example.com@evil.example/",
+    "https://user:pass@example.com/",
+    "https://example.com/" + "x".repeat(LINK_MAX_CHARS),
+    42,
+    null,
+  ]) {
+    expect(open(bad)).toBeNull();
+  }
+  // Another load's bridge, or no nonce at all, is ignored.
+  expect(parseHelperEvent({ ...msg({ type: "open-link", url: "https://example.com" }), nonce: "f".repeat(32) }, NONCE)).toBeNull();
+  expect(externalLinkUrl(" https://example.com ")).toBe("https://example.com/");
+});
+
+test("a link opens only on a fresh user activation, once per tap", () => {
+  expect(linkOpenAction(true, Infinity)).toBe("open");
+  expect(linkOpenAction(false, Infinity)).toBe("ignore");
+  expect(linkOpenAction(true, LINK_GAP_MS - 1)).toBe("ignore");
+  expect(linkOpenAction(true, LINK_GAP_MS)).toBe("open");
+  expect(linkOpenAction(true, NaN)).toBe("ignore");
+  // No User Activation API: the user confirms the address first.
+  expect(linkOpenAction(null, Infinity)).toBe("confirm");
+  expect(linkOpenAction(null, 10)).toBe("ignore");
 });

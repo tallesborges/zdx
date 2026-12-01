@@ -25,6 +25,7 @@ interface TelegramWebApp {
   offEvent(event: string, handler: () => void): void;
   isVersionAtLeast?(version: string): boolean;
   openTelegramLink?(url: string): void;
+  openLink?(url: string): void;
   requestFullscreen?(): void;
   enableClosingConfirmation?(): void;
   showConfirm?(message: string, callback: (ok: boolean) => void): void;
@@ -104,6 +105,20 @@ export function startParam(): string {
 export function openTelegramLink(url: string): void {
   if (tg?.openTelegramLink) {
     tg.openTelegramLink(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/**
+ * Opens an http(s) link outside the Mini App: Telegram's `openLink` inside
+ * Telegram (the client chooses its in-app browser or the system browser), a
+ * new tab elsewhere. Telegram clients accept it only within a few seconds of
+ * a touch or click on the Mini App, so call it from a tap handler.
+ */
+export function openExternalLink(url: string): void {
+  if (inTelegram && tg?.openLink) {
+    tg.openLink(url);
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");
