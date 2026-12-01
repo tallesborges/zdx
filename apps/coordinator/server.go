@@ -43,7 +43,7 @@ var Capabilities = []string{
 	"touched_workers", "worker_mirror_route",
 	"prepare_image", "transcribe_audio",
 	"reset_thread", "set_chat_model", "topic_start", "btw_seed", "thread_root", "generate",
-	"artifact_views", "monitor_views", "feedback_submit",
+	"artifact_views", "monitor_views", "feedback_submit", "secret_relay",
 }
 
 // runnerOps are the operations the runner answers as they are: catalogs
@@ -147,6 +147,8 @@ type Server struct {
 	// (steer or queue), read when the server starts, as the engine service
 	// reads it.
 	updateDelivery string
+	// secrets: the secret relay's pending requests (secrets.go), under mu.
+	secrets secretState
 }
 
 // readUpdateDelivery is the root config's `[workers] update_delivery`, as
@@ -573,6 +575,12 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 		s.updateThread(ctx, conn, line)
 	case "feedback_submit":
 		s.feedbackSubmit(ctx, conn, line)
+	case "secret_request":
+		s.secretRequest(ctx, conn, r, line)
+	case "secret_view":
+		s.secretView(conn, line)
+	case "secret_answer":
+		s.secretAnswer(conn, line)
 	default:
 		if artifactViews[head.Op] || monitorViews[head.Op] {
 			opCtx := ctx
@@ -596,7 +604,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 			s.threadOp(opCtx, conn, line)
 			return
 		}
-		write(conn, errorReply("invalid", "zdx-go coordinator does not serve %q (it serves status, submit, subscribe, cancel, release, record_delivery, workers, worker, cancel_worker, enqueue_from_topic, reset_thread, catalog, update_thread, resolve_thread, compose_user_text, reply_parts, the media operations, set_chat_model, topic_start, btw_seed, generate, thread_root, and the thread, artifact, and monitor views)", head.Op))
+		write(conn, errorReply("invalid", "zdx-go coordinator does not serve %q (it serves status, submit, subscribe, cancel, release, record_delivery, workers, worker, cancel_worker, enqueue_from_topic, reset_thread, catalog, update_thread, resolve_thread, compose_user_text, reply_parts, the media operations, set_chat_model, topic_start, btw_seed, generate, thread_root, the secret relay, and the thread, artifact, and monitor views)", head.Op))
 	}
 }
 

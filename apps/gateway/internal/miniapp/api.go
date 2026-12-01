@@ -240,6 +240,8 @@ type Config struct {
 	Deliveries Deliveries
 	// Feedback is optional; nil refuses feedback with 503.
 	Feedback FeedbackGate
+	// Secrets is optional; nil answers the secret routes with 503.
+	Secrets SecretRelay
 	// Logger is optional; nil uses slog.Default().
 	Logger *slog.Logger
 	// Now is optional; nil uses time.Now. Used for initData freshness.

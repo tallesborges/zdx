@@ -4,6 +4,7 @@
   import MonitorView from "./views/MonitorView.svelte";
   import ThreadListView from "./views/ThreadListView.svelte";
   import ThreadView from "./views/ThreadView.svelte";
+  import SecretRequestView from "./views/SecretRequestView.svelte";
   import Drawer from "./components/Drawer.svelte";
 
   let route = $derived(router.current);
@@ -26,7 +27,11 @@
          aborts the update and leaves whatever was on screen — typically a
          permanent "Loading…". Surface it instead. -->
     <svelte:boundary>
-      {#if route.view === "thread"}
+      {#if route.view === "secret"}
+        {#key route.id}
+          <SecretRequestView id={route.id} />
+        {/key}
+      {:else if route.view === "thread"}
         {#key route.id}
           <ThreadView id={route.id} tab={route.tab} onmenu={() => (menuOpen = true)} />
         {/key}

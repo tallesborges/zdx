@@ -6,17 +6,20 @@
  *   ?view=thread&id=<id>&tab=agent|transcript|artifacts|trajectory|changes
  *   ?view=thread&id=<id>&tab=artifacts&artifact=<key>   (one artifact opened)
  *   ?view=monitor&section=overview|agents|services|usage|config|workspaces|jobs
+ *   ?view=secret&id=s_<request>     (a secret request's form)
  *
  * The bot already publishes `?view=threads&id=…`, `?view=git&id=…` and bare
  * `startapp=<thread_id>` deep links, so those are accepted and normalized rather
  * than broken. `?view=threads` *with* an id stays a single-thread link for that
  * reason; only the bare form opens the list. A file's `Open artifact` link is
- * `startapp=a_<key>_<thread_id>` (see `artifactLink.ts`).
+ * `startapp=a_<key>_<thread_id>` (see `artifactLink.ts`); a secret request's
+ * link is `startapp=s_<request>` (see `secretSeal.ts`).
  */
 import { isArtifactKey, parseStartParam } from "./artifactLink";
+import { secretStartId } from "./secretSeal";
 import { startParam } from "./telegram";
 
-export type View = "thread" | "threads" | "monitor";
+export type View = "thread" | "threads" | "monitor" | "secret";
 export type ThreadTab = "workers" | "agent" | "transcript" | "artifacts" | "trajectory" | "changes";
 export type MonitorSection =
   | "overview"
@@ -96,6 +99,11 @@ function readLocation(): { route: Route; artifact: string } {
       ? rawArtifact
       : "";
 
+  if (rawView === "secret") {
+    const secret = secretStartId(id);
+    if (secret) return { route: { view: "secret", id: secret, tab, section }, artifact: "" };
+  }
+
   // Legacy link shapes published by the bot.
   if (rawView === "git") return { route: { view: "thread", id: id || "active", tab: "changes", section }, artifact: "" };
   if (rawView === "threads") {
@@ -109,7 +117,10 @@ function readLocation(): { route: Route; artifact: string } {
   // Cold open from a Telegram deep link: startapp carries the thread id, or a
   // thread and the key of one of its artifacts. Telegram passes it both in
   // initData (`start_param`) and as the `tgWebAppStartParam` query parameter.
-  const start = parseStartParam(startParam() || (params.get("tgWebAppStartParam") ?? ""));
+  const rawStart = startParam() || (params.get("tgWebAppStartParam") ?? "");
+  const secret = secretStartId(rawStart);
+  if (secret) return { route: { view: "secret", id: secret, tab, section }, artifact: "" };
+  const start = parseStartParam(rawStart);
   if (start) {
     const tab = start.artifact ? "artifacts" : "transcript";
     return { route: { view: "thread", id: start.id, tab, section }, artifact: start.artifact };
@@ -153,7 +164,9 @@ class Router {
 
   private url(route: Route): string {
     const params = new URLSearchParams({ view: route.view });
-    if (route.view === "thread") {
+    if (route.view === "secret") {
+      params.set("id", route.id);
+    } else if (route.view === "thread") {
       params.set("id", route.id);
       params.set("tab", route.tab);
       if (this.linked && this.linked.id === route.id && route.tab === "artifacts") {

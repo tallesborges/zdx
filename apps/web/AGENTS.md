@@ -2,7 +2,7 @@
 
 Svelte 5 + Vite + Tailwind v4 frontend for the zdx Telegram Mini App.
 
-Consumes the JSON API served by the Go gateway (`apps/gateway/internal/miniapp`; read-only except artifact feedback), which also embeds this
+Consumes the JSON API served by the Go gateway (`apps/gateway/internal/miniapp`; read-only except artifact feedback and secret answers), which also embeds this
 app's build output and serves it at `/app`. This is the Mini App — the old vanilla `app.html` shell
 has been removed.
 
@@ -22,8 +22,9 @@ has been removed.
 - `src/lib/imageMarks.ts`: image artifact annotation view geometry (formats, limits, and orientation are the server's: the image is the engine's canonical copy, shown as is): `fitRect` (contain, letterboxed), an image-relative `ImageView` (zoom + image point at the stage centre) clamped by `viewRect`, `zoomAround`/`panBy`, stage↔image mapping, and stroke clamping/thinning, `revealBounds` (smallest pan that brings the edited mark back into view after the stage resizes; zoom unchanged), `badgePosition` (number clamped to the image box, not the stage, so it never sits away from its mark). Marks are fractions of the canonical copy, never stage pixels; that is what keeps them attached through zoom, resize, and rotation. No `$lib` imports
 - `image-marks.test.mjs`: letterbox, zoom/pan clamping, resize/rotation, stroke clipping, and image payload tests (`bun test apps/web/image-marks.test.mjs`)
 - `src/lib/types.ts`: response types mirroring the Rust view bodies (`crates/zdx-engine/src/orchestration/view_bodies/`) — keep in sync when the Rust structs change
-- `src/lib/router.svelte.ts`: query-string router. Canonical: `?view=threads`, `?view=thread&id=…&tab=…`
-  and `?view=monitor&section=…` (sections include `workspaces`). The bot's legacy `?view=threads&id=…`, `?view=git` and bare
+- `src/lib/secretSeal.ts`: the secret relay form's side (SPEC §22): `secretStartId` (`startapp=s_<22 base64url>`), the descriptor and sealed types, and `sealSecret` (WebCrypto ECDH P-256, HKDF-SHA256, AES-256-GCM; `apps/shared/secret/seal.go` is the other side, change both together; `TestOpensWhatTheMiniAppSeals` there opens a vector this file sealed). No `$lib` imports; tested by `secret-seal.test.mjs` (`bun test apps/web/secret-seal.test.mjs`)
+- `src/lib/router.svelte.ts`: query-string router. Canonical: `?view=threads`, `?view=thread&id=…&tab=…`,
+  `?view=monitor&section=…` (sections include `workspaces`), and `?view=secret&id=s_…` (a secret request; `startapp=s_…` opens it). The bot's legacy `?view=threads&id=…`, `?view=git` and bare
   `startapp=<thread_id>` links are normalized — do not break those. `?view=threads` **with** an `id`
   stays a single-thread link for that reason; only the bare form opens the list. A file's `Open artifact`
   link is `startapp=a_<key>_<thread_id>`, read from initData `start_param`, else the `tgWebAppStartParam`
@@ -101,6 +102,7 @@ has been removed.
   and success removes only the submitted ids, so the remembered `submission_id` always names exactly
   what the server got. `ArtifactPreview` asks before closing over an open unsaved note (`unsaved`
   binding, `confirmAction`).
+- `src/views/SecretRequestView.svelte`: `?view=secret&id=s_…` (from `startapp=s_…`): a secret request's form. The site (host first) comes from the descriptor, which the helper read from the browser; the page's labels and title and the agent's note are shown as untrusted, a frame from another origin and a field that is not a password input get a warning. Values stay in `type=password` inputs (Show toggles one), are sealed with `sealSecret`, then emptied; nothing goes to `draftStore`, storage, or a log. Deny sends `{"deny":true}`. After either, the Mini App closes. `api.secretRequest`/`answerSecret` keep the server's 403 text (wrong link, form opened before the request); `?demo=1` uses `demoSecret`, and the sealed answer is in `window.__zdxSecretAnswers`.
 - `src/views/ThreadView.svelte`: thread shell — owns the thread fetch + tab strip, renders one pane.
   Shows a Telegram jump button when the response carries `telegram_link`; the link is built
   server-side from the *resolved* id, so it works for `?id=active` too.

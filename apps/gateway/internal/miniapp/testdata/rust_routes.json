@@ -14,7 +14,9 @@
     ["GET", "/usage"],
     ["GET", "/git"],
     ["GET", "/git/scope"],
-    ["GET", "/git/diff"]
+    ["GET", "/git/diff"],
+    ["GET", "/secrets/{id}"],
+    ["POST", "/secrets/{id}/answer"]
   ],
   "shell": [
     ["GET", "/app"],

@@ -243,7 +243,7 @@ func TestServesEveryPathTheFrontendCalls(t *testing.T) {
 		}
 		path := strings.ReplaceAll(match[1], "${encodeURIComponent(id)}", "telegram-1")
 		method := http.MethodGet
-		if strings.HasSuffix(path, "/feedback") {
+		if strings.HasSuffix(path, "/feedback") || strings.HasSuffix(path, "/answer") {
 			method = http.MethodPost
 		}
 		expect(t, ts.do(method, path, nil, nil), http.StatusUnauthorized, "Telegram authorization required")

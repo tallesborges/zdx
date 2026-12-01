@@ -17,6 +17,7 @@ pub mod memory;
 pub mod models;
 pub mod monitor;
 pub mod quota;
+pub mod secret;
 pub mod service;
 pub mod speak;
 pub mod stats;

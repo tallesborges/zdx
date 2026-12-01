@@ -9,6 +9,7 @@
  * bundles entirely.
  */
 import type { FeedbackSubmissionPayload } from "./annotate";
+import type { SealedSecret, SecretDescriptor } from "./secretSeal";
 import type {
   ArtifactFeedbackResponse,
   ArtifactImageCopy,
@@ -2533,4 +2534,32 @@ export function demoUsage(days: number): UsageResponse {
     unindexed_threads: 0,
     config_error: null,
   };
+}
+
+/** A pending secret request for the form (`?view=secret&id=…&demo=1`). The
+ *  key is a fixed test key; a browser test reads the sealed answer from
+ *  `window.__zdxSecretAnswers`. */
+export function demoSecret(id: string): SecretDescriptor {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id,
+    thread_id: "worker-example",
+    origin: "https://login.example.com",
+    url: "https://login.example.com/session",
+    title: "Sign in to Example",
+    fields: [
+      { id: "f1", kind: "password", label: "Password", input_type: "password", frame_origin: "https://login.example.com" },
+      { id: "f2", kind: "card-cvv", label: "Security code", input_type: "text", frame_origin: "https://pay.example.net" },
+    ],
+    note: "Sign in to download the March invoice.",
+    public_key: "BK1wvOz6ZTIaVM-VtR4QVDO6oTRaqptdTW89SQfdf44tFMvviVfMWnzmeK4Y12DhWMNxVeRVzUBALJ-sDJ8u1o8",
+    created_at: now,
+    expires_at: now + 300,
+  };
+}
+
+export function demoAnswerSecret(answer: { sealed: SealedSecret } | { deny: true }): { status: "answered" | "denied" } {
+  const w = window as unknown as { __zdxSecretAnswers?: unknown[] };
+  w.__zdxSecretAnswers = [...(w.__zdxSecretAnswers ?? []), answer];
+  return { status: "deny" in answer ? "denied" : "answered" };
 }

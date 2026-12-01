@@ -260,3 +260,29 @@ func (c *Client) SubmitFeedback(ctx context.Context, req FeedbackSubmit) (*Reply
 	}
 	return reply, nil
 }
+
+// SecretView returns a pending secret request's descriptor (capability
+// secret_relay).
+func (c *Client) SecretView(ctx context.Context, id string) (json.RawMessage, error) {
+	if err := c.Require(ctx, CapSecretRelay); err != nil {
+		return nil, err
+	}
+	reply, err := c.CallOK(ctx, SecretView{ID: id})
+	if err != nil {
+		return nil, err
+	}
+	if reply.Kind != protocol.ReplySecret || len(reply.Secret) == 0 {
+		return nil, fmt.Errorf("unexpected reply %q to secret_view", reply.Kind)
+	}
+	return reply.Secret, nil
+}
+
+// SecretAnswer hands the sealed answer (or a denial) to the waiting
+// helper (capability secret_relay).
+func (c *Client) SecretAnswer(ctx context.Context, req SecretAnswer) error {
+	if err := c.Require(ctx, CapSecretRelay); err != nil {
+		return err
+	}
+	_, err := c.CallOK(ctx, req)
+	return err
+}

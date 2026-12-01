@@ -53,6 +53,8 @@ func (s *server) apiRoutes() []apiRoute {
 		get("git", s.getGit),
 		get("git/scope", s.getGitScope),
 		get("git/diff", s.getGitDiff),
+		get("secrets/{id}", s.getSecret),
+		{http.MethodPost, strings.Split("secrets/{id}/answer", "/"), s.postSecretAnswer},
 	}
 }
 

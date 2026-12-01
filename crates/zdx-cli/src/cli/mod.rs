@@ -497,6 +497,19 @@ enum Commands {
         args: Vec<OsString>,
     },
 
+    /// Fill a browser field with a value the user types in the Telegram
+    /// Mini App, without the value reaching the agent. Runs `zdx-go secret`;
+    /// `zdx secret --help` lists its commands
+    #[command(disable_help_flag = true)]
+    Secret {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
+
     /// Manage git worktrees
     Worktree {
         #[command(subcommand)]
@@ -1856,6 +1869,10 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
         Commands::Git { args } => {
             let root = resolve_root(context.root, context.worktree_id)?;
             commands::git::run(&root, args)
+        }
+        Commands::Secret { args } => {
+            let root = resolve_root(context.root, context.worktree_id)?;
+            commands::secret::run(&root, args)
         }
         Commands::Telegram { command } => dispatch_telegram(command, context).await,
         Commands::Helper { file, local } => commands::telegram::helper(&file, local).await,

@@ -18,6 +18,7 @@
 //	auth     provider login and logout (`zdx login`, `zdx logout`), and the
 //	         token refresh Rust asks for (JSON on stdin; run by zdx)
 //	coordinator  pilot: one turn through a pinned Rust runner (not run by zdx)
+//	secret   fill a browser field with a value the user types in the Mini App (`zdx secret`)
 //	version  print the zdx version this binary was built with
 package main
 
@@ -35,6 +36,7 @@ import (
 	media "github.com/tallesborges/zdx/apps/shared/media/cli"
 	auth "github.com/tallesborges/zdx/apps/shared/oauth/cli"
 	quota "github.com/tallesborges/zdx/apps/shared/quota/cli"
+	secret "github.com/tallesborges/zdx/apps/shared/secret/cli"
 	service "github.com/tallesborges/zdx/apps/shared/service/cli"
 	telegram "github.com/tallesborges/zdx/apps/shared/telegram/cli"
 	"github.com/tallesborges/zdx/apps/shared/version"
@@ -56,6 +58,7 @@ const usage = `usage: zdx-go <command> ARGS
   auth     provider login and logout (zdx login, zdx logout), and the
            token refresh Rust asks for (JSON on stdin; run by zdx)
   coordinator  pilot: one turn through a pinned Rust runner (not run by zdx)
+  secret   fill a browser field with a value the user types in the Mini App (zdx secret)
   version  print the zdx version this binary was built with
 
 Run these through zdx; it passes --root, ZDX_HOME, and ZDX_BIN.`
@@ -73,6 +76,7 @@ var commands = map[string]func([]string) int{
 	"telegram":    telegram.Main,
 	"auth":        auth.Main,
 	"coordinator": coordinator.Main,
+	"secret":      secret.Main,
 }
 
 func main() {

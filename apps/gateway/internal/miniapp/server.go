@@ -27,6 +27,7 @@ type server struct {
 	engine     Engine
 	deliveries Deliveries
 	feedback   FeedbackGate
+	secrets    SecretRelay
 	log        *slog.Logger
 	now        func() time.Time
 
@@ -59,6 +60,7 @@ func newServer(cfg Config) *server {
 		engine:          cfg.Engine,
 		deliveries:      cfg.Deliveries,
 		feedback:        cfg.Feedback,
+		secrets:         cfg.Secrets,
 		log:             logger,
 		now:             now,
 		usage:           usageCache{entries: map[int]cachedUsage{}},

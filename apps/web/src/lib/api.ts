@@ -1,4 +1,5 @@
 import type { FeedbackSubmissionPayload } from "./annotate";
+import type { SealedSecret, SecretDescriptor } from "./secretSeal";
 import { tg } from "./telegram";
 import type {
   ArtifactFeedbackResponse,
@@ -162,6 +163,33 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * The secret routes keep the server's text on 403: there it says the form
+ * came from another request's link or an older opening, not that the
+ * session expired. Nothing is cached and the body is never logged.
+ */
+async function secretCall<T>(path: string, body?: unknown): Promise<T> {
+  const auth = authHeader();
+  if (!auth) {
+    throw new ApiError("Open this from its Telegram message.", 401);
+  }
+  const res = await fetch(new URL(path, window.location.origin), {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? { Authorization: auth } : { Authorization: auth, "Content-Type": "application/json" },
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = (await res.text().catch(() => "")).trim();
+    if (res.status === 401) {
+      throw new ApiError("Telegram authorization expired. Open the request again from its Telegram message.", res.status);
+    }
+    throw new ApiError(text || `Request failed (${res.status})`, res.status);
+  }
+  return (await res.json()) as T;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
   if (bytes < 1024) return `${bytes} B`;
@@ -313,5 +341,23 @@ export const api = {
       if (demo.demoEnabled()) return demo.demoSendFeedback(payload);
     }
     return postJson<ArtifactFeedbackResponse>(`/api/threads/${encodeURIComponent(id)}/artifacts/feedback`, payload);
+  },
+
+  /** A pending secret request (`zdx secret fill`): what the form shows. */
+  secretRequest: async (id: string) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoSecret(id);
+    }
+    return secretCall<SecretDescriptor>(`/api/secrets/${encodeURIComponent(id)}`);
+  },
+
+  /** The sealed values, or a denial, for the waiting helper. */
+  answerSecret: async (id: string, answer: { sealed: SealedSecret } | { deny: true }) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoAnswerSecret(answer);
+    }
+    return secretCall<{ status: "answered" | "denied" }>(`/api/secrets/${encodeURIComponent(id)}/answer`, answer);
   },
 };

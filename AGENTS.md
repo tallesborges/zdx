@@ -20,7 +20,7 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `apps/acp/AGENTS.md`: Go ACP agent `zdx-go acp`: ZDX as an Agent Client Protocol v1 agent for editors such as Zed (`zdx acp`; a client of the engine socket, like the chat TUI)
 - `apps/gateway/AGENTS.md`: Go gateway `zdx-go gateway`: the Telegram bot and Mini App server (talks to Rust only through the engine socket and CLI)
 - `apps/coordinator/AGENTS.md`: Go coordinator `zdx-go coordinator`: the engine service (`zdx engine launch` starts it), every turn through a pinned Rust runner (child protocol 2)
-- `apps/shared/AGENTS.md`: shared Go packages the gateway, the monitor, the chat TUI, and the ACP agent import (socket transport, wire types, chat client, transcript layout, quota, OAuth, jobs, Git views, service lifecycle, media, version), and the `zdx-go` commands `quota`, `jobs`, `git`, `service`, and `auth` that `zdx quota`, `zdx jobs` (all but `history`), `zdx git`, `zdx service`, and `zdx login`/`zdx logout` exec
+- `apps/shared/AGENTS.md`: shared Go packages the gateway, the monitor, the chat TUI, and the ACP agent import (socket transport, wire types, chat client, transcript layout, quota, OAuth, jobs, Git views, service lifecycle, media, secret helper, version), and the `zdx-go` commands `quota`, `jobs`, `git`, `service`, `auth`, and `secret` that `zdx quota`, `zdx jobs` (all but `history`), `zdx git`, `zdx service`, `zdx login`/`zdx logout`, and `zdx secret` exec
 
 ### Scope and precedence
 
@@ -35,12 +35,12 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `docs/SPEC.md`: behavior contracts
 - `docs/ARCHITECTURE.md`: architecture and data flow
 - `docs/plans/`: commit-sized implementation plans, staged by lifecycle: `drafts/` (exploratory) → `active/` (building) → `done/` + `archived/`
-- `apps/go.mod`, `apps/cmd/zdx-go/`, `apps/build.sh`: the one Go module and its one binary `zdx-go`, with a command per Go program (`gateway`, `monitor`, `tui`, `quota`, `jobs`, `git`, `service`, `acp`, `auth`) and the helpers Rust runs with JSON on stdin (`media`, `auth helper`). Rust `zdx` stays the command people type and execs `zdx-go <command> --root ROOT` (`crates/zdx-cli/src/cli/commands/go_program.rs`); the bot service runs `zdx-go gateway` directly. `apps/build.sh` builds it into `apps/bin/zdx-go` (gitignored) with the Mini App embedded (needs `bun`), or without it (`--no-web`)
+- `apps/go.mod`, `apps/cmd/zdx-go/`, `apps/build.sh`: the one Go module and its one binary `zdx-go`, with a command per Go program (`gateway`, `monitor`, `tui`, `quota`, `jobs`, `git`, `service`, `acp`, `auth`, `secret`) and the helpers Rust runs with JSON on stdin (`media`, `auth helper`). Rust `zdx` stays the command people type and execs `zdx-go <command> --root ROOT` (`crates/zdx-cli/src/cli/commands/go_program.rs`); the bot service runs `zdx-go gateway` directly. `apps/build.sh` builds it into `apps/bin/zdx-go` (gitignored) with the Mini App embedded (needs `bun`), or without it (`--no-web`)
 - `apps/web/`: Svelte Mini App frontend, embedded into `zdx-go` by `apps/build.sh` (see `apps/web/AGENTS.md`)
 - `apps/gateway/`: Go Telegram + Mini App gateway (see `apps/gateway/AGENTS.md`)
 - `apps/monitor/`, `apps/tui/`: Go monitor and chat TUI (see their `AGENTS.md`)
 - `apps/acp/`: Go ACP agent for editors (`zdx acp`, see `apps/acp/AGENTS.md`)
-- `apps/shared/`: shared Go packages and the `quota`, `jobs`, `git`, `service`, `media`, and `auth` commands (see `apps/shared/AGENTS.md`)
+- `apps/shared/`: shared Go packages and the `quota`, `jobs`, `git`, `service`, `media`, `auth`, and `secret` commands (see `apps/shared/AGENTS.md`)
 - `apps/coordinator/`: Go coordinator, the engine service (`zdx-go coordinator`, see `apps/coordinator/AGENTS.md`)
 - `.github/workflows/`: CI/release workflows
 - `.cargo/config.toml`: cargo aliases, lld linker, and incremental builds for workspace crates (overrides a global `incremental = false`; works with a global sccache wrapper, which still caches dependencies)
@@ -85,6 +85,7 @@ All common tasks are available via `just` (see `justfile`). Run `just` to list a
 - `bun test apps/web/tool-pairing.test.mjs` (transcript tool pairing: result, interrupted, live, and orphaned calls and their shared views)
 - `bun test apps/web/sent-message.test.mjs` (worker prompt split: orchestrator sender, user request, notes, plain-text fallback)
 - `bun test apps/web/cache-view.test.mjs` (Trajectory Cache tab: request order, flagged-row ranking, unknown-value formats)
+- `bun test apps/web/secret-seal.test.mjs` (secret relay form: sealing round trip, `startapp=s_` ids, framing)
 
 ## Verification
 

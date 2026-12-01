@@ -117,6 +117,7 @@ var ServiceCapabilities = append(slices.Clone(TurnCapabilities),
 	engine.CapTouchedWorkers, engine.CapWorkerMirrorRoute, engine.CapFeedbackSubmit, engine.CapGenerate,
 	engine.CapBtwSeed, engine.CapTopicStart, engine.CapCatalog, engine.CapSetChatModel,
 	engine.CapThreadViews, engine.CapArtifactViews, engine.CapMonitorViews, engine.CapThreadRoot,
+	engine.CapSecretRelay,
 )
 
 // BotComponents builds the bot from the shared handles.
@@ -147,17 +148,19 @@ func BotComponents(ctx context.Context, d Deps, settings Settings, parts Parts) 
 	steer := bot.SteerObserver(ctx, acks, h, d.Log)
 	mirrors := &bot.MirrorFeed{Telegram: d.Telegram, Lookup: d.Engine.WorkerMirror, MiniAppBase: settings.MiniAppURL(), Log: d.Log}
 	workers := &bot.WorkerNotices{Telegram: d.Telegram, Engine: d.Engine, MiniAppBase: settings.MiniAppURL(), RefreshHeader: hook.RefreshHeader, Mirrors: mirrors, Log: d.Log}
+	secrets := &bot.SecretPrompts{Telegram: d.Telegram, MiniAppBase: settings.MiniAppURL(), Log: d.Log}
 	observe := func(ev engine.Event) {
 		steer(ev)
 		workers.Dispatch(ctx, ev)
+		secrets.Dispatch(ctx, ev)
 	}
 	return Components{
 		Messages: h, Callbacks: h, Renderer: presenter, Observe: observe,
-		Wait:          func() { h.Wait(); hook.Wait(); workers.Wait() },
+		Wait:          func() { h.Wait(); hook.Wait(); workers.Wait(); secrets.Wait() },
 		RendererReady: ready,
 		Connected:     mirrors.Forget,
 		Before:        workers.Before,
-		Busy:          func() bool { return h.Busy() || hookBusy(hook) || workers.Busy() },
+		Busy:          func() bool { return h.Busy() || hookBusy(hook) || workers.Busy() || secrets.Busy() },
 	}
 }
 
@@ -194,7 +197,8 @@ type Config struct {
 	// Assets is the built Mini App (apps/web/dist); nil makes the shell 500.
 	Assets fs.FS
 	// HTTPAddr overrides the Mini App listen address (default
-	// ":<server.port>", all interfaces, as the Rust server binds).
+	// "127.0.0.1:<server.port>": the tunnel reaches it on loopback, and
+	// nothing else on the network should).
 	HTTPAddr string
 	// Build makes the presentation components from the shared handles.
 	Build func(Deps) (Components, error)
@@ -293,6 +297,7 @@ func Run(ctx context.Context, cfg Config) error {
 			Engine:         &MiniAppEngine{Client: eng, RootForChat: cfg.Settings.RootForChat, Root: cfg.Settings.Root, Telegram: tg, Log: log, Quota: quota.Options{Home: cfg.Home, Version: zdxVersion}, Home: cfg.Home},
 			Deliveries:     deliveries,
 			Feedback:       FeedbackGate{Allow: allow},
+			Secrets:        ServiceSecrets{Client: eng},
 			Logger:         log,
 		})
 		if err != nil {
@@ -300,7 +305,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		addr := cfg.HTTPAddr
 		if addr == "" {
-			addr = ":" + strconv.Itoa(int(cfg.Settings.Server.Port))
+			addr = "127.0.0.1:" + strconv.Itoa(int(cfg.Settings.Server.Port))
 		}
 		ln, err = net.Listen("tcp", addr)
 		if err != nil {

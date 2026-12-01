@@ -18,6 +18,7 @@ Scope: CLI argument parsing/router, subcommands, and interactive/exec mode entry
 - `src/cli/commands/acp.rs`: `zdx acp` execs the Go ACP agent (`apps/acp`), `ACP` = `zdx-go acp`, as `--root ROOT`; the editor's stdin and stdout pass through unchanged
 - `src/cli/commands/monitor.rs`: `zdx monitor [-- ARGS]` execs the Go monitor (`apps/monitor`), `MONITOR` = `zdx-go monitor`, as `--root ROOT ARGS`
 - `src/cli/commands/git.rs`: `zdx git ARGS` (`status|scope|diff [--thread ID]`) execs the Go Git views (`apps/shared/gitview/cli`), `GIT` = `zdx-go git`, as `--root ROOT ARGS` with the arguments unchanged (Go owns their help); prints the Mini App route body as JSON
+- `src/cli/commands/secret.rs`: `zdx secret ARGS` (`fill ...`) execs the Go secret helper (`apps/shared/secret/cli`), `SECRET` = `zdx-go secret`, as `--root ROOT ARGS` with the arguments unchanged (Go owns their help)
 - `src/cli/commands/imagine.rs`: image generation command handler (`zdx imagine`); `tests/integration/imagine.rs` covers the OpenAI Images API route (endpoint, saved file type, flag errors) against a mock server
 - `src/cli/commands/speak.rs`: text-to-speech command handler (`zdx speak`); thin wrapper over `zdx_engine::audio::speak::synthesize_speech`
 - `src/cli/commands/transcribe.rs`: speech-to-text command handler (`zdx transcribe <file>`; `--model`, `--language`, `--vocabulary`, `--diarize`, `--json`, `--list-models`); wraps `zdx_engine::audio::transcribe::transcribe_audio_detailed` + `supported_models` and `zdx_engine::audio::vocabulary::load`

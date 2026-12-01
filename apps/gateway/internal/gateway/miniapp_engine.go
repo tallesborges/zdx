@@ -381,3 +381,17 @@ var _ miniapp.FeedbackGate = FeedbackGate{}
 func (g FeedbackGate) Allows(userID int64, route miniapp.FeedbackRoute) bool {
 	return g.Allow.FeedbackAllowed(userID, route.Chat)
 }
+
+// ServiceSecrets is the Mini App's secret relay over the engine socket
+// (capability secret_relay). It carries descriptors and sealed answers
+// only.
+type ServiceSecrets struct{ Client *engine.Client }
+
+func (s ServiceSecrets) SecretView(ctx context.Context, id string) (json.RawMessage, error) {
+	body, err := s.Client.SecretView(ctx, id)
+	return body, mapError(err)
+}
+
+func (s ServiceSecrets) SecretAnswer(ctx context.Context, req miniapp.SecretAnswer) error {
+	return mapError(s.Client.SecretAnswer(ctx, engine.SecretAnswer{ID: req.ID, UserID: req.UserID, Deny: req.Deny, Sealed: req.Sealed}))
+}

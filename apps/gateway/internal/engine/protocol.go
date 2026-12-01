@@ -151,6 +151,25 @@ type FeedbackSubmit struct {
 
 func (FeedbackSubmit) op() string { return "feedback_submit" }
 
+// SecretView asks for a pending secret request's descriptor (capability
+// secret_relay).
+type SecretView struct {
+	ID string `json:"id"`
+}
+
+func (SecretView) op() string { return protocol.OpSecretView }
+
+// SecretAnswer hands the Mini App's sealed answer (or denial) to the
+// waiting helper (capability secret_relay).
+type SecretAnswer struct {
+	ID     string                 `json:"id"`
+	UserID int64                  `json:"user_id"`
+	Deny   bool                   `json:"deny,omitempty"`
+	Sealed *protocol.SealedSecret `json:"sealed,omitempty"`
+}
+
+func (SecretAnswer) op() string { return protocol.OpSecretAnswer }
+
 func (Submit) op() string           { return "submit" }
 func (Status) op() string           { return "status" }
 func (Cancel) op() string           { return "cancel" }
@@ -228,6 +247,9 @@ type Reply struct {
 
 	// event
 	Event *Event `json:"event,omitempty"`
+
+	// secret (secret_view): the pending request's descriptor.
+	Secret json.RawMessage `json:"secret,omitempty"`
 
 	// text (compose_user_text), reply_parts (the reply Markdown)
 	Text *string `json:"text,omitempty"`
@@ -313,6 +335,7 @@ const (
 	CapHoldTokens        = protocol.CapHoldTokens
 	CapWorkerMirrorRoute = protocol.CapWorkerMirrorRoute
 	CapTouchedWorkers    = protocol.CapTouchedWorkers
+	CapSecretRelay       = protocol.CapSecretRelay
 )
 
 // ProtocolCapabilities is the first protocol version that reports
@@ -332,6 +355,12 @@ const (
 	// hold_tokens). The hold now belongs to this renderer's subscription
 	// token: post the reply to Route with the delivery rules, then release.
 	EventTurnReplay = "turn_replay"
+	// EventSecretRequested and EventSecretSettled are the secret relay's
+	// (capability secret_relay): a request the user answers in the Mini
+	// App, and its outcome. Event.Secret holds the descriptor or the
+	// outcome (protocol.SecretDescriptor, protocol.SecretSettled).
+	EventSecretRequested = protocol.EventSecretRequested
+	EventSecretSettled   = protocol.EventSecretSettled
 )
 
 // Turn kinds.
@@ -374,6 +403,9 @@ type Event struct {
 
 	// worker
 	OwnerThreadID *string `json:"owner_thread_id,omitempty"`
+
+	// secret_requested, secret_settled
+	Secret json.RawMessage `json:"secret,omitempty"`
 
 	Inner json.RawMessage `json:"event,omitempty"`
 }
