@@ -21,7 +21,7 @@ import (
 )
 
 // served starts a Server on f's home with runner; the chat client is the
-// one the chat TUI and the ACP agent use. It stops at the end of the test.
+// one the chat TUI uses. It stops at the end of the test.
 func served(t *testing.T, f *fixture, runner string, env []string) (*Server, *chat.Client) {
 	t.Helper()
 	s, c, _ := startServer(t, f, runner, env)
@@ -291,11 +291,12 @@ func TestServerRefusesWhatItDoesNotServe(t *testing.T) {
 		`{"op":"no_such_view","thread_id":"thread-1"}`:              `does not serve "no_such_view"`,
 		`{"op":"record_delivery","thread_id":"thread-1"}`:           "needs a thread_id and a record",
 		`{"op":"subscribe","renderer":true,"thread_id":"thread-1"}`: "applies only to observers",
-		`not json`:                                                                     "not a JSON object",
-		submit(`,"route":{"chat":-1,"topic":2}`):                                       "without a route",
-		submit(`,"images":[{"mime_type":"image/png"}]`):                                "image 1 needs a mime_type and data",
-		submit(`,"images":[{"mime_type":"image/png","data":"AA=="},{}]`):               "image 2 needs",
-		strings.Replace(submit(""), `"text":"x"`, `"text":" "`, 1):                     "message is empty",
+		`not json`:                                      "not a JSON object",
+		submit(`,"route":{"chat":-1,"topic":2}`):        "without a route",
+		submit(`,"zdit":true`):                          "chat or zdit, not both",
+		submit(`,"images":[{"mime_type":"image/png"}]`): "image 1 needs a mime_type and data",
+		submit(`,"images":[{"mime_type":"image/png","data":"AA=="},{}]`): "image 2 needs",
+		strings.Replace(submit(""), `"text":"x"`, `"text":" "`, 1):       "message is empty",
 		submit(`,"rerun":true`):                                                        "send no text",
 		submit(`,"rerun":true,"text":"","model":"anthropic:x"`):                        "--model applies only when a thread is created",
 		submit(`,"follow":"all"`):                                                      "follow all",
@@ -312,6 +313,32 @@ func TestServerRefusesWhatItDoesNotServe(t *testing.T) {
 	}
 	if f.exists("args") {
 		t.Fatal("a refused submit started a runner")
+	}
+}
+
+// A zdit submit (capability zdit_submit) runs as the zdit client: the
+// runner's input names it, so the runner picks the zdit layer and surface.
+func TestServerRunsAZditSubmitAsTheZditClient(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	runner := f.runner(`cp "$(sed -n '/^--input$/{n;p;}' "$DIR/args")" "$DIR/input.json"
+` + echoRunner)
+	_, c := served(t, f, runner, []string{"PATH=/usr/bin:/bin"})
+	ctx := context.Background()
+	if err := c.Require(ctx, "ordinary_submit", "zdit_submit"); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := c.Subscribe(ctx, "thread-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := `{"op":"submit","thread_id":"thread-1","root":"` + f.root + `","ordinary":true,"zdit":true,"text":"hello","images":[],"follow":"none","delivery":"queue"}`
+	if reply := raw(t, f.home, line); reply["reply"] != "submitted" {
+		t.Fatalf("submit: %v", reply)
+	}
+	collect(t, sub, 1)
+	if got := f.read("input.json"); !strings.Contains(got, `"client":"zdit"`) {
+		t.Fatalf("the runner gets the zdit client: %s", got)
 	}
 }
 

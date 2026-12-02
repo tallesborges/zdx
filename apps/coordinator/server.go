@@ -37,7 +37,7 @@ import (
 // `worker_mirror_route` the mirror topic in a worker's snapshot
 // (workers.go).
 var Capabilities = []string{
-	"ordinary_submit", "chat_submit", "acp_submit", "subscribe_thread", "rerun",
+	"ordinary_submit", "chat_submit", "zdit_submit", "subscribe_thread", "rerun",
 	"catalog", "update_thread", "reopen_thread", "thread_views", "thread_context",
 	"resolve_thread", "compose_user_text", "reply_parts", "record_delivery", "hold_tokens",
 	"touched_workers", "worker_mirror_route",
@@ -100,7 +100,7 @@ const MaxQueued = 8
 const requestLimit = 64 << 20
 
 // Server is a long-running coordinator: it serves the engine socket of a
-// ZDX home for ordinary chat and editor turns, and runs each turn through
+// ZDX home for ordinary chat and zdit turns, and runs each turn through
 // the pinned runner (Run). Turns of one thread run one at a time, in
 // submit order; different threads run at the same time.
 type Server struct {
@@ -753,7 +753,7 @@ type submitRequest struct {
 	Root      string            `json:"root"`
 	Ordinary  bool              `json:"ordinary"`
 	Chat      bool              `json:"chat"`
-	ACP       bool              `json:"acp"`
+	Zdit      bool              `json:"zdit"`
 	Rerun     bool              `json:"rerun"`
 	Profile   *string           `json:"profile"`
 	Model     *string           `json:"model"`
@@ -784,16 +784,16 @@ func badImage(images []json.RawMessage) string {
 // refusal says why a submit is outside this slice, or "".
 func (r submitRequest) refusal() string {
 	switch {
-	case !r.Ordinary && (r.Chat || r.ACP):
-		return "`chat` and `acp` apply only to an ordinary thread"
+	case !r.Ordinary && (r.Chat || r.Zdit):
+		return "`chat` and `zdit` apply only to an ordinary thread"
 	case !r.Ordinary && r.Rerun:
 		return "`rerun` applies only to an ordinary thread"
 	case r.Ordinary && r.Profile != nil:
 		return "`profile` does not apply to an ordinary thread"
-	case r.Route != nil && (r.Chat || r.ACP):
-		return "`chat` and `acp` apply only to an ordinary thread without a route"
-	case r.Chat && r.ACP:
-		return "a submit is chat or acp, not both"
+	case r.Route != nil && (r.Chat || r.Zdit):
+		return "`chat` and `zdit` apply only to an ordinary thread without a route"
+	case r.Chat && r.Zdit:
+		return "a submit is chat or zdit, not both"
 	case r.Rerun && (r.Text != "" || len(r.Images) > 0):
 		return "`rerun` runs the persisted history; send no text or images"
 	case !r.Rerun && strings.TrimSpace(r.Text) == "" && len(r.Images) == 0:
@@ -824,12 +824,12 @@ func (s *Server) submit(ctx context.Context, conn net.Conn, r *bufio.Reader, lin
 		write(conn, errorReply("invalid", "%s", why))
 		return
 	}
-	// As the engine service's OrdinaryClient::of: chat, acp, or else a
+	// As the engine service's OrdinaryClient: chat, zdit, or else a
 	// service turn (routed or not: `zdx engine send --ordinary`).
 	client := "service"
 	switch {
-	case req.ACP:
-		client = "acp"
+	case req.Zdit:
+		client = "zdit"
 	case req.Chat:
 		client = "chat"
 	}

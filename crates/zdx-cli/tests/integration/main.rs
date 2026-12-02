@@ -6,7 +6,6 @@
 
 mod fixtures;
 
-mod acp_go;
 mod ask_media_audio;
 mod background_subagent;
 mod blocked_config;
@@ -51,3 +50,4 @@ mod tool_bash;
 mod tool_use_loop;
 mod transcribe;
 mod turn_failed_notice;
+mod zdit_submit;

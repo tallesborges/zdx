@@ -62,9 +62,9 @@ pub const EXEC_INSTRUCTION_LAYER: &str =
 pub const CHAT_INSTRUCTION_LAYER: &str =
     include_str!("../instruction_layers/chat_instruction_layer.md");
 
-/// Instruction layer for an editor's agent panel (ACP).
-pub const ACP_INSTRUCTION_LAYER: &str =
-    include_str!("../instruction_layers/acp_instruction_layer.md");
+/// Instruction layer for zdit's chat pane.
+pub const ZDIT_INSTRUCTION_LAYER: &str =
+    include_str!("../instruction_layers/zdit_instruction_layer.md");
 
 /// Instruction layer for Telegram bot.
 pub const TELEGRAM_INSTRUCTION_LAYER: &str =

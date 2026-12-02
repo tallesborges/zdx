@@ -512,3 +512,26 @@ func TestRealOldRunnersNeverStart(t *testing.T) {
 		})
 	}
 }
+
+// ZdxGoEnv names a prebuilt zdx-go (never built here) for the real-runner
+// tests that run its chat TUI or its coordinator as a separate process.
+const ZdxGoEnv = "ZDX_SHARED_TEST_ZDX_GO"
+
+// savedOf is a thread's messages and interruptions, in file order.
+func savedOf(h *realHome, thread string) []string {
+	data, _ := os.ReadFile(threadFile(h.home, thread))
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		var ev struct{ Type, Role, Text string }
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "message":
+			out = append(out, ev.Role+":"+ev.Text)
+		case "interrupted":
+			out = append(out, "interrupted")
+		}
+	}
+	return out
+}

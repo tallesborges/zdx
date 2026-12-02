@@ -510,7 +510,7 @@ pub struct ReopenThread {
 }
 
 /// Checks that an interactive client in `root` may reopen `thread_id` and
-/// continue it (the ACP agent's `session/load`): the [`resumable`] rule
+/// continue it (zdit's thread list): the [`resumable`] rule
 /// (no Telegram conversation, no managed worker, the same project root),
 /// and a top-level ordinary thread of its own: no subagent or helper run,
 /// no worker, no persistent profile, no alias. It reads only metadata.

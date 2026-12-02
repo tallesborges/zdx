@@ -4,7 +4,7 @@
 //
 // Usage:
 //
-//	zdx-go coordinator [--root ROOT] turn --thread ID [--runner PATH] [--client service|chat|acp] -p TEXT
+//	zdx-go coordinator [--root ROOT] turn --thread ID [--runner PATH] [--client service|chat|zdit] -p TEXT
 //	zdx-go coordinator turn --retry INPUT [--runner PATH] [--rerun]
 //	zdx-go coordinator reconcile INPUT [--runner PATH]
 //	zdx-go coordinator inputs
@@ -13,7 +13,7 @@
 //	zdx-go coordinator check [--runner PATH]
 //
 // `serve` answers the home's engine socket ($ZDX_HOME/run/engine.sock) for
-// ordinary chat and editor turns (status, submit, subscribe, cancel,
+// ordinary chat and zdit turns (status, submit, subscribe, cancel,
 // catalog, update_thread, and the thread views; package coordinator Server)
 // until SIGINT or SIGTERM. ROOT is the views root. It refuses to start while an
 // engine service runs on the home, and writes run/engine.pid, so `zdx engine
@@ -175,7 +175,7 @@ func turn(ctx context.Context, args []string, root, zdxHome string, stdout, stde
 	thread := fs.String("thread", "", "thread id")
 	text := fs.String("p", "", "the message")
 	runner := fs.String("runner", "", "absolute path of the pinned zdx runner (default $"+RunnerEnv+")")
-	client := fs.String("client", "service", "instruction layer: service, chat, or acp")
+	client := fs.String("client", "service", "instruction layer: service, chat, or zdit")
 	retry := fs.String("retry", "", "send a kept input again")
 	rerun := fs.Bool("rerun", false, "with --retry of a recorded input: answer its saved message again (tools may run twice)")
 	if err := fs.Parse(args); err != nil {

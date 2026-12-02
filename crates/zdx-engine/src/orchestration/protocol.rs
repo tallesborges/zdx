@@ -89,11 +89,11 @@ pub struct Submit {
     /// surface and activity kind `chat`. Needs `ordinary` and no `route`.
     #[serde(default)]
     pub chat: bool,
-    /// Run the ordinary turn for an editor's agent panel (the Go ACP agent):
-    /// the ACP instruction layer, and surface and activity kind `acp`. Needs
-    /// `ordinary` and no `route`; excludes `chat`.
+    /// Run the ordinary turn for zdit's chat pane: the zdit instruction
+    /// layer, and surface and activity kind `zdit`. Needs `ordinary` and no
+    /// `route`; excludes `chat`.
     #[serde(default)]
-    pub acp: bool,
+    pub zdit: bool,
     /// Model spec stored on a new thread, so every later turn keeps it.
     #[serde(default)]
     pub model: Option<String>,

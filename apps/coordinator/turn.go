@@ -101,7 +101,7 @@ type Turn struct {
 	// `{mime_type, data}`), as the client sent them; none for a rerun.
 	Images []json.RawMessage
 	// Client picks the runner's instruction layer: service (the
-	// non-interactive layer), chat, or acp.
+	// non-interactive layer), chat, or zdit.
 	Client string
 	// Route makes it a Telegram turn (client service): the runner uses the
 	// Telegram layer and reply length.
@@ -175,7 +175,7 @@ func (t *Turn) validate() error {
 	case t.Rerun && (t.Text != "" || len(t.Images) > 0):
 		return errors.New("a rerun sends no message")
 	case t.Route != nil && t.Client != "service":
-		return errors.New("a routed turn is a service turn, not a chat or editor one")
+		return errors.New("a routed turn is a service turn, not a chat or zdit one")
 	case t.Profile && (t.Client != "service" || t.Rerun):
 		return errors.New("a persistent-profile turn is a service turn and is never rerun")
 	case !filepath.IsAbs(t.Home):
@@ -184,9 +184,9 @@ func (t *Turn) validate() error {
 		return errors.New("empty message")
 	}
 	switch t.Client {
-	case "service", "chat", "acp":
+	case "service", "chat", "zdit":
 	default:
-		return fmt.Errorf("client %q: use service, chat, or acp", t.Client)
+		return fmt.Errorf("client %q: use service, chat, or zdit", t.Client)
 	}
 	if info, err := os.Stat(t.Root); err != nil || !info.IsDir() {
 		return fmt.Errorf("root %q is not a directory", t.Root)

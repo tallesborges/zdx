@@ -12,7 +12,7 @@ import (
 )
 
 // serve runs `zdx-go coordinator serve`: the engine socket of the home for
-// ordinary chat and editor turns, until a signal.
+// ordinary chat and zdit turns, until a signal.
 func serve(ctx context.Context, zdxHome, root, runner string, stderr io.Writer) int {
 	if runner == "" || !filepath.IsAbs(runner) {
 		fmt.Fprintf(stderr, "zdx-go coordinator: serve needs an absolute runner: pass --runner or set $%s\n", RunnerEnv)

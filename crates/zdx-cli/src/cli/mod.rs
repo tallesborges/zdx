@@ -481,10 +481,6 @@ enum Commands {
         monitor_args: Vec<String>,
     },
 
-    /// Agent Client Protocol (ACP v1) agent on stdin and stdout, for editors
-    /// such as Zed (starts `zdx-go acp`; turns run in the engine service)
-    Acp,
-
     /// Git views of a repository as JSON, the bodies of the Mini App Git
     /// routes. Runs `zdx-go git`; `zdx git --help` lists its commands
     #[command(disable_help_flag = true)]
@@ -1862,10 +1858,6 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
         ),
         Commands::Models { command } => dispatch_models(command, context).await,
         Commands::Monitor { monitor_args } => dispatch_monitor(&monitor_args, context),
-        Commands::Acp => {
-            let root = resolve_root(context.root, context.worktree_id)?;
-            commands::acp::run(&root)
-        }
         Commands::Git { args } => {
             let root = resolve_root(context.root, context.worktree_id)?;
             commands::git::run(&root, args)

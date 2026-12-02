@@ -12,7 +12,6 @@
 //	jobs     the jobs program (`zdx jobs`, and the scheduler service)
 //	git      the Git views as JSON (`zdx git`)
 //	service  the launchd lifecycle of the services (`zdx service`)
-//	acp      the Agent Client Protocol agent for editors (`zdx acp`)
 //	media    local image work Rust asks for (JSON on stdin; run by zdx)
 //	telegram outbound Telegram sends Rust asks for (JSON on stdin; run by zdx)
 //	auth     provider login and logout (`zdx login`, `zdx logout`), and the
@@ -27,7 +26,6 @@ import (
 	"io"
 	"os"
 
-	acp "github.com/tallesborges/zdx/apps/acp/cli"
 	coordinator "github.com/tallesborges/zdx/apps/coordinator/cli"
 	gateway "github.com/tallesborges/zdx/apps/gateway/cli"
 	monitor "github.com/tallesborges/zdx/apps/monitor/cli"
@@ -52,7 +50,6 @@ const usage = `usage: zdx-go <command> ARGS
   jobs     the jobs program (zdx jobs, and the scheduler service)
   git      the Git views as JSON (zdx git)
   service  the launchd lifecycle of the services (zdx service)
-  acp      the Agent Client Protocol agent for editors (zdx acp)
   media    local image work Rust asks for (JSON on stdin; run by zdx)
   telegram outbound Telegram sends Rust asks for (JSON on stdin; run by zdx)
   auth     provider login and logout (zdx login, zdx logout), and the
@@ -71,7 +68,6 @@ var commands = map[string]func([]string) int{
 	"jobs":        jobs.Main,
 	"git":         git.Main,
 	"service":     service.Main,
-	"acp":         acp.Main,
 	"media":       media.Main,
 	"telegram":    telegram.Main,
 	"auth":        auth.Main,

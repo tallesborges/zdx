@@ -1,7 +1,7 @@
-// Package chat is the chat surfaces' side of the engine socket (the Go chat
-// TUI and the ACP adapter): the requests an interactive chat sends (submit,
-// cancel, update_thread, catalog, generate, transcribe_audio, prepare_image)
-// and the thread subscription it reads every event from.
+// Package chat is the Go chat TUI's side of the engine socket: the requests
+// an interactive chat sends (submit, cancel, update_thread, catalog,
+// generate, transcribe_audio, prepare_image) and the thread subscription it
+// reads every event from.
 // crates/zdx-engine/src/orchestration/protocol.rs is the source of truth;
 // apps/shared/socket moves the lines and never drops, merges, or reorders
 // them, and neither does this package: every event line of the subscription
@@ -534,10 +534,6 @@ type SubmitRequest struct {
 	Steer bool
 	// Rerun runs the saved history again without a new message.
 	Rerun bool
-	// ACP runs the turn for an editor's agent panel (capability
-	// acp_submit: the ACP instruction layer, surface `acp`) instead of the
-	// terminal chat.
-	ACP bool
 }
 
 type submitBody struct {
@@ -545,7 +541,6 @@ type submitBody struct {
 	Root     string  `json:"root"`
 	Ordinary bool    `json:"ordinary"`
 	Chat     bool    `json:"chat"`
-	ACP      bool    `json:"acp,omitempty"`
 	Rerun    bool    `json:"rerun,omitempty"`
 	Text     string  `json:"text"`
 	Images   []Image `json:"images"`
@@ -553,16 +548,12 @@ type submitBody struct {
 	Delivery string  `json:"delivery"`
 }
 
-// Submit sends one message as an ordinary chat turn (with req.ACP, an
-// editor's). Its events arrive on the thread's subscription (Subscribe),
-// which must be open first. It checks the client's capability first: an
-// older service ignores `chat` and `acp` and would run the non-interactive
-// layer.
+// Submit sends one message as an ordinary chat turn. Its events arrive on
+// the thread's subscription (Subscribe), which must be open first. It
+// checks the capability first: an older service ignores `chat` and would
+// run the non-interactive layer.
 func (c *Client) Submit(ctx context.Context, req SubmitRequest) (Submitted, error) {
 	caps := []string{protocol.CapOrdinarySubmit, protocol.CapChatSubmit}
-	if req.ACP {
-		caps[1] = protocol.CapAcpSubmit
-	}
 	if req.Rerun {
 		caps = append(caps, protocol.CapRerun)
 	}
@@ -570,7 +561,7 @@ func (c *Client) Submit(ctx context.Context, req SubmitRequest) (Submitted, erro
 		return Submitted{}, err
 	}
 	body := submitBody{
-		ThreadID: req.ThreadID, Root: c.Root, Ordinary: true, Chat: !req.ACP, ACP: req.ACP, Rerun: req.Rerun,
+		ThreadID: req.ThreadID, Root: c.Root, Ordinary: true, Chat: true, Rerun: req.Rerun,
 		Text: req.Text, Images: req.Images, Follow: "none", Delivery: "queue",
 	}
 	if body.Images == nil {

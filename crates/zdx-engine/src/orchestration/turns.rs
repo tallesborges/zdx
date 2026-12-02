@@ -32,13 +32,13 @@ pub const ACTIVITY_KIND: &str = "orchestrator";
 /// Surface and activity kind of an interactive terminal chat's turns
 /// ([`Submit::chat`](super::protocol::Submit::chat)).
 pub const CHAT_ACTIVITY_KIND: &str = "chat";
-/// Surface and activity kind of an editor agent panel's turns
-/// ([`Submit::acp`](super::protocol::Submit::acp)).
-pub const ACP_ACTIVITY_KIND: &str = "acp";
+/// Surface and activity kind of zdit's chat turns
+/// ([`Submit::zdit`](super::protocol::Submit::zdit)).
+pub const ZDIT_ACTIVITY_KIND: &str = "zdit";
 
 /// The client an unrouted ordinary turn is for, from its submit
 /// ([`Submit::chat`](super::protocol::Submit::chat),
-/// [`Submit::acp`](super::protocol::Submit::acp)); it picks the instruction
+/// [`Submit::zdit`](super::protocol::Submit::zdit)); it picks the instruction
 /// layer and the surface. A routed turn is the bot's whatever this says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,8 +48,8 @@ pub enum OrdinaryClient {
     Service,
     /// The terminal chat.
     Chat,
-    /// An editor's agent panel.
-    Acp,
+    /// zdit's chat pane.
+    Zdit,
 }
 
 /// Opens (or creates) an ordinary agent thread and returns its id. A new
@@ -394,12 +394,12 @@ pub async fn run_ordinary(turn: OrdinaryTurn) {
         }
     };
     // Routed turns are the bot's topics and keep its surface and activity
-    // kind, chat and editor turns their client's; others run as this
+    // kind, chat and zdit turns their client's; others run as this
     // service's.
     let surface = match layer {
         OrdinaryLayer::Telegram => "telegram",
         OrdinaryLayer::Chat => CHAT_ACTIVITY_KIND,
-        OrdinaryLayer::Acp => ACP_ACTIVITY_KIND,
+        OrdinaryLayer::Zdit => ZDIT_ACTIVITY_KIND,
         OrdinaryLayer::Exec => ACTIVITY_KIND,
     };
     let options = AgentOptions {
@@ -433,7 +433,7 @@ pub(super) fn ordinary_layer(routed: bool, client: OrdinaryClient) -> OrdinaryLa
     match (routed, client) {
         (true, _) => OrdinaryLayer::Telegram,
         (false, OrdinaryClient::Chat) => OrdinaryLayer::Chat,
-        (false, OrdinaryClient::Acp) => OrdinaryLayer::Acp,
+        (false, OrdinaryClient::Zdit) => OrdinaryLayer::Zdit,
         (false, OrdinaryClient::Service) => OrdinaryLayer::Exec,
     }
 }

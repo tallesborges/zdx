@@ -11,7 +11,7 @@ Scope: embedded asset content (prompts, instruction layers, default TOMLs, bundl
 - `instruction_layers/job_instruction_layer.md`: job-specific rules, applied on top of the exec layer (keep shared one-shot rules in the exec layer only)
 - `instruction_layers/exec_instruction_layer.md`: non-interactive `zdx exec` run rules (direct CLI, orchestrator workers, zbar)
 - `instruction_layers/chat_instruction_layer.md`: interactive chat output rules (the service's `chat` submits, i.e. the Go chat TUI)
-- `instruction_layers/acp_instruction_layer.md`: editor agent-panel rules (the service's `acp` submits, i.e. the Go ACP agent): saved-file behavior, editor `<context>` blocks, Markdown output, next steps as plain text (no `<followups>`)
+- `instruction_layers/zdit_instruction_layer.md`: zdit chat-pane rules (the service's `zdit` submits): zdit's code chips and `<zdit-selection>` blocks (format owned by zdit's `navcore/selection_text.odin`), excerpts vs files on disk, Markdown for a narrow pane, project-path file references, next steps as plain text (no `<followups>`)
 - `instruction_layers/telegram_instruction_layer.md`: Telegram bot output rules
 - `default_config.toml`: default configuration template (generated output; do not edit by hand)
 - `default_models.toml`: default model registry fallback

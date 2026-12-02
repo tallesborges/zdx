@@ -952,7 +952,7 @@ mod handoff_registry_tests {
         use crate::tools::surface_keeps_background_jobs as keeps;
 
         assert!(keeps(Some("chat")), "interactive TUI outlives the run");
-        assert!(keeps(Some("acp")), "the engine service runs editor turns");
+        assert!(keeps(Some("zdit")), "the engine service runs zdit turns");
         assert!(keeps(Some("telegram")), "bot service outlives the run");
         assert!(keeps(Some("exec")), "exec drains before exiting");
         assert!(!keeps(Some("unknown-surface")));

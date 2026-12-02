@@ -824,6 +824,11 @@ mod tests {
         assert!(check_input(2, unknown.as_bytes()).is_err());
         let missing = good.replace(r#""images":[],"#, "");
         assert!(check_input(2, missing.as_bytes()).is_err());
+        let zdit = good.replace(r#""client":"chat""#, r#""client":"zdit""#);
+        assert!(check_input(2, zdit.as_bytes()).is_ok());
+        // The removed editor client is a client it does not know.
+        let acp = good.replace(r#""client":"chat""#, r#""client":"acp""#);
+        assert!(check_input(2, acp.as_bytes()).is_err());
         // A Go coordinator's profile turn names the worker exec contract
         // it runs its workers with: only this build's runs.
         let with = |n: u32| {

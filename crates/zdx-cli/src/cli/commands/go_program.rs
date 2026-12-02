@@ -1,8 +1,8 @@
 //! `zdx-go`, the one Go binary `zdx` runs in its own place (exec), with the
 //! command first: the Telegram gateway (`zdx bot`), the monitor
 //! (`zdx monitor`), the chat TUI (bare `zdx`), the quota reader
-//! (`zdx quota`), the jobs program (`zdx jobs`), the Git views
-//! (`zdx git`), and the ACP agent (`zdx acp`). All get the same contract: `$ZDX_GO` (an absolute path) or
+//! (`zdx quota`), the jobs program (`zdx jobs`), and the Git views
+//! (`zdx git`). All get the same contract: `$ZDX_GO` (an absolute path) or
 //! the installed `~/.local/bin/zdx-go`, never a PATH lookup, never this
 //! binary; this `ZDX_HOME`; this binary as `ZDX_BIN` unless already set.
 //! Being the same process, the program receives this process's signals and

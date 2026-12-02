@@ -138,10 +138,6 @@ monitor-check:
 tui-check:
     cd apps && test -z "$(gofmt -l tui)" && go vet ./tui/... && go test -race ./tui/...
 
-# go-check for the ACP agent packages only (apps/acp)
-acp-check:
-    cd apps && test -z "$(gofmt -l acp)" && go vet ./acp/... && go test -race ./acp/...
-
 # go-check for the shared packages and the zdx-go entry point only (apps/shared, apps/cmd)
 shared-check:
     cd apps && test -z "$(gofmt -l shared cmd)" && go vet ./shared/... ./cmd/... && go test -race ./shared/... ./cmd/...

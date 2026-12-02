@@ -22,8 +22,8 @@ import (
 
 // The chat client against the server and a real runner: two turns of one
 // thread, each streamed and saved; the turn's turn_finished arrives only
-// once its answer is in the thread file, and turn_ended after it. An
-// editor (acp) submit gets the editor layer. Nothing is kept.
+// once its answer is in the thread file, and turn_ended after it. A zdit
+// submit gets the zdit layer. Nothing is kept.
 func TestRealServerChatRoundTrip(t *testing.T) {
 	runner := realRunner(t)
 	h := newRealHome(t, nil)
@@ -81,8 +81,9 @@ func TestRealServerChatRoundTrip(t *testing.T) {
 	if !strings.Contains(second, "ANSWER-1") || !strings.Contains(second, "TUI") {
 		t.Fatal("the second request lacks the first turn or the chat layer")
 	}
-	if _, err := c.Submit(ctx, chat.SubmitRequest{ThreadID: "editor-1", Text: "MSG-ACP", ACP: true}); err != nil {
-		t.Fatal(err)
+	zdit := `{"op":"submit","thread_id":"zdit-1","root":"` + h.root + `","ordinary":true,"zdit":true,"text":"MSG-ZDIT","images":[],"follow":"none","delivery":"queue"}`
+	if reply := raw(t, h.home, zdit); reply["reply"] != "submitted" {
+		t.Fatalf("zdit submit: %v", reply)
 	}
 	for h.count() < 3 {
 		time.Sleep(20 * time.Millisecond)
@@ -90,11 +91,11 @@ func TestRealServerChatRoundTrip(t *testing.T) {
 	h.mu.Lock()
 	third := h.requests[2]
 	h.mu.Unlock()
-	if !strings.Contains(third, "Agent Client Protocol") {
-		t.Fatal("an editor submit did not get the editor layer")
+	if !strings.Contains(third, "chat pane of zdit") || strings.Contains(third, "TUI") {
+		t.Fatal("a zdit submit did not get the zdit layer")
 	}
 	for {
-		if turn, _ := c.RunningTurn(ctx, "editor-1"); turn == 0 {
+		if turn, _ := c.RunningTurn(ctx, "zdit-1"); turn == 0 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

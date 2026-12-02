@@ -87,7 +87,7 @@ func (f *fakeService) requests(op string) []map[string]any {
 	return out
 }
 
-var allCaps = []string{"ordinary_submit", "chat_submit", "acp_submit", "subscribe_thread", "update_thread", "catalog", "thread_views", "rerun"}
+var allCaps = []string{"ordinary_submit", "chat_submit", "subscribe_thread", "update_thread", "catalog", "thread_views", "rerun"}
 
 func agentLine(turn int, inner string) string {
 	return fmt.Sprintf(`{"reply":"event","event":{"type":"agent","thread_id":"t1","turn_id":%d,"event":%s}}`, turn, inner)
@@ -160,33 +160,6 @@ func TestSubmitSendsAChatTurn(t *testing.T) {
 	}
 	if imgs, ok := req["images"].([]any); !ok || len(imgs) != 0 {
 		t.Errorf("images = %v, want []", req["images"])
-	}
-	if _, ok := req["acp"]; ok {
-		t.Errorf("a chat submit sends no acp: %v", req)
-	}
-}
-
-// An ACP submit runs as the editor's client, not the terminal chat, and
-// needs acp_submit: an older service would ignore `acp`.
-func TestSubmitSendsAnACPTurn(t *testing.T) {
-	f := serve(t, allCaps, func(map[string]any) []string {
-		return []string{`{"reply":"submitted","thread_id":"t1","input_id":3,"queued_ahead":0,"in_turn":false}`}
-	})
-	if _, err := NewAt(f.path, "/root").Submit(context.Background(), SubmitRequest{ThreadID: "t1", Text: "hi", ACP: true}); err != nil {
-		t.Fatal(err)
-	}
-	req := f.requests("submit")[0]
-	if req["acp"] != true || req["chat"] != false || req["ordinary"] != true {
-		t.Fatalf("submit %v", req)
-	}
-	old := serve(t, []string{"ordinary_submit", "chat_submit"}, func(map[string]any) []string {
-		t.Error("submit sent to a service without acp_submit")
-		return nil
-	})
-	_, err := NewAt(old.path, "/r").Submit(context.Background(), SubmitRequest{ThreadID: "t1", Text: "hi", ACP: true})
-	var unsupported *protocol.ErrUnsupported
-	if !errors.As(err, &unsupported) || unsupported.Capability != protocol.CapAcpSubmit {
-		t.Fatalf("err = %v", err)
 	}
 }
 

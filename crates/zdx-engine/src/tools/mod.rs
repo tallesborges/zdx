@@ -203,7 +203,7 @@ impl BackgroundExecution {
 /// one of two ways:
 ///
 /// - it outlives the run: the engine service, which runs the interactive
-///   TUI's turns (`chat`), an editor agent panel's (`acp`), Telegram-routed
+///   TUI's turns (`chat`), zdit's chat pane's (`zdit`), Telegram-routed
 ///   turns (`telegram`), and its own (`orchestrator`), keeps running and can
 ///   poll or kill the job afterwards;
 /// - it drains before exiting: `zdx exec` — which is also how orchestrator
@@ -218,7 +218,7 @@ impl BackgroundExecution {
 pub fn surface_keeps_background_jobs(surface: Option<&str>) -> bool {
     matches!(
         surface,
-        Some("chat" | "acp" | "telegram" | "exec" | "orchestrator")
+        Some("chat" | "zdit" | "telegram" | "exec" | "orchestrator")
     )
 }
 
