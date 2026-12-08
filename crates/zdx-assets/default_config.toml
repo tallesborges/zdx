@@ -259,7 +259,7 @@ models = []
 
 [providers.alibaba]
 enabled = true
-models = ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus"]
+models = ["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus"]
 
 [providers.qwen_code]
 enabled = false
@@ -290,7 +290,7 @@ models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-arg
 enabled = true
 # api_key = "..."  # Overrides MINIMAX_API_KEY env var
 # base_url = "https://api.minimax.io/v1"
-models = ["MiniMax-M3"]
+models = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
 
 [providers.zai]
 enabled = true

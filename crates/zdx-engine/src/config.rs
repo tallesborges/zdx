@@ -2574,6 +2574,7 @@ fn default_alibaba_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
         models: vec![
+            "qwen4-max".to_string(),
             "qwen3.8-max".to_string(),
             "qwen3.8-flash".to_string(),
             "qwen3.7-plus".to_string(),
@@ -2671,7 +2672,11 @@ fn default_opencode_go_provider() -> ProviderConfig {
 fn default_minimax_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
-        models: vec!["MiniMax-M3".to_string()],
+        models: vec![
+            "MiniMax-M4".to_string(),
+            "MiniMax-M3.1-Flash".to_string(),
+            "MiniMax-M3".to_string(),
+        ],
         ..Default::default()
     }
 }

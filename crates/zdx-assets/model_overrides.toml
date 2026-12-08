@@ -70,6 +70,51 @@ cache_read = 0.06
 cache_write = 0.0
 context_limit = 1000000
 
+# MiniMax-M4 and MiniMax-M3.1-Flash: flat standard rates (no input-length tier
+# listed). Both take text, image, and video input and always think. Max output:
+# M4 262144, M3.1-Flash 524288.
+# https://platform.minimax.io/docs/pricing/overview,
+# https://platform.minimax.io/docs/api-reference/text-chat-openai — verified 2026-12-07
+[[override]]
+id = "minimax:MiniMax-M4"
+input = 0.8
+output = 3.1
+cache_read = 0.05
+cache_write = 0.0
+context_limit = 1000000
+output_limit = 262144
+reasoning = true
+input_images = true
+
+[[override]]
+id = "minimax:MiniMax-M3.1-Flash"
+input = 0.15
+output = 0.6
+cache_read = 0.015
+cache_write = 0.0
+context_limit = 1000000
+output_limit = 524288
+reasoning = true
+input_images = true
+
+# Qwen4-Max (`qwen4-max`, released 2026-11-16) on Model Studio international
+# (Singapore, the `alibaba` default endpoint): flat rate over the 1M window in
+# thinking and non-thinking modes. ZDX sends no cache breakpoints, so only the
+# implicit cache applies: hits at $0.075, no write charge. Text, image, and video
+# input. Max output 262144 in thinking mode (131072 without thinking).
+# https://www.alibabacloud.com/help/en/model-studio/qwen4-max,
+# https://www.alibabacloud.com/help/en/model-studio/explicit-cache-qwen4 — verified 2026-12-07
+[[override]]
+id = "alibaba:qwen4-max"
+input = 1.5
+output = 4.5
+cache_read = 0.075
+cache_write = 0.0
+context_limit = 1000000
+output_limit = 262144
+reasoning = true
+input_images = true
+
 # OpenRouter is authoritative for openrouter:* ids; models.dev serves a stale $1.75 output.
 # https://openrouter.ai/z-ai/glm-4.7 — verified 2026-06-08
 [[override]]
