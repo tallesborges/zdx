@@ -212,7 +212,7 @@ models = ["google/gemini-3.8-flash", "meta/muse-spark-1.3", "meta/muse-spark-1.3
 
 [providers.google_antigravity]
 enabled = true
-models = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-pro-agent", "gemini-3.1-pro-low", "claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"]
+models = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-3.8-flash-tiered"]
 
 [providers.moonshot]
 enabled = true
@@ -230,7 +230,7 @@ models = ["gpt-5.6-luna", "glm-5.3", "glm-5.3-flash", "kimi-k3", "mimo-v2.6-pro"
 enabled = true
 # api_key = "sk-..."  # Overrides STEPFUN_API_KEY env var
 # base_url = "https://api.stepfun.ai/v1"
-models = ["step-3.7-flash"]
+models = ["step-5", "step-3.7-flash"]
 
 [providers.xiaomi]
 enabled = true
@@ -284,7 +284,7 @@ models = ["mimo-v2.6-pro", "mimo-v2.6-flash"]
 enabled = true
 # api_key = "..."  # Overrides GEMINI_API_KEY env var
 # base_url = "https://generativelanguage.googleapis.com/v1beta"
-models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]
+models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 [providers.minimax]
 enabled = true
@@ -296,7 +296,7 @@ models = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
 enabled = true
 # api_key = "..."  # Overrides ZAI_API_KEY env var
 # base_url = "https://api.z.ai/api/paas/v4"
-models = ["glm-5.3", "glm-5.3-flash"]
+models = ["glm-5.4", "glm-5.3-flash"]
 
 [providers.xai]
 enabled = true

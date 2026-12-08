@@ -2537,7 +2537,7 @@ fn default_muse_code_provider() -> ProviderConfig {
 fn default_stepfun_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
-        models: vec!["step-3.7-flash".to_string()],
+        models: vec!["step-5".to_string(), "step-3.7-flash".to_string()],
         ..Default::default()
     }
 }
@@ -2600,11 +2600,8 @@ fn default_gemini_provider() -> ProviderConfig {
         models: vec![
             "gemini-4-neon".to_string(),
             "gemini-4-hydrogen".to_string(),
-            "gemini-4-carbon".to_string(),
-            "gemini-4-argon".to_string(),
             "gemini-3.8-flash".to_string(),
             "gemini-3.5-flash-lite".to_string(),
-            "gemini-3.1-pro-preview".to_string(),
         ],
         ..Default::default()
     }
@@ -2622,17 +2619,7 @@ fn default_google_antigravity_provider() -> ProviderConfig {
             "gemini-4-hydrogen-high".to_string(),
             "gemini-4-hydrogen-medium".to_string(),
             "gemini-4-hydrogen-low".to_string(),
-            "gemini-4-argon-high".to_string(),
-            "gemini-4-argon-medium".to_string(),
-            "gemini-4-argon-low".to_string(),
-            "gemini-3.8-flash-high".to_string(),
-            "gemini-3.8-flash-medium".to_string(),
-            "gemini-3.8-flash-low".to_string(),
-            "gemini-pro-agent".to_string(),
-            "gemini-3.1-pro-low".to_string(),
-            "claude-sonnet-4-6".to_string(),
-            "claude-opus-4-6-thinking".to_string(),
-            "gpt-oss-120b-medium".to_string(),
+            "gemini-3.8-flash-tiered".to_string(),
         ],
         ..Default::default()
     }
@@ -2680,7 +2667,7 @@ fn default_minimax_provider() -> ProviderConfig {
 fn default_zai_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
-        models: vec!["glm-5.3".to_string(), "glm-5.3-flash".to_string()],
+        models: vec!["glm-5.4".to_string(), "glm-5.3-flash".to_string()],
         ..Default::default()
     }
 }
@@ -5260,16 +5247,11 @@ file = "prompts/template.md"
         let providers = ProvidersConfig::default();
 
         assert_eq!(
-            providers.gemini.models[..4],
-            [
-                "gemini-4-neon",
-                "gemini-4-hydrogen",
-                "gemini-4-carbon",
-                "gemini-4-argon"
-            ]
+            providers.gemini.models[..3],
+            ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
         );
         assert_eq!(
-            providers.google_antigravity.models[..11],
+            providers.google_antigravity.models[..9],
             [
                 "gemini-4-neon-xhigh",
                 "gemini-4-neon-high",
@@ -5279,9 +5261,7 @@ file = "prompts/template.md"
                 "gemini-4-hydrogen-high",
                 "gemini-4-hydrogen-medium",
                 "gemini-4-hydrogen-low",
-                "gemini-4-argon-high",
-                "gemini-4-argon-medium",
-                "gemini-4-argon-low"
+                "gemini-3.8-flash-tiered"
             ]
         );
 

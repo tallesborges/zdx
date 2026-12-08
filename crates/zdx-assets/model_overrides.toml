@@ -130,6 +130,22 @@ output = 0.5
 cache_read = 0.03
 cache_write = 0.0
 
+# Step 5 (`step-5`, released 2026-12-01): models.dev serves $1.05 / $3.00, not
+# StepFun's list price. The cache-miss input price includes the cache write.
+# Text, image, and video input; 1M context; 64K max output.
+# https://platform.stepfun.ai/docs/en/guides/pricing/details,
+# https://platform.stepfun.ai/docs/en/guides/models/step-5 — verified 2026-12-08
+[[override]]
+id = "stepfun:step-5"
+input = 1.0
+output = 2.7
+cache_read = 0.1
+cache_write = 0.0
+context_limit = 1000000
+output_limit = 65536
+reasoning = true
+input_images = true
+
 # DeepSeek-V4.1-Flash (`deepseek-flash`, released 2026-09-10): too new for models.dev.
 # Peak (standard) rates pinned; off-peak is 50% of these. Native vision + thinking mode.
 # https://api-docs.deepseek.com/quick_start/pricing/ — verified 2026-09-11
@@ -144,55 +160,22 @@ output_limit = 384000
 reasoning = true
 input_images = true
 
-# Antigravity fixed-tier models bake the reasoning effort into the model id
-# (-low/-medium/-high), so a separate user-selectable thinking level is redundant
-# and misleading in the UI. Flag them non-reasoning to hide the thinking picker/
-# indicator. The live catalog reports supportsThinking=true for every suffixed
-# id, but the tier is already fixed by the id the user picked.
+# Gemini 3.8 Flash on Antigravity: one `gemini-3.8-flash-tiered` id; the
+# backend no longer serves the fixed -low/-medium/-high ids. The level comes
+# from the request's thinkingConfig, so it is a reasoning model with a
+# user-selectable level. Limits from the live fetchAvailableModels catalog (CLI
+# client): 1048576 input, 65536 output. Verified: 2026-12-08.
 [[override]]
-id = "google-antigravity:gemini-3.8-flash-high"
-reasoning = false
-
-[[override]]
-id = "google-antigravity:gemini-3.8-flash-medium"
-reasoning = false
-
-[[override]]
-id = "google-antigravity:gemini-3.8-flash-low"
-reasoning = false
-
-[[override]]
-id = "google-antigravity:gemini-3.1-pro-low"
-reasoning = false
-
-# Gemini 4 Argon tiers on Antigravity. Unlike 3.8 Flash, the request's
-# thinkingLevel is sent from the tier suffix (the backend honors the request
-# level over the tier), so the id fixes the effort. Limits and image support
-# from the live fetchAvailableModels catalog (CLI client). Verified: 2026-10-18.
-[[override]]
-id = "google-antigravity:gemini-4-argon-high"
-reasoning = false
+id = "google-antigravity:gemini-3.8-flash-tiered"
+reasoning = true
 input_images = true
 context_limit = 1048576
 output_limit = 65536
 
-[[override]]
-id = "google-antigravity:gemini-4-argon-medium"
-reasoning = false
-input_images = true
-context_limit = 1048576
-output_limit = 65536
-
-[[override]]
-id = "google-antigravity:gemini-4-argon-low"
-reasoning = false
-input_images = true
-context_limit = 1048576
-output_limit = 65536
-
-# Gemini 4 Hydrogen tiers on Antigravity: same rules as the Argon tiers (the
-# tier suffix is sent as thinkingLevel; `xhigh` is accepted). The bare
-# `gemini-4-hydrogen` id returns 404 there. The live catalog (CLI client, daily
+# Gemini 4 Hydrogen tiers on Antigravity. The tier suffix is sent as
+# thinkingLevel (the backend honors the request level over the tier), so the id
+# fixes the effort and the model is flagged non-reasoning; `xhigh` is accepted.
+# The bare `gemini-4-hydrogen` id returns 404 there. The live catalog (CLI client, daily
 # endpoint) reports 1048576 context and 262144 max output; output is pinned to
 # the documented 65536 synchronous cap instead. Verified: 2026-11-13.
 [[override]]
@@ -289,19 +272,6 @@ reasoning = true
 input_images = true
 context_limit = 1048576
 output_limit = 65536
-
-# Gemini 4 Argon (`gemini-4-argon`, Gemini API GA 2026-10-13): pinned to the current
-# introductory rate, valid through 2026-11-30. Cached input is 95% off input.
-# EXPIRES: from 2026-12-01 the standard rate is $4 input / $20 output ($0.20 cached);
-# update this pin then. Context/output pass through (1048576 / 32768, matching the
-# live models.get metadata for generateContent).
-# https://aistudio.google.com/learn/gemini-4-argon-developer-guide — verified 2026-10-13
-[[override]]
-id = "gemini:gemini-4-argon"
-input = 2.0
-output = 10.0
-cache_read = 0.1
-cache_write = 0.0
 
 # Gemini 4 Carbon (`gemini-4-carbon`, Gemini API GA 2026-11-10): pinned to the
 # standard rate that applies from 2026-12-01. Through 2026-11-30 Google bills the

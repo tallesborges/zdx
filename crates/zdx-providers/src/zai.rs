@@ -131,9 +131,13 @@ fn zai_chat_config(config: ZaiConfig) -> (OpenAIChatCompletionsConfig, HashMap<S
     )
 }
 
-/// True for the models that cannot stop reasoning (GLM-5.3 and GLM-5.3-Flash).
+/// True for the models that cannot stop reasoning (GLM-5.4, GLM-5.3, and
+/// GLM-5.3-Flash). GLM-5.4 documents `thinking.type` as `enabled` only.
 fn forces_thinking(model: &str) -> bool {
-    matches!(bare_model_id(model), "glm-5.3" | "glm-5.3-flash")
+    matches!(
+        bare_model_id(model),
+        "glm-5.4" | "glm-5.3" | "glm-5.3-flash"
+    )
 }
 
 /// Effort vocabulary the GLM-5.3 family accepts: `low | high | max`.
@@ -185,7 +189,7 @@ mod tests {
 
     #[test]
     fn glm_5_3_carries_effort_instead_of_a_thinking_toggle() {
-        for model in ["glm-5.3", "glm-5.3-flash", "zai:glm-5.3"] {
+        for model in ["glm-5.4", "glm-5.3", "glm-5.3-flash", "zai:glm-5.3"] {
             let (chat, extra) = zai_chat_config(config(model, ThinkingLevel::Max));
             assert!(
                 chat.thinking.is_none(),

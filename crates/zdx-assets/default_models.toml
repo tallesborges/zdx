@@ -496,6 +496,23 @@ input_images = true
 output_limit = 1048576
 
 [[model]]
+id = "stepfun:step-5"
+provider = "stepfun"
+display_name = "Step 5"
+context_limit = 1000000
+
+[model.pricing]
+input = 1.0
+output = 2.7
+cache_read = 0.1
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 65536
+
+[[model]]
 id = "stepfun:step-3.7-flash"
 provider = "stepfun"
 display_name = "Step 3.7 Flash"
@@ -649,40 +666,6 @@ input_images = true
 output_limit = 65536
 
 [[model]]
-id = "gemini:gemini-4-carbon"
-provider = "gemini"
-display_name = "Gemini 4 Carbon"
-context_limit = 1048576
-
-[model.pricing]
-input = 4.0
-output = 20.0
-cache_read = 0.2
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 32768
-
-[[model]]
-id = "gemini:gemini-4-argon"
-provider = "gemini"
-display_name = "Gemini 4 Argon"
-context_limit = 1048576
-
-[model.pricing]
-input = 2.0
-output = 10.0
-cache_read = 0.1
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 32768
-
-[[model]]
 id = "gemini:gemini-3.8-flash"
 provider = "gemini"
 display_name = "Gemini 3.8 Flash"
@@ -709,23 +692,6 @@ context_limit = 1048576
 input = 0.3
 output = 2.5
 cache_read = 0.03
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "gemini:gemini-3.1-pro-preview"
-provider = "gemini"
-display_name = "Gemini 3.1 Pro Preview"
-context_limit = 1048576
-
-[model.pricing]
-input = 2.0
-output = 12.0
-cache_read = 0.2
 cache_write = 0.0
 
 [model.capabilities]
@@ -870,111 +836,9 @@ input_images = true
 output_limit = 65536
 
 [[model]]
-id = "google-antigravity:gemini-4-argon-high"
+id = "google-antigravity:gemini-3.8-flash-tiered"
 provider = "google-antigravity"
-display_name = "Gemini 4 Argon High"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-4-argon-medium"
-provider = "google-antigravity"
-display_name = "Gemini 4 Argon Medium"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-4-argon-low"
-provider = "google-antigravity"
-display_name = "Gemini 4 Argon Low"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-3.8-flash-high"
-provider = "google-antigravity"
-display_name = "Gemini 3.8 Flash High"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-3.8-flash-medium"
-provider = "google-antigravity"
-display_name = "Gemini 3.8 Flash Medium"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-3.8-flash-low"
-provider = "google-antigravity"
-display_name = "Gemini 3.8 Flash Low"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gemini-pro-agent"
-provider = "google-antigravity"
-display_name = "Gemini 3.1 Pro High"
+display_name = "gemini-3.8-flash-tiered (custom)"
 context_limit = 1048576
 
 [model.pricing]
@@ -986,74 +850,6 @@ cache_write = 0.0
 [model.capabilities]
 reasoning = true
 input_images = true
-output_limit = 65535
-
-[[model]]
-id = "google-antigravity:gemini-3.1-pro-low"
-provider = "google-antigravity"
-display_name = "Gemini 3.1 Pro Low"
-context_limit = 1048576
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:claude-sonnet-4-6"
-provider = "google-antigravity"
-display_name = "Claude Sonnet 4.6 Thinking"
-context_limit = 1000000
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:claude-opus-4-6-thinking"
-provider = "google-antigravity"
-display_name = "Claude Opus 4.6 Thinking"
-context_limit = 1000000
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 65536
-
-[[model]]
-id = "google-antigravity:gpt-oss-120b-medium"
-provider = "google-antigravity"
-display_name = "GPT-OSS 120B Medium"
-context_limit = 131072
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = false
-input_images = false
 output_limit = 65536
 
 [[model]]
@@ -1288,9 +1084,9 @@ input_images = true
 output_limit = 524288
 
 [[model]]
-id = "zai:glm-5.3"
+id = "zai:glm-5.4"
 provider = "zai"
-display_name = "GLM-5.3"
+display_name = "GLM-5.4"
 context_limit = 1000000
 
 [model.pricing]
@@ -1301,7 +1097,7 @@ cache_write = 0.0
 
 [model.capabilities]
 reasoning = true
-input_images = false
+input_images = true
 output_limit = 131072
 
 [[model]]
