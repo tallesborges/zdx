@@ -327,6 +327,31 @@ output_limit = 131072
 reasoning = true
 input_images = true
 
+# Muse Ember 1.1 (`muse-ember-1.1`, released 2026-12-08): not in models.dev yet
+# (OpenRouter has only the `:free` route), so pin the official metadata. Model API
+# list price, same rate at every context length; Meta waives it until 2026-12-15
+# 23:59 PT, pinned here at list price. Input: text, image, video, audio, PDF;
+# reasoning `minimal`..`max`. Muse Code serves it on every plan, so that entry
+# keeps zeroed pricing.
+# https://dev.meta.ai/docs/muse-ember, https://dev.meta.ai/resources/blog/build-with-muse-ember-1-1 (verified 2026-12-08)
+[[override]]
+id = "meta:muse-ember-1.1"
+input = 0.07
+output = 0.35
+cache_read = 0.002
+cache_write = 0.0
+context_limit = 1048576
+output_limit = 524288
+reasoning = true
+input_images = true
+
+[[override]]
+id = "muse-code:muse-ember-1.1"
+context_limit = 1048576
+output_limit = 524288
+reasoning = true
+input_images = true
+
 # MAI Code 2 and MAI Code 2 Flash (GitHub Copilot, released 2026-11-17): not in
 # models.dev or OpenRouter, so the updater reuses the hand-written entries in
 # default_models.toml; pin the metadata here so it cannot drift. Model card:

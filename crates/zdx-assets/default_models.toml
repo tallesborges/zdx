@@ -1347,6 +1347,23 @@ input_images = true
 output_limit = 131072
 
 [[model]]
+id = "meta:muse-ember-1.1"
+provider = "meta"
+display_name = "Muse Ember 1.1"
+context_limit = 1048576
+
+[model.pricing]
+input = 0.07
+output = 0.35
+cache_read = 0.002
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 524288
+
+[[model]]
 id = "muse-code:muse-wonder-1.0"
 provider = "muse-code"
 display_name = "Muse Wonder"
@@ -1396,6 +1413,23 @@ cache_write = 0.0
 reasoning = true
 input_images = true
 output_limit = 131072
+
+[[model]]
+id = "muse-code:muse-ember-1.1"
+provider = "muse-code"
+display_name = "Muse Ember 1.1"
+context_limit = 1048576
+
+[model.pricing]
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 524288
 
 [[model]]
 id = "alibaba:qwen4-max"

@@ -251,7 +251,7 @@ models = ["mai-code-2", "mai-code-2-flash", "claude-sonnet-5.5", "claude-haiku-5
 
 [providers.muse_code]
 enabled = true
-models = ["muse-wonder-full-1.0", "muse-wonder-1.0", "muse-spark-1.3"]
+models = ["muse-wonder-full-1.0", "muse-wonder-1.0", "muse-spark-1.3", "muse-ember-1.1"]
 
 [providers.elevenlabs]
 enabled = true
@@ -267,7 +267,7 @@ models = ["qwen3-coder-plus", "qwen3-coder-next"]
 
 [providers.meta]
 enabled = true
-models = ["muse-wonder-1.0", "muse-spark-1.3", "muse-spark-1.3-contributor"]
+models = ["muse-wonder-1.0", "muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"]
 
 [providers.custom]
 

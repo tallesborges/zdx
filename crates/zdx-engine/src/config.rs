@@ -2511,6 +2511,7 @@ fn default_meta_provider() -> ProviderConfig {
             "muse-wonder-1.0".to_string(),
             "muse-spark-1.3".to_string(),
             "muse-spark-1.3-contributor".to_string(),
+            "muse-ember-1.1".to_string(),
         ],
         ..Default::default()
     }
@@ -2529,6 +2530,7 @@ fn default_muse_code_provider() -> ProviderConfig {
             "muse-wonder-full-1.0".to_string(),
             "muse-wonder-1.0".to_string(),
             "muse-spark-1.3".to_string(),
+            "muse-ember-1.1".to_string(),
         ],
         ..Default::default()
     }
