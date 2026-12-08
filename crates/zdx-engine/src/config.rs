@@ -2651,19 +2651,15 @@ fn default_opencode_go_provider() -> ProviderConfig {
         enabled: Some(true),
         models: vec![
             "gpt-5.6-luna".to_string(),
-            "grok-4.5".to_string(),
             "glm-5.3".to_string(),
             "glm-5.3-flash".to_string(),
             "kimi-k3".to_string(),
-            "kimi-k2.7-code".to_string(),
             "mimo-v2.6-pro".to_string(),
             "mimo-v2.6-flash".to_string(),
             "minimax-m3".to_string(),
             "qwen3.8-max".to_string(),
             "qwen3.7-plus".to_string(),
             "deepseek-v4-pro".to_string(),
-            "deepseek-v4-flash".to_string(),
-            "hy3".to_string(),
         ],
         ..Default::default()
     }

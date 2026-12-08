@@ -1129,24 +1129,6 @@ output_limit = 1048576
 api = "openai-completions"
 
 [[model]]
-id = "opencode-go:kimi-k2.7-code"
-provider = "opencode-go"
-display_name = "Kimi K2.7 Code"
-context_limit = 262144
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 262144
-api = "openai-completions"
-
-[[model]]
 id = "opencode-go:mimo-v2.6-pro"
 provider = "opencode-go"
 display_name = "MiMo-V2.6-Pro"
@@ -1240,60 +1222,6 @@ api = "anthropic-messages"
 id = "opencode-go:deepseek-v4-pro"
 provider = "opencode-go"
 display_name = "DeepSeek V4 Pro"
-context_limit = 1000000
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = false
-output_limit = 384000
-api = "openai-completions"
-
-[[model]]
-id = "opencode-go:hy3"
-provider = "opencode-go"
-display_name = "Hy3"
-context_limit = 256000
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = false
-output_limit = 128000
-api = "openai-completions"
-
-[[model]]
-id = "opencode-go:grok-4.5"
-provider = "opencode-go"
-display_name = "Grok 4.5"
-context_limit = 500000
-
-[model.pricing]
-input = 0.0
-output = 0.0
-cache_read = 0.0
-cache_write = 0.0
-
-[model.capabilities]
-reasoning = true
-input_images = true
-output_limit = 500000
-api = "openai-completions"
-
-[[model]]
-id = "opencode-go:deepseek-v4-flash"
-provider = "opencode-go"
-display_name = "DeepSeek V4 Flash"
 context_limit = 1000000
 
 [model.pricing]
