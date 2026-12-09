@@ -1251,7 +1251,7 @@ mod tests {
         let home = crate::test_support::temp_zdx_home();
         let root = home.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
-        let fixed = "google-antigravity:gemini-4-argon-high";
+        let fixed = "google-antigravity:gemini-4-neon-high";
         assert!(!crate::models::model_supports_reasoning(fixed));
         let mut thread = thread_persistence::Thread::with_id("topic".to_string()).unwrap();
         thread

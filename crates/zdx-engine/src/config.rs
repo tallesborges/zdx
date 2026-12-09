@@ -5272,12 +5272,18 @@ file = "prompts/template.md"
             vec![
                 "muse-wonder-1.0",
                 "muse-spark-1.3",
-                "muse-spark-1.3-contributor"
+                "muse-spark-1.3-contributor",
+                "muse-ember-1.1"
             ]
         );
         assert_eq!(
             providers.muse_code.models,
-            vec!["muse-wonder-full-1.0", "muse-wonder-1.0", "muse-spark-1.3"]
+            vec![
+                "muse-wonder-full-1.0",
+                "muse-wonder-1.0",
+                "muse-spark-1.3",
+                "muse-ember-1.1"
+            ]
         );
 
         // Gemini 3.8 Flash batch is deliberately absent: OpenRouter serves it only
