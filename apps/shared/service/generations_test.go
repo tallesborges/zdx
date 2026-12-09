@@ -125,6 +125,16 @@ func TestTheEnginePlistRunsTheCoordinatorAndALegacyOneIsOutdated(t *testing.T) {
 	if err != nil || legacy.Generations != "" || !legacy.IsOutdated(Engine) {
 		t.Fatalf("a Rust engine plist must be outdated: %+v %v", legacy, err)
 	}
+	if l.ProcessType != "Standard" {
+		t.Fatalf("the engine runs at normal priority: %+v", l)
+	}
+	background, _ := ParseLaunch(strings.Replace(plist, "<string>Standard</string>", "<string>Background</string>", 1))
+	if background.ProcessType != "Background" || !background.IsOutdated(Engine) {
+		t.Fatalf("a Background engine plist must be outdated: %+v", background)
+	}
+	if bot, _ := ParseLaunch(h.RenderPlist(Bot, "/Users/x/.local/bin/zdx-go", "/Users/x/projects")); bot.ProcessType != "Background" || bot.IsOutdated(Bot) {
+		t.Fatalf("the bot stays Background: %+v", bot)
+	}
 }
 
 func TestTheEngineInstallIsCheckedAndGuarded(t *testing.T) {

@@ -28,6 +28,21 @@ func cliArgs(s Service, root, generations string) []string {
 	return []string{"--root", root, "engine", "launch", "--generations", generations}
 }
 
+// processType is the launchd `ProcessType` of s. The engine runs every
+// turn and worker, so it is `Standard`: under `Background` its processes
+// get only the efficiency cores and throttled disk reads, and on a busy Mac
+// a request that reads a few config files waits for seconds. Every process
+// launchd starts inherits this policy, and a process cannot drop it from
+// inside (`setpriority(PRIO_DARWIN_PROCESS, 0, 0)` succeeds and changes
+// nothing); only the policy a process starts with counts. The bot and the
+// scheduler stay `Background`.
+func processType(s Service) string {
+	if s == Engine {
+		return "Standard"
+	}
+	return "Background"
+}
+
 // RenderPlist is the launchd plist of s running program for root. The
 // engine runs the Go coordinator of the default install root of
 // generations: program (the stable `zdx`) runs `engine launch --generations
@@ -72,7 +87,7 @@ func (h *Host) renderPlist(s Service, program string, cli []string, root string)
     <key>ThrottleInterval</key>
     <integer>10</integer>` + exitTimeout + `
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>` + processType(s) + `</string>
     <key>StandardOutPath</key>
     <string>` + xmlEscape(h.LogPath(s, false)) + `</string>
     <key>StandardErrorPath</key>
@@ -108,6 +123,8 @@ type Launch struct {
 	// Generations is the engine's install root on the Go coordinator
 	// (`engine launch --generations DIR`); "" for the Rust engine service.
 	Generations string
+	// ProcessType is the plist's launchd `ProcessType`; "" when it has none.
+	ProcessType string
 }
 
 // InstalledLaunch reads the plist of s; nil, nil when it is not installed.
@@ -140,6 +157,7 @@ func ParseLaunch(plist string) (*Launch, error) {
 	if home, ok := plistStringAfterKey(plist, "ZDX_HOME"); ok {
 		l.ZdxHome = &home
 	}
+	l.ProcessType, _ = plistStringAfterKey(plist, "ProcessType")
 	command, found := "", false
 	for _, v := range plistStrings(plist) {
 		if strings.HasPrefix(v, "exec ") {
@@ -181,16 +199,20 @@ func ParseLaunch(plist string) (*Launch, error) {
 	return l, nil
 }
 
-// IsOutdated reports whether the command arguments are not the ones
-// `install` writes now. They change only with the program's contract, as
-// when the bot moved from `zdx-gateway --root ROOT bot` to `zdx-go gateway
-// --root ROOT bot`; launchd keeps running the loaded command until the
-// service is installed again. The program path is not compared: `install
+// IsOutdated reports whether the command arguments or the `ProcessType`
+// are not the ones `install` writes now. They change only with the
+// program's contract, as when the bot moved from `zdx-gateway --root ROOT
+// bot` to `zdx-go gateway --root ROOT bot`, or the engine from `Background`
+// to `Standard`; launchd keeps the loaded definition until the service is
+// installed again. The program path is not compared: `install
 // --program` may have set another one. An engine plist of the removed Rust
 // engine service (`engine serve`, no install root) is outdated: a restart
 // installs the Go coordinator of the default install root in its place. An
 // engine on another install root keeps it.
 func (l *Launch) IsOutdated(s Service) bool {
+	if l.ProcessType != processType(s) {
+		return true
+	}
 	want := cliArgs(s, l.Root, l.Generations)
 	if len(want) != len(l.Args) {
 		return true
