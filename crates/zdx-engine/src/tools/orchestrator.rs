@@ -247,7 +247,7 @@ fn definition_for(op: Op) -> ToolDefinition {
                 "properties": {
                     "root": {
                         "type": "string",
-                        "description": "Absolute path to an existing project directory the worker runs in. Pass it for work that belongs to a specific project. Omit it to use your configured default worker root; the resolved root is reported back in the result."
+                        "description": "Absolute path to an existing directory the worker runs in. The worker reads the AGENTS.md and .zdx/config.toml files of this root and the folders above it, so pass the most specific folder for the task: the project's own folder, else the workspace root that contains it. Omit it only for work that belongs to no project, to use your configured default worker root; the resolved root is reported back in the result."
                     },
                     "prompt": {
                         "type": "string",

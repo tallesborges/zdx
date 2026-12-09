@@ -209,7 +209,7 @@ pub fn telegram_workspaces_block(config: &Config, chat_id: Option<i64>) -> Optio
         let root = shorten_home(&worker_root.display().to_string(), &home);
         let _ = write!(
             block,
-            "\nYour default worker root is `{root}`. Omit `root` in `Create_Thread` to use it; pass an explicit `root` for work that belongs to a specific project.\n"
+            "\nYour default worker root is `{root}`. It is for work that belongs to no project: omit `root` in `Create_Thread` to use it. For project work, pass the project's own folder, else the workspace root that contains it.\n"
         );
     }
     Some(block)
