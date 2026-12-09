@@ -52,7 +52,7 @@
         )
       : undefined,
   );
-  /** An input span's message, split into sender, request, and notes. */
+  /** An input span's message, split into sender, request, and instructions. */
   let selectedMessage = $derived(
     selected?.kind === "input" ? parseSentMessage(inputText(selected)) : undefined,
   );
@@ -306,7 +306,7 @@
                 <span class="sender">from orchestrator · <span>{message.sender}</span></span>
               {/if}
               {#if message.labeled}
-                <p class="prompt-label">User request</p>
+                <p class="prompt-label">User message</p>
               {/if}
               {#if expanded[turn.index] || clamped[turn.index]}
                 <button
@@ -324,10 +324,10 @@
                   <span class="prompt-clamp" use:watchClamp={turn.index}>{message.body}</span>
                 </div>
               {/if}
-              {#if message.notes}
-                <details class="notes">
-                  <summary>Orchestrator notes</summary>
-                  <p>{message.notes}</p>
+              {#if message.instructions}
+                <details class="instructions">
+                  <summary>Orchestrator instructions</summary>
+                  <p>{message.instructions}</p>
                 </details>
               {/if}
             </div>
@@ -493,12 +493,12 @@
 
         <div class="message">
           {#if selectedMessage.labeled}
-            <h4>User request</h4>
+            <h4>User message</h4>
           {/if}
           <p>{selectedMessage.body}</p>
-          {#if selectedMessage.notes}
-            <h4>Orchestrator notes</h4>
-            <p class="notes-text">{selectedMessage.notes}</p>
+          {#if selectedMessage.instructions}
+            <h4>Orchestrator instructions</h4>
+            <p class="instructions-text">{selectedMessage.instructions}</p>
           {/if}
         </div>
       {:else}
@@ -802,13 +802,13 @@
     color: var(--color-link);
   }
 
-  .notes {
+  .instructions {
     margin-top: 0.4rem;
     padding-top: 0.25rem;
     border-top: 1px dashed var(--color-border);
   }
 
-  .notes summary {
+  .instructions summary {
     display: flex;
     align-items: center;
     min-height: 1.75rem;
@@ -820,14 +820,14 @@
     cursor: pointer;
   }
 
-  .notes summary::before {
+  .instructions summary::before {
     margin-right: 0.35rem;
     content: "▸";
   }
 
-  .notes[open] summary::before { content: "▾"; }
+  .instructions[open] summary::before { content: "▾"; }
 
-  .notes p {
+  .instructions p {
     margin: 0;
     font-size: 0.6875rem;
     white-space: pre-wrap;
@@ -1259,7 +1259,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .message .notes-text {
+  .message .instructions-text {
     font-size: 0.75rem;
     color: var(--color-muted-foreground);
   }

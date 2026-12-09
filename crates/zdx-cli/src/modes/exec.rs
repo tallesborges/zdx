@@ -16,11 +16,14 @@ use zdx_engine::core::events::{AgentEvent, TurnStatus};
 use zdx_engine::core::thread_persistence::{self, Thread, ThreadEvent};
 use zdx_engine::providers::ChatMessage;
 
-fn exec_instruction_layers() -> Vec<&'static str> {
-    let trimmed_instruction_layer = zdx_engine::assets::bundled().exec_instruction_layer.trim();
-    (!trimmed_instruction_layer.is_empty())
-        .then_some(trimmed_instruction_layer)
-        .into_iter()
+/// The exec layer, plus the worker layer on an orchestrator worker's run.
+fn exec_instruction_layers(worker: bool) -> Vec<&'static str> {
+    let assets = zdx_engine::assets::bundled();
+    let worker_layer = worker.then_some(assets.worker_instruction_layer);
+    std::iter::once(assets.exec_instruction_layer)
+        .chain(worker_layer)
+        .map(str::trim)
+        .filter(|layer| !layer.is_empty())
         .collect()
 }
 
@@ -50,11 +53,12 @@ pub struct ExecOptions {
     pub tool_timeout: Option<std::time::Duration>,
     /// Worker steer file (`--steer-file`), read at safe points.
     pub steer_file: Option<PathBuf>,
-    /// Also write `{"type":"worker_activity","activity":…}` lines: each tool
-    /// call's start, key argument, and end, as the engine service's worker
-    /// manager reads them from a worker's stream
+    /// An orchestrator worker's run (`--worker-exec`): adds the worker
+    /// instruction layer, and writes `{"type":"worker_activity","activity":…}`
+    /// lines: each tool call's start, key argument, and end, as the engine
+    /// service's worker manager reads them from a worker's stream
     /// (`core::subagent::tool_chunks`).
-    pub worker_activity: bool,
+    pub worker: bool,
 }
 
 impl From<&ExecOptions> for AgentOptions {
@@ -143,7 +147,7 @@ pub async fn run_exec(
     } else if let Some(prompt) = options.effective_prompt.as_ref() {
         Some(prompt.clone())
     } else {
-        let instruction_layers = exec_instruction_layers();
+        let instruction_layers = exec_instruction_layers(options.worker);
         Some(
             zdx_engine::core::context::build_effective_system_prompt_with_paths_and_instruction_layers(
                 config,
@@ -206,7 +210,7 @@ pub async fn run_exec(
         render_rx,
         options.event_filter.clone(),
         options.stream,
-        options.worker_activity,
+        options.worker,
     );
 
     // Spawn persist task if thread exists
@@ -464,6 +468,21 @@ mod tests {
     /// field; it now rides on the run options, so it must survive the
     /// conversion.
     #[test]
+    fn only_worker_runs_add_the_worker_layer() {
+        let assets = zdx_engine::assets::bundled();
+        let plain = super::exec_instruction_layers(false);
+        let worker = super::exec_instruction_layers(true);
+        assert_eq!(plain, [assets.exec_instruction_layer.trim()]);
+        assert_eq!(
+            worker,
+            [
+                assets.exec_instruction_layer.trim(),
+                assets.worker_instruction_layer.trim()
+            ]
+        );
+    }
+
+    #[test]
     fn exec_options_carry_the_per_run_tool_timeout() {
         use zdx_engine::core::agent::AgentOptions;
 
@@ -479,7 +498,7 @@ mod tests {
             activity_subagent_name: None,
             tool_timeout: Some(std::time::Duration::from_secs(45)),
             steer_file: None,
-            worker_activity: false,
+            worker: false,
         };
 
         assert_eq!(
@@ -509,7 +528,7 @@ mod tests {
             activity_subagent_name: None,
             tool_timeout: None,
             steer_file: None,
-            worker_activity: false,
+            worker: false,
         };
         let agent_opts = AgentOptions::from(&opts);
 

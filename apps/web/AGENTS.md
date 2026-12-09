@@ -49,7 +49,7 @@ has been removed.
 - `src/lib/monitorSummary.ts`: Monitor figures shown in more than one place (`servicesLabel`, `peakQuota`, `jobFailed`); all cover all of zdx
 - `src/lib/currentThread.svelte.ts`: what the open `ThreadView` already fetched (title, live `run`, worker count and list, git, model, context %), published for the menu's thread card so opening the menu costs no request for it. Unfetched parts stay null and the card leaves them out
 - `src/lib/artifactList.ts`: Artifacts tab order (newest / oldest / name; rows without a time last) and local day groups and labels. No `$lib` imports; tested by `artifact-list.test.mjs` (`bun test apps/web/artifact-list.test.mjs`)
-- `src/lib/sentMessage.ts`: splits a user message for display: the sender from the `[Sent by the orchestrator in thread <id>]` line ZDX adds to worker prompts, then the `User request:` / `Orchestrator notes:` sections. Those labels are only the orchestrator prompt's convention, so they are parsed only after that line, and `labeled` says whether the body came from one; anything else stays plain text. No `$lib` imports; tested by `sent-message.test.mjs` (`bun test apps/web/sent-message.test.mjs`)
+- `src/lib/sentMessage.ts`: splits a user message for display: the sender from the `[Sent by the orchestrator in thread <id>]` line ZDX adds to worker prompts, then the `User message:` / `Orchestrator instructions:` sections (older prompts: `User request:` and `Orchestrator notes:`, read the same way). Those labels are only the orchestrator prompt's convention, so they are parsed only after that line, and `labeled` says whether the body came from one; anything else stays plain text. No `$lib` imports; tested by `sent-message.test.mjs` (`bun test apps/web/sent-message.test.mjs`)
 - `src/lib/cacheView.ts`: wording and order for the Trajectory Cache tab: model requests in thread order with turn starts, flagged rows (most serious flag first, then the largest shortfall; `read_unknown` and `no_cache_data` folded per model), flag and cause text, and number formats (gaps up to days). Every cache fact (hit ratio, expected read, shortfall, flags, causes, cost) comes from the engine's `thread_trajectory::cache`; never compute one here. No `$lib` imports; tested by `cache-view.test.mjs` (`bun test apps/web/cache-view.test.mjs`)
 - `src/lib/workers.ts`: worker roll-up shaping/formatting shared by the thread list, the Agent
   summary and the Workers pane. `failed` is always its own bucket — folding it into `settled` hides
@@ -118,7 +118,7 @@ has been removed.
   the bottleneck summary stays readable at phone width, exact spans
   use horizontally scrollable Input/Model/Tools lanes with pinned labels, and selected spans open in a
   bottom sheet. Each turn shows its message through `lib/sentMessage.ts` (sender chip, the request first,
-  orchestrator notes folded), clamped to 3 lines and tapped to expand; an input span's sheet shows only
+  orchestrator instructions folded), clamped to 3 lines and tapped to expand; an input span's sheet shows only
   that message as prose, with no timing grid (an input has no duration). Model bars are labelled
   `#N · duration` and tool bars by name; container queries drop a label that does not fit rather than
   cut it. A **Cache** mode (`TrajectoryCacheView.svelte`) renders the engine's cache diagnostics: thread

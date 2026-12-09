@@ -193,10 +193,10 @@ const demoLiveInputAt = new Date(demoNow - 600_000).toISOString();
 const demoWorkerPrompt = [
   "[Sent by the orchestrator in thread demo-orchestrator]",
   "",
-  "User request:",
+  "User message:",
   "run the focused checks for the web app, and tell me which ones fail. If the build is slow, say how long each step took so I can see where the time goes. Also check that the timeline still reads well on a phone, and send me a screenshot of the Trajectory tab when you are done.",
   "",
-  "Orchestrator notes:",
+  "Orchestrator instructions:",
   "- Only apps/web changed in this branch.",
   "- Do not commit or deploy.",
 ].join("\n");
@@ -1227,7 +1227,7 @@ export const demoTrajectory: ThreadTrajectoryReport = {
           turn: 3,
           sequence: 25,
           label: "Input",
-          detail: "[Sent by the orchestrator in thread demo-orchestrator] User request: run the focused checks for t…",
+          detail: "[Sent by the orchestrator in thread demo-orchestrator] User message: run the focused checks for t…",
           status: "ok",
           timing: "exact",
           started_at: demoLiveInputAt,

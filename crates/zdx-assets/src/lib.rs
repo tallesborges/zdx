@@ -58,6 +58,11 @@ pub const JOB_INSTRUCTION_LAYER: &str =
 pub const EXEC_INSTRUCTION_LAYER: &str =
     include_str!("../instruction_layers/exec_instruction_layer.md");
 
+/// Instruction layer for an orchestrator worker's exec runs, on top of the
+/// exec layer.
+pub const WORKER_INSTRUCTION_LAYER: &str =
+    include_str!("../instruction_layers/worker_instruction_layer.md");
+
 /// Instruction layer for interactive TUI chat.
 pub const CHAT_INSTRUCTION_LAYER: &str =
     include_str!("../instruction_layers/chat_instruction_layer.md");

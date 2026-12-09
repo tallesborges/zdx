@@ -45,8 +45,9 @@ pub struct ExecRunOptions<'a> {
     pub activity_subagent_name: Option<&'a str>,
     /// Worker steer file (`--steer-file`), read at safe points.
     pub steer_file: Option<PathBuf>,
-    /// Write worker activity lines (`--worker-activity`).
-    pub worker_activity: bool,
+    /// An orchestrator worker's run (`--worker-exec`): the worker
+    /// instruction layer and worker activity lines.
+    pub worker: bool,
 }
 
 /// The config this run uses: the loaded layers, then the subagent's model and
@@ -177,7 +178,7 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
             .tool_timeout_override
             .map(|secs| std::time::Duration::from_secs(u64::from(secs))),
         steer_file: options.steer_file.clone(),
-        worker_activity: options.worker_activity,
+        worker: options.worker,
     };
 
     // Use streaming variant - response is printed incrementally, final newline added at end

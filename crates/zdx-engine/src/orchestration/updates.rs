@@ -86,7 +86,8 @@ fn worker_text_for_prompt(text: &str) -> String {
 /// `worker_context` is the [`crate::tools::orchestrator::thread_context_json`]
 /// value for the worker: the latest recorded request's input tokens with its
 /// limit and percentage. It is rendered as its own metadata section after the
-/// final message, never merged into it, with no cutoff and no recommendation.
+/// final message, never merged into it, with no cutoff and no recommendation
+/// (the orchestrator prompt owns that policy).
 #[must_use]
 pub fn worker_update_prompt(event: &CompletionEvent, worker_context: &serde_json::Value) -> String {
     let worker = &event.worker_thread_id;
@@ -158,7 +159,7 @@ fn steers_section(steers: &[crate::core::workers::SteerReceipt]) -> String {
 /// tokens (including cache reads/writes), not cumulative spend, with output
 /// tokens excluded. Unknown usage renders as `unknown`, never `0%`; known
 /// tokens without a resolvable limit keep the tokens with the limit unknown.
-/// Deliberately reports only: no cutoff, no fresh-thread recommendation.
+/// Reports only: the orchestrator prompt owns the fresh-worker threshold.
 fn worker_context_section(worker_context: &serde_json::Value) -> String {
     let input = worker_context
         .get("input_tokens")

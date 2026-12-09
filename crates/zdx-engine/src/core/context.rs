@@ -206,6 +206,17 @@ pub struct StandalonePromptSkillContext {
     pub catalog_is_available_skills: bool,
 }
 
+/// Who can call the specialized capabilities a standalone prompt lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CapabilityAccess {
+    /// The run calls them itself with `invoke_subagent`.
+    #[default]
+    Direct,
+    /// The orchestrator: only its workers call them; it names one in a
+    /// worker's instructions.
+    Workers,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct PromptTemplateCapability {
     name: String,
@@ -250,6 +261,8 @@ struct PromptTemplateVars {
     auto_loaded_skill_contents: Vec<LoadedSkillContent>,
     scoped_context: Vec<PromptTemplateScopedContext>,
     specialized_capabilities: Vec<PromptTemplateCapability>,
+    #[serde(skip)]
+    capability_access: CapabilityAccess,
     memory_collections: Vec<PromptTemplateMemoryCollection>,
     model_modes: Vec<PromptTemplateModelMode>,
     cwd: String,
@@ -584,6 +597,7 @@ fn build_prompt_template_vars(
         auto_loaded_skill_contents: Vec::new(),
         scoped_context,
         specialized_capabilities: sections.specialized_capabilities.to_vec(),
+        capability_access: CapabilityAccess::Direct,
         memory_collections: prompt_template_memory_collections(),
         model_modes: sections
             .model_modes
@@ -691,17 +705,29 @@ fn build_runtime_context_blocks(vars: &PromptTemplateVars, extra: Option<&str>) 
         let _ = writeln!(update, "# Orientation\n\nGit branch: {}", vars.git_branch);
     }
     if !vars.specialized_capabilities.is_empty() {
-        let mut capabilities = String::from("# Available Specialized Capabilities\n\n");
+        let mut capabilities = match vars.capability_access {
+            CapabilityAccess::Direct => String::from("# Available Specialized Capabilities\n\n"),
+            CapabilityAccess::Workers => String::from(
+                "# Worker Subagents\n\nWorkers can call these subagents with `invoke_subagent`; you cannot. When a task needs one, name it in the worker's `Orchestrator instructions:`.\n\n",
+            ),
+        };
         for capability in &vars.specialized_capabilities {
-            let _ = writeln!(
-                capabilities,
-                "- {} (`{}`) — {} [{}; {}]",
-                capability.title,
-                capability.name,
-                capability.description,
-                capability.kind_label,
-                capability.backing,
-            );
+            let _ = match vars.capability_access {
+                CapabilityAccess::Direct => writeln!(
+                    capabilities,
+                    "- {} (`{}`) — {} [{}; {}]",
+                    capability.title,
+                    capability.name,
+                    capability.description,
+                    capability.kind_label,
+                    capability.backing,
+                ),
+                CapabilityAccess::Workers => writeln!(
+                    capabilities,
+                    "- {} (`{}`) — {}",
+                    capability.title, capability.name, capability.description,
+                ),
+            };
         }
         let _ = writeln!(update, "{}", capabilities.trim_end());
     }
@@ -904,6 +930,7 @@ pub fn render_standalone_prompt_template(
         inclusion,
         skill_context,
         None,
+        CapabilityAccess::Direct,
     )
     .map(|(prompt, _)| prompt)
 }
@@ -911,10 +938,11 @@ pub fn render_standalone_prompt_template(
 /// Like [`render_standalone_prompt_template`], but also returns the advisory
 /// `<runtime_context>` snapshot block built from the same vars, and accepts an
 /// extra observational section (e.g. the Telegram workspaces catalog for the
-/// orchestrator).
+/// orchestrator). `capability_access` says who calls the listed capabilities.
 ///
 /// # Errors
 /// Returns an error if template rendering fails or produces an empty prompt.
+#[allow(clippy::too_many_arguments)]
 pub fn render_standalone_prompt_template_with_context(
     config: &Config,
     root: &Path,
@@ -923,6 +951,7 @@ pub fn render_standalone_prompt_template_with_context(
     inclusion: PromptContextInclusion,
     skill_context: &StandalonePromptSkillContext,
     extra_context: Option<&str>,
+    capability_access: CapabilityAccess,
 ) -> Result<(String, Option<RuntimeContext>)> {
     render_standalone_inner(
         config,
@@ -933,6 +962,7 @@ pub fn render_standalone_prompt_template_with_context(
         skill_context,
         extra_context,
         None,
+        capability_access,
     )
 }
 
@@ -966,6 +996,7 @@ pub fn render_non_interactive_standalone_prompt(
         skill_context,
         None,
         Some(instruction_layers),
+        CapabilityAccess::Direct,
     )
 }
 
@@ -979,6 +1010,7 @@ fn render_standalone_inner(
     skill_context: &StandalonePromptSkillContext,
     extra_context: Option<&str>,
     non_interactive_layers: Option<&[&str]>,
+    capability_access: CapabilityAccess,
 ) -> Result<(String, Option<RuntimeContext>)> {
     let sections_result = load_prompt_context_sections(root, config);
     let inline_project_context = if inclusion.project_context {
@@ -1032,6 +1064,7 @@ fn render_standalone_inner(
         .collect();
     vars.auto_loaded_skill_contents
         .clone_from(&skill_context.auto_loaded_skill_contents);
+    vars.capability_access = capability_access;
 
     let runtime_context = build_runtime_context_blocks(&vars, extra_context);
     let Some(layers) = non_interactive_layers else {
@@ -1820,6 +1853,7 @@ mod tests {
             auto_loaded_skill_contents: Vec::new(),
             scoped_context: Vec::new(),
             specialized_capabilities: Vec::new(),
+            capability_access: CapabilityAccess::Direct,
             memory_collections: Vec::new(),
             model_modes: Vec::new(),
             cwd: "/tmp".to_string(),

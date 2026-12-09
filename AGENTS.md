@@ -81,7 +81,7 @@ All common tasks are available via `just` (see `justfile`). Run `just` to list a
 - `bun test apps/web/version-match.test.mjs` (artifact Update: which notes move to a newer version)
 - `bun test apps/web/text-preview.test.mjs` (text artifact preview: UTF-8 cut, binary detection, line splitting)
 - `bun test apps/web/tool-pairing.test.mjs` (transcript tool pairing: result, interrupted, live, and orphaned calls and their shared views)
-- `bun test apps/web/sent-message.test.mjs` (worker prompt split: orchestrator sender, user request, notes, plain-text fallback)
+- `bun test apps/web/sent-message.test.mjs` (worker prompt split: orchestrator sender, user message, orchestrator instructions, the older request and notes labels, plain-text fallback)
 - `bun test apps/web/cache-view.test.mjs` (Trajectory Cache tab: request order, flagged-row ranking, unknown-value formats)
 - `bun test apps/web/secret-seal.test.mjs` (secret relay form: sealing round trip, `startapp=s_` ids, framing)
 

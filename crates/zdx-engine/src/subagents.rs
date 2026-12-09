@@ -409,6 +409,11 @@ fn render_prompt_inner(
             catalog_is_available_skills: definition.declares_skills(),
         },
         extra_context,
+        if definition.name == ORCHESTRATOR_SUBAGENT_NAME {
+            crate::core::context::CapabilityAccess::Workers
+        } else {
+            crate::core::context::CapabilityAccess::Direct
+        },
     )
     .with_context(|| format!("render subagent '{}'", definition.name))
 }
@@ -1330,6 +1335,13 @@ mod tests {
         assert!(!rendered.contains("<available_skills>"));
         assert!(update.contains("<available_skills>"));
         assert!(update.contains("team-mgmt"));
+
+        // The orchestrator has no `invoke_subagent`: the subagents are its
+        // workers', without a call it cannot make.
+        assert!(update.contains("# Worker Subagents"));
+        assert!(update.contains("Explorer (`explorer`)"));
+        assert!(!update.contains("invoke_subagent(subagent:"));
+        assert!(!update.contains("# Available Specialized Capabilities"));
 
         // The plain subagent path keeps skills forced off.
         let plain = render_prompt(
