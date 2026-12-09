@@ -135,6 +135,13 @@ func TestTheEnginePlistRunsTheCoordinatorAndALegacyOneIsOutdated(t *testing.T) {
 	if bot, _ := ParseLaunch(h.RenderPlist(Bot, "/Users/x/.local/bin/zdx-go", "/Users/x/projects")); bot.ProcessType != "Background" || bot.IsOutdated(Bot) {
 		t.Fatalf("the bot stays Background: %+v", bot)
 	}
+	scheduler := h.RenderPlist(Scheduler, "/Users/x/.local/bin/zdx", "/Users/x/projects")
+	if l, _ := ParseLaunch(scheduler); l.ProcessType != "Standard" || l.IsOutdated(Scheduler) {
+		t.Fatalf("job runs at normal priority: %+v", l)
+	}
+	if l, _ := ParseLaunch(strings.Replace(scheduler, "<string>Standard</string>", "<string>Background</string>", 1)); !l.IsOutdated(Scheduler) {
+		t.Fatalf("a Background scheduler plist must be outdated: %+v", l)
+	}
 }
 
 func TestTheEngineInstallIsCheckedAndGuarded(t *testing.T) {

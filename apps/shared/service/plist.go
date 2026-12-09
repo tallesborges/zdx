@@ -29,15 +29,15 @@ func cliArgs(s Service, root, generations string) []string {
 }
 
 // processType is the launchd `ProcessType` of s. The engine runs every
-// turn and worker, so it is `Standard`: under `Background` its processes
-// get only the efficiency cores and throttled disk reads, and on a busy Mac
-// a request that reads a few config files waits for seconds. Every process
-// launchd starts inherits this policy, and a process cannot drop it from
-// inside (`setpriority(PRIO_DARWIN_PROCESS, 0, 0)` succeeds and changes
-// nothing); only the policy a process starts with counts. The bot and the
-// scheduler stay `Background`.
+// turn and worker, and the scheduler every job run, so both are `Standard`:
+// under `Background` their processes get only the efficiency cores and
+// throttled disk reads, and on a busy Mac a request that reads a few config
+// files waits for seconds. Every process launchd starts inherits this
+// policy, and a process cannot drop it from inside
+// (`setpriority(PRIO_DARWIN_PROCESS, 0, 0)` succeeds and changes nothing);
+// only the policy a process starts with counts. The bot stays `Background`.
 func processType(s Service) string {
-	if s == Engine {
+	if s == Engine || s == Scheduler {
 		return "Standard"
 	}
 	return "Background"
