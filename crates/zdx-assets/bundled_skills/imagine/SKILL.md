@@ -16,9 +16,9 @@ Options:
   -p, --prompt <PROMPT>   Text prompt (required)
   -s, --source <IMAGE>    Source image for editing (repeatable for multi-image)
   -o, --out <PATH>        Output path — written exactly as given (default: $ZDX_HOME/artifacts/image-<timestamp>.<ext>)
-      --model <MODEL>     Model override (default: gemini:gemini-3.1-flash-image-preview)
+      --model <MODEL>     Model override (default: gemini:gemini-nano-banana-3)
       --aspect <RATIO>    Aspect ratio (Gemini only; see table below)
-      --size <SIZE>       512px | 1K | 2K | 4K (Gemini default 1K; openai: lets the API pick; Codex rejects it)
+      --size <SIZE>       512px | 1K | 2K | 4K | 8K (Gemini default 1K; 8K only on gemini-nano-banana-3, 512px not on it; openai: lets the API pick; Codex rejects it)
       --format <FORMAT>   png | jpeg | webp | gif | svg (openai: only)
       --quality <Q>       low | medium | high | xhigh | max | auto (openai: only)
       --complexity <L>    low | medium | high (openai: only; API default high)
@@ -39,13 +39,13 @@ If no `--out` is given, images default to `$ZDX_HOME/artifacts/`.
 
 ## Provider guidance
 
-- **Default:** If you do not pass `--model`, `zdx imagine` uses `gemini:gemini-3.1-flash-image-preview`.
+- **Default:** If you do not pass `--model`, `zdx imagine` uses `gemini:gemini-nano-banana-3` (Nano Banana 3, Google's newest image model, GA 2026-12-08, paid tier only). Sizes are `1K` (default), `2K`, `4K`, and `8K` (not `512px`). Image output costs about $0.034 (1K), $0.050 (2K), $0.113 (4K), or $0.340 (8K) per image, plus thinking tokens. Its transparency, mask, upscale, and layered-SVG modes have no `zdx imagine` flags.
 - **OpenAI API key path (`openai:`):** `openai:gpt-image-2.6-flare` (fast iteration, the default choice) and `openai:gpt-image-2.6-sunburst` (detailed work, more consistent edits). Calls the OpenAI Images API, billed per token. Requires `OPENAI_API_KEY`. This is the only path with model selection, `--format`, `--quality`, `--complexity`, GIF frames, and `--markup`. Older OpenAI image models (`gpt-image-2`, `gpt-image-2.5-*`) are no longer documented for `openai:`.
 - **OpenAI Codex path (`openai-codex:gpt-image-2`):** runs on the ChatGPT subscription, no per-request cost. `gpt-image-2` is the only accepted model name, and it is a backend alias: the backend picks the image engine, size, and quality, and never reports which model ran. Do not tell the user which model Codex used. `--size`, `--aspect`, `@thinking`/`@fast`, other model IDs (including 2.6), and all `openai:`-only flags fail on this path. `zdx imagine` prints a warning on stderr. Generation was live-verified; edits with `-s` follow upstream Codex CLI and are not live-tested.
 - **Alibaba (Qwen-Image) support:** `zdx imagine` supports `alibaba:qwen-image-3.0-pro`, `alibaba:qwen-image-3.0`, and `alibaba:qwen-image-2.0-pro` — combined text-to-image + editing models on Alibaba DashScope. Requires `ALIBABA_API_KEY`. Use them when the user asks for Qwen/Alibaba image generation.
 - **Preferred Alibaba path:** Use `alibaba:qwen-image-3.0-pro`. It is the strongest of the three at dense layouts, small text (~10px), and multilingual typography. Fall back to `alibaba:qwen-image-3.0` for cheaper/faster runs, and to `alibaba:qwen-image-2.0-pro` only when explicitly asked.
 - **Gemini vs OpenAI/Alibaba:** `--aspect` currently works with Gemini only; `openai:` and Alibaba take `--size` instead, and OpenAI Codex takes neither.
-- **OpenAI size support:** `openai:` sends `1K`=1024x1024, `2K`=2048x2048, `4K`=3840x2160, and omits size without `--size` so the API picks it. GPT Image 2.6 size limits are not documented, so 2K and 4K can fail. `openai-codex:` rejects `--size`; the backend picks the size (a probe got 1536x1024). `512px` is Gemini-only.
+- **OpenAI size support:** `openai:` sends `1K`=1024x1024, `2K`=2048x2048, `4K`=3840x2160, and omits size without `--size` so the API picks it. GPT Image 2.6 size limits are not documented, so 2K and 4K can fail. `openai-codex:` rejects `--size`; the backend picks the size (a probe got 1536x1024). `512px` is Gemini-only. `8K` is rejected locally for `openai:` and Alibaba.
 - **Alibaba size support:** All Alibaba Qwen-Image models support `512px`, `1K`, and `2K` (not `4K`).
 
 ### Recommended model selection

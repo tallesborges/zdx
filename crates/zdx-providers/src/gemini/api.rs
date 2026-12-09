@@ -92,6 +92,12 @@ pub struct GeminiImageGenerationOptions {
 /// room for compulsory thinking plus one 4K image while bounding the blast radius.
 const IMAGE_MAX_OUTPUT_TOKENS: u32 = 8192;
 
+/// `gemini-nano-banana-3` rejects `maxOutputTokens` with HTTP 400 ("not
+/// supported for this model", live 2026-12-09), so it runs without the cap.
+fn image_request_accepts_max_output_tokens(model: &str) -> bool {
+    !model.contains("gemini-nano-banana-3")
+}
+
 /// A generated image from Gemini image models.
 #[derive(Debug, Clone)]
 pub struct GeneratedImage {
@@ -189,7 +195,7 @@ impl GeminiClient {
         prompt: &str,
         options: &GeminiImageGenerationOptions,
     ) -> Result<GenerateImageResponse> {
-        let request = build_image_generation_request(prompt, options);
+        let request = build_image_generation_request(&self.config.model, prompt, options);
         let url = format!(
             "{}/models/{}:generateContent",
             self.config.base_url, self.config.model
@@ -276,11 +282,17 @@ fn build_media_text_request(media_mime: &str, media_data: &[u8], prompt: &str) -
     })
 }
 
-fn build_image_generation_request(prompt: &str, options: &GeminiImageGenerationOptions) -> Value {
+fn build_image_generation_request(
+    model: &str,
+    prompt: &str,
+    options: &GeminiImageGenerationOptions,
+) -> Value {
     let mut generation_config = json!({
         "responseModalities": ["IMAGE"],
-        "maxOutputTokens": IMAGE_MAX_OUTPUT_TOKENS,
     });
+    if image_request_accepts_max_output_tokens(model) {
+        generation_config["maxOutputTokens"] = json!(IMAGE_MAX_OUTPUT_TOKENS);
+    }
 
     let mut image_config = serde_json::Map::new();
     if let Some(aspect_ratio) = options.aspect_ratio.as_deref()
@@ -502,6 +514,7 @@ mod tests {
     #[test]
     fn build_image_generation_request_sets_image_config_when_present() {
         let request = build_image_generation_request(
+            "gemini-3.1-flash-image-preview",
             "A red fox",
             &GeminiImageGenerationOptions {
                 aspect_ratio: Some("16:9".to_string()),
@@ -529,8 +542,28 @@ mod tests {
     }
 
     #[test]
+    fn build_image_generation_request_omits_max_output_tokens_for_nano_banana_3() {
+        let request = build_image_generation_request(
+            "gemini-nano-banana-3",
+            "A red fox",
+            &GeminiImageGenerationOptions {
+                aspect_ratio: None,
+                image_size: Some("1K".to_string()),
+                source_images: vec![],
+            },
+        );
+
+        assert!(request["generationConfig"].get("maxOutputTokens").is_none());
+        assert_eq!(
+            request["generationConfig"]["imageConfig"]["imageSize"],
+            json!("1K")
+        );
+    }
+
+    #[test]
     fn build_image_generation_request_includes_source_images() {
         let request = build_image_generation_request(
+            "gemini-3.1-flash-image-preview",
             "Make the sky purple",
             &GeminiImageGenerationOptions {
                 aspect_ratio: None,

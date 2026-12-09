@@ -209,7 +209,7 @@ enum Commands {
         #[arg(long, value_name = "RATIO", value_parser = parse_aspect_ratio)]
         aspect: Option<String>,
 
-        /// Output size preset (1K, 2K, 4K)
+        /// Output size preset (512px, 1K, 2K, 4K, 8K)
         #[arg(long, value_name = "SIZE", value_parser = parse_image_size)]
         size: Option<String>,
 
@@ -1895,9 +1895,9 @@ fn parse_image_size(value: &str) -> std::result::Result<String, String> {
     }
     let normalized = trimmed.to_ascii_uppercase();
     match normalized.as_str() {
-        "1K" | "2K" | "4K" => Ok(normalized),
+        "1K" | "2K" | "4K" | "8K" => Ok(normalized),
         _ => Err(format!(
-            "Invalid image size '{value}'. Valid values: 512px, 1K, 2K, 4K"
+            "Invalid image size '{value}'. Valid values: 512px, 1K, 2K, 4K, 8K"
         )),
     }
 }

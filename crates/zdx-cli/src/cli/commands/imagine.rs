@@ -19,7 +19,7 @@ use zdx_engine::providers::openai::{
 use zdx_engine::providers::{ProviderKind, ProviderSelection, resolve_provider};
 use zdx_engine::tools::{mime_type_for_extension, normalize_input_path};
 
-const DEFAULT_IMAGINE_MODEL: &str = "gemini:gemini-3.1-flash-image-preview";
+const DEFAULT_IMAGINE_MODEL: &str = "gemini:gemini-nano-banana-3";
 /// The only model name the Codex subscription Images endpoint was probed with.
 /// It is a backend alias: the response does not say which image model ran.
 const CODEX_IMAGE_MODEL: &str = "gpt-image-2";
@@ -236,7 +236,9 @@ fn alibaba_image_size(size: &str) -> Result<String> {
         "512px" => Ok("512*512".to_string()),
         "1K" => Ok("1024*1024".to_string()),
         "2K" => Ok("2048*2048".to_string()),
-        "4K" => bail!("Alibaba (Qwen-Image) does not support --size 4K; use 1K or 2K"),
+        "4K" | "8K" => {
+            bail!("Alibaba (Qwen-Image) does not support --size {size}; use 1K or 2K")
+        }
         _ => bail!("unsupported Alibaba image size: {size}"),
     }
 }
@@ -422,7 +424,7 @@ fn openai_image_size(size: &str) -> Result<String> {
         "1K" => Ok("1024x1024".to_string()),
         "2K" => Ok("2048x2048".to_string()),
         "4K" => Ok("3840x2160".to_string()),
-        "512px" => bail!("OpenAI image generation does not support --size 512px"),
+        "512px" | "8K" => bail!("OpenAI image generation does not support --size {size}"),
         _ => bail!("unsupported OpenAI image size: {size}"),
     }
 }

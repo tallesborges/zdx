@@ -73,7 +73,7 @@ fn test_imagine_rejects_invalid_aspect_ratio() {
 #[test]
 fn test_imagine_rejects_invalid_image_size() {
     crate::fixtures::zdx_cmd()
-        .args(["imagine", "-p", "test", "--size", "8K"])
+        .args(["imagine", "-p", "test", "--size", "16K"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("Invalid image size"));
