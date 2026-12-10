@@ -544,6 +544,37 @@ func TestAmbiguousFileSendIsUnknownAndNotResent(t *testing.T) {
 	}
 }
 
+// The incident: a 5 MB sendVideo hit the 35s API-call timeout and its
+// outcome became unknown. An upload waits longer than a JSON call.
+func TestUploadsOutwaitTheAPICallTimeout(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(200 * time.Millisecond)
+		io.WriteString(w, `{"ok":true,"result":{"message_id":42,"chat":{"id":-1001,"type":"supergroup"},"date":1}}`)
+	}))
+	defer slow.Close()
+	c := NewClient(testToken, Options{BaseURL: slow.URL, HTTP: &http.Client{Timeout: 50 * time.Millisecond}, Clock: newFakeClock(), Logger: slog.New(slog.DiscardHandler)})
+	if _, err := c.SendText(context.Background(), text("x")); err == nil {
+		t.Fatal("a JSON call keeps the client timeout")
+	}
+	msg, err := c.SendFile(context.Background(), chat, MethodVideo, Upload{Data: []byte("v"), FileName: "v.mp4", MimeType: "video/mp4"}, MediaSend{})
+	if err != nil || msg.ID != 42 {
+		t.Fatalf("an upload gets UploadTimeout: %v", err)
+	}
+}
+
+func TestUploadTimeoutGrowsWithSizeAndIsBounded(t *testing.T) {
+	if got := UploadTimeout(0); got != UploadBaseTimeout {
+		t.Fatalf("empty: %v", got)
+	}
+	if got := UploadTimeout(6_000_000); got <= UploadBaseTimeout || got >= UploadMaxTimeout || got <= HTTPTimeout {
+		t.Fatalf("6 MB: %v", got)
+	}
+	if got := UploadTimeout(MaxDocumentBytes); got != UploadMaxTimeout {
+		t.Fatalf("50 MiB: %v", got)
+	}
+}
+
 func TestBotIdentity(t *testing.T) {
 	if BotIdentity(testToken) != "123456" || BotIdentity("abc:x") != "unknown" || BotIdentity("") != "unknown" {
 		t.Fatal("bad identity")

@@ -88,16 +88,12 @@ const (
 	// StepCard sends Text (a file card) with sendMessage; nothing is
 	// uploaded. Set link_only on the file item when the step is attempted.
 	StepCard
-	// StepCaptioned uploads File with Method and Text as its caption. It
-	// settles the text item and the file item together.
-	StepCaptioned
 )
 
 // Step is one send of a plan.
 type Step struct {
 	Kind StepKind
-	// Text is the message HTML (StepText, StepCard) or the caption
-	// (StepCaptioned).
+	// Text is the message HTML (StepText, StepCard).
 	Text     string
 	File     *File
 	Method   Method
@@ -107,11 +103,6 @@ type Step struct {
 	// Followups: this message carries the follow-up keyboard; register
 	// Plan.Followups under its message id when it is sent.
 	Followups bool
-	// Fallback (StepCaptioned only) is sent when Telegram refuses the file
-	// (telegram.ClassRejected or ClassNotSent): the file item fails and the
-	// text goes out alone. A flood refusal fails both items; an ambiguous
-	// failure makes both unknown.
-	Fallback *Step
 }
 
 // Plan is how one reply is delivered.
@@ -139,13 +130,11 @@ const (
 //
 //   - The text gets the worker links and the Open thread link, then is split
 //     into messages of at most MaxMessageLen (SplitHTML).
-//   - Text that fits one caption (VisibleUTF16Len <= MaxCaptionLen) plus a
-//     single photo, voice note, audio or video file go out as one captioned
-//     message carrying the file's Open artifact button and the follow-ups.
-//   - Otherwise the text parts go first, the follow-ups on the last part,
-//     then every file as its own message with its own Open artifact button.
-//     An HTML file with a link is a file card, never uploaded. Documents are
-//     never merged or captioned with the reply.
+//   - The text parts go first, the follow-ups on the last part, then every
+//     file as its own message with its own Open artifact button. A file
+//     never carries the reply text as its caption: an upload can be slow or
+//     end without an answer, and the text must not share that outcome. An
+//     HTML file with a link is a file card, never uploaded.
 //
 // A plan with no items means nothing to deliver; follow-ups, if any, then
 // go out separately.
@@ -189,22 +178,6 @@ func PlanReply(r Reply, o Options) Plan {
 		}
 		url, _ := ArtifactLink(o.MiniAppBase, o.TopicThreadID, f.ArtifactKey)
 		return url
-	}
-
-	if len(parts) == 1 && len(r.Files) == 1 {
-		f := &r.Files[0]
-		if p.Items[fileOffset].FailedBeforeSend == "" && f.Method.takesReplyCaption() && VisibleUTF16Len(parts[0]) <= MaxCaptionLen {
-			p.Steps = []Step{{
-				Kind: StepCaptioned, Text: parts[0], File: f, Method: f.Method,
-				Keyboard: CaptionedKeyboard(openURL(f), followups), Items: []int{0, 1},
-				Followups: followups != nil,
-				Fallback: &Step{
-					Kind: StepText, Text: parts[0], Keyboard: followups, Items: []int{0},
-					Followups: followups != nil,
-				},
-			}}
-			return p
-		}
 	}
 
 	for i, part := range parts {

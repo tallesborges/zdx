@@ -321,7 +321,7 @@ var fileMethods = map[render.Method]telegram.FileMethod{
 	render.MethodVideo:    telegram.MethodVideo,
 }
 
-func (s *sender) SendFile(ctx context.Context, f render.File, method render.Method, caption *string, kb *telegram.InlineKeyboardMarkup) (int64, error) {
+func (s *sender) SendFile(ctx context.Context, f render.File, method render.Method, kb *telegram.InlineKeyboardMarkup) (int64, error) {
 	m, ok := fileMethods[method]
 	if !ok {
 		return 0, fmt.Errorf("unknown send method %v", method)
@@ -339,7 +339,7 @@ func (s *sender) SendFile(ctx context.Context, f render.File, method render.Meth
 			return 0, err
 		}
 	}
-	opts := telegram.MediaSend{Caption: caption, ReplyMarkup: kb, ReplyToMessageID: s.target.ReplyTo, MessageThreadID: s.target.Topic}
+	opts := telegram.MediaSend{ReplyMarkup: kb, ReplyToMessageID: s.target.ReplyTo, MessageThreadID: s.target.Topic}
 	if s.target.Quote != nil {
 		opts.ReplyToMessageID, opts.ReplyParameters = nil, s.target.Quote
 	}

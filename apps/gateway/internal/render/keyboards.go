@@ -124,22 +124,6 @@ func OpenArtifactKeyboard(url string) *keyboard {
 	return &keyboard{InlineKeyboard: [][]button{{telegram.URLButton(OpenArtifactLabel, url)}}}
 }
 
-// CaptionedKeyboard is the keyboard of a captioned file: its file action
-// first (when url is set), then the follow-ups; nil when both are empty.
-func CaptionedKeyboard(openURL string, followups *keyboard) *keyboard {
-	var rows [][]button
-	if openURL != "" {
-		rows = append(rows, OpenArtifactKeyboard(openURL).InlineKeyboard...)
-	}
-	if followups != nil {
-		rows = append(rows, followups.InlineKeyboard...)
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	return &keyboard{InlineKeyboard: rows}
-}
-
 // CardKeyboard is a file card's `Open artifact` and `Send file` buttons.
 // artifactKey is the engine's artifact_key of the file.
 func CardKeyboard(openURL, artifactKey string) *keyboard {

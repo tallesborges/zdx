@@ -53,25 +53,6 @@ func TestTruncateHTML(t *testing.T) {
 	}
 }
 
-func TestVisibleUTF16Len(t *testing.T) {
-	cases := []struct {
-		in   string
-		want int
-	}{
-		{"<b>ab</b>", 2},
-		{"&amp;", 2},           // entities count as 2
-		{"😀", 2},               // outside the BMP
-		{"é中", 2},              // BMP, multibyte
-		{"<task>x</task>", 14}, // unknown tags are text
-		{`<a href="u">x</a>`, 1},
-	}
-	for _, c := range cases {
-		if got := VisibleUTF16Len(c.in); got != c.want {
-			t.Errorf("VisibleUTF16Len(%q) = %d, want %d", c.in, got, c.want)
-		}
-	}
-}
-
 // content is the text without tags: what a split may not change.
 func content(s string) string { return stripTags(s) }
 

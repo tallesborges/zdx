@@ -113,19 +113,19 @@ func TestTextAndDocumentGoOutAsPlannedAndAreRecorded(t *testing.T) {
 	}
 }
 
-func TestShortTextAndOnePhotoGoAsOneCaptionedMessage(t *testing.T) {
+func TestTextGoesBeforeAPhotoWithoutACaption(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
 	store := &memStore{}
 	photo := writeFile(t, "shot.jpg", smallJPEG(t))
 	deliver(t, tg, store, plan(render.Reply{HTML: "look", Files: []render.File{{Path: photo, Method: render.MethodPhoto}}}))
-	photos := tg.of("sendPhoto")
-	if len(photos) != 1 || len(tg.of("sendMessage")) != 0 || !strings.HasPrefix(photos[0].body["caption"].(string), "look") {
+	photos, texts := tg.of("sendPhoto"), tg.of("sendMessage")
+	if len(photos) != 1 || len(texts) != 1 || photos[0].body["caption"] != nil || !strings.HasPrefix(texts[0].body["text"].(string), "look") || texts[0].id > photos[0].id {
 		t.Fatalf("calls %+v", tg.calls)
 	}
 	f := store.final()
-	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[0].MessageID != *f.Items[1].MessageID {
-		t.Fatalf("both items settle on one message: %+v", f.Items)
+	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[0].MessageID == *f.Items[1].MessageID {
+		t.Fatalf("each item settles on its own message: %+v", f.Items)
 	}
 }
 
@@ -182,19 +182,26 @@ func TestVideoGoesOutAsSendVideo(t *testing.T) {
 	}
 }
 
-func TestShortTextAndOneVideoGoAsOneCaptionedMessage(t *testing.T) {
+// The incident: a video upload got no readable answer while it carried the
+// reply text as its caption, so both were unknown. The text now goes first
+// and is sent; only the video is unknown, and it is not resent.
+func TestUnansweredVideoUploadLeavesTheTextSent(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
 	store := &memStore{}
 	clip := writeFile(t, "clip.mp4", mp4Bytes)
+	tg.queue("sendVideo", "garbage")
 	deliver(t, tg, store, plan(render.Reply{HTML: "watch", Files: []render.File{{Path: clip, Method: render.MethodVideo}}}))
-	v := tg.of("sendVideo")
-	if len(v) != 1 || len(tg.of("sendMessage")) != 0 || !strings.HasPrefix(v[0].body["caption"].(string), "watch") {
-		t.Fatalf("calls %+v", tg.calls)
+	v, texts := tg.of("sendVideo"), tg.of("sendMessage")
+	if len(v) != 1 || len(tg.of("sendDocument")) != 0 || v[0].body["caption"] != nil {
+		t.Fatalf("one upload, no caption, no document retry: %+v", tg.calls)
+	}
+	if len(texts) == 0 || !strings.HasPrefix(texts[0].body["text"].(string), "watch") || texts[0].id > v[0].id {
+		t.Fatalf("the text goes first: %+v", tg.calls)
 	}
 	f := store.final()
-	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[0].MessageID != *f.Items[1].MessageID {
-		t.Fatalf("both items settle on one message: %+v", f.Items)
+	if got := statuses(f); got[0] != "sent" || got[1] != "unknown" || *f.Items[0].MessageID != texts[0].id {
+		t.Fatalf("text sent, video unknown: %+v", f.Items)
 	}
 }
 
@@ -205,16 +212,16 @@ func TestAVideoTelegramCannotPlayFallsBackToADocument(t *testing.T) {
 	store := &memStore{}
 	clip := writeFile(t, "clip.webm", []byte("no magic"))
 	deliver(t, tg, store, plan(render.Reply{HTML: "watch", Files: []render.File{{Path: clip, Method: render.MethodVideo}}}))
-	if len(tg.of("sendVideo")) != 1 || len(tg.of("sendMessage")) != 0 {
+	if len(tg.of("sendVideo")) != 1 || len(tg.of("sendMessage")) != 1 {
 		t.Fatalf("calls %+v", tg.calls)
 	}
 	docs := tg.of("sendDocument")
-	if len(docs) != 1 || docs[0].body["document"] != "clip.webm|application/octet-stream" {
+	if len(docs) != 1 || docs[0].body["document"] != "clip.webm|application/octet-stream" || docs[0].body["caption"] != nil {
 		t.Fatalf("the fallback is one document: %+v", tg.calls)
 	}
 	f := store.final()
-	if got := statuses(f); got[0] != "sent" || got[1] != "sent" {
-		t.Fatalf("both items settle on the document: %+v", f.Items)
+	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[1].MessageID != docs[0].id {
+		t.Fatalf("the file item settles on the document: %+v", f.Items)
 	}
 }
 

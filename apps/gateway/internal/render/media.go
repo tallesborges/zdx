@@ -55,10 +55,3 @@ func MethodFromSendAs(sendAs string) (Method, error) {
 
 // valid reports a method PlanReply can send.
 func (m Method) valid() bool { return m >= MethodDocument && m <= MethodVideo }
-
-// takesReplyCaption reports whether a lone reply file may carry the reply
-// text as its caption: photos, voice notes, audio and videos. A document
-// always goes out on its own, after the text.
-func (m Method) takesReplyCaption() bool {
-	return m == MethodPhoto || m == MethodVoice || m == MethodAudio || m == MethodVideo
-}

@@ -15,12 +15,18 @@ import (
 	"time"
 )
 
-// Timeouts as in the Rust client. The HTTP timeout covers the 30s long poll.
+// Timeouts as in the Rust client. The HTTP timeout covers the 30s long poll
+// and every JSON call; file uploads get UploadTimeout instead.
 const (
 	ConnectTimeout = 2 * time.Second
 	HTTPTimeout    = 35 * time.Second
 	PollTimeout    = 30 * time.Second
-	ParseModeHTML  = "HTML"
+	// UploadBaseTimeout, UploadMinRate, and UploadMaxTimeout bound one
+	// upload attempt (UploadTimeout).
+	UploadBaseTimeout = 90 * time.Second
+	UploadMinRate     = 512 << 10 // bytes per second
+	UploadMaxTimeout  = 3 * time.Minute
+	ParseModeHTML     = "HTML"
 	// TypingInterval is how often the typing action is repeated.
 	TypingInterval = 4 * time.Second
 )
@@ -63,6 +69,17 @@ type callSpec struct {
 	chat   *int64
 	topic  *int64
 	kind   CallKind
+	// timeout, when set, replaces the client's HTTP timeout for each
+	// attempt (uploads).
+	timeout time.Duration
+}
+
+// UploadTimeout is the time one upload attempt of size bytes may take,
+// request and answer: UploadBaseTimeout plus the size at UploadMinRate, at
+// most UploadMaxTimeout. Telegram can take long to accept a large video,
+// and the answer is the only proof it was delivered.
+func UploadTimeout(size int) time.Duration {
+	return min(UploadBaseTimeout+time.Duration(size)*time.Second/UploadMinRate, UploadMaxTimeout)
 }
 
 func newMessageSpec(method string, chat int64, topic *int64) callSpec {
@@ -171,7 +188,7 @@ func call[T any](ctx context.Context, c *Client, spec callSpec, build func() (*h
 			return zero, err
 		}
 		started := c.clock.Now()
-		value, err := c.sendOnce(ctx, spec.method, build)
+		value, err := c.sendOnce(ctx, spec, build)
 		var decoded T
 		var messageID *int64
 		if err == nil {
@@ -255,12 +272,19 @@ func (c *Client) beforeCall(ctx context.Context, spec callSpec, limit time.Time)
 }
 
 // sendOnce performs one HTTP exchange and returns the envelope's result.
-func (c *Client) sendOnce(ctx context.Context, method string, build func() (*http.Request, error)) (json.RawMessage, error) {
+func (c *Client) sendOnce(ctx context.Context, spec callSpec, build func() (*http.Request, error)) (json.RawMessage, error) {
+	method := spec.method
 	req, err := build()
 	if err != nil {
 		return nil, &TransportError{Method: method, Stage: NotSent, Detail: "request build failed"}
 	}
-	resp, err := c.http.Do(req.WithContext(ctx))
+	hc := c.http
+	if spec.timeout > 0 && hc.Timeout > 0 {
+		cp := *hc
+		cp.Timeout = max(hc.Timeout, spec.timeout)
+		hc = &cp
+	}
+	resp, err := hc.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, transportError(method, err)
 	}

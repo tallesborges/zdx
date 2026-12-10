@@ -35,11 +35,10 @@ func threadLinked(text string) string {
 
 // sent is one call the fake sender received.
 type sent struct {
-	text    string // message text or caption
-	path    string
-	method  Method
-	caption bool
-	rows    [][]string
+	text   string // message text
+	path   string
+	method Method
+	rows   [][]string
 }
 
 type fakeSender struct {
@@ -63,12 +62,8 @@ func (f *fakeSender) SendText(_ context.Context, html string, kb *telegram.Inlin
 	return f.record(sent{text: html, rows: buttons(kb)})
 }
 
-func (f *fakeSender) SendFile(_ context.Context, fl File, m Method, caption *string, kb *telegram.InlineKeyboardMarkup) (int64, error) {
-	s := sent{path: fl.Path, method: m, rows: buttons(kb), caption: caption != nil}
-	if caption != nil {
-		s.text = *caption
-	}
-	return f.record(s)
+func (f *fakeSender) SendFile(_ context.Context, fl File, m Method, kb *telegram.InlineKeyboardMarkup) (int64, error) {
+	return f.record(sent{path: fl.Path, method: m, rows: buttons(kb)})
 }
 
 var (
@@ -99,46 +94,37 @@ func run(t *testing.T, r Reply, o Options, fail func(int, sent) error) (Plan, *f
 	return p, f, Deliver(context.Background(), f, p)
 }
 
-func TestShortTextAndOnePhotoAreOneCaptionedMessage(t *testing.T) {
-	p, f, res := run(t, Reply{HTML: "<b>Done</b>", Followups: []string{"Next"}, Files: []File{file("/a/chart.png", "photo")}}, opts(), nil)
-	if len(f.calls) != 1 || !f.calls[0].caption || f.calls[0].method != MethodPhoto || f.calls[0].text != threadLinked("<b>Done</b>") {
-		t.Fatalf("%+v", f.calls)
-	}
-	eqRows(t, p.Steps[0].Keyboard, [][]string{{OpenArtifactLabel + "|" + openURL()}, {"Next|fu:0"}, {"✕ Dismiss|fu:x"}})
-	if statuses(res) != "sent#100,sent#100" || res.FollowupsMessageID == nil || *res.FollowupsMessageID != 100 {
-		t.Fatalf("%s", statuses(res))
-	}
-}
-
-func TestShortTextAndOneVideoAreOneCaptionedMessage(t *testing.T) {
-	p, f, res := run(t, Reply{HTML: "<b>Done</b>", Followups: []string{"Next"}, Files: []File{file("/a/clip.mp4", "video")}}, opts(), nil)
-	if len(f.calls) != 1 || !f.calls[0].caption || f.calls[0].method != MethodVideo || f.calls[0].text != threadLinked("<b>Done</b>") {
-		t.Fatalf("%+v", f.calls)
-	}
-	eqRows(t, p.Steps[0].Keyboard, [][]string{{OpenArtifactLabel + "|" + openURL()}, {"Next|fu:0"}, {"✕ Dismiss|fu:x"}})
-	if statuses(res) != "sent#100,sent#100" || res.FollowupsMessageID == nil || *res.FollowupsMessageID != 100 {
-		t.Fatalf("%s", statuses(res))
+// The reply text never rides on a file as its caption: an upload that ends
+// without an answer must not leave the text unknown too.
+func TestTextGoesBeforeAMediaFileNeverAsItsCaption(t *testing.T) {
+	for _, sendAs := range []string{"photo", "voice", "audio", "video", "document"} {
+		_, f, res := run(t, Reply{HTML: "<b>Done</b>", Followups: []string{"Next"}, Files: []File{file("/a/clip", sendAs)}}, opts(), nil)
+		if len(f.calls) != 2 || f.calls[0].path != "" || f.calls[0].text != threadLinked("<b>Done</b>") || f.calls[1].path != "/a/clip" || f.calls[1].text != "" {
+			t.Fatalf("%s: %+v", sendAs, f.calls)
+		}
+		if fmt.Sprint(f.calls[0].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" || fmt.Sprint(f.calls[1].rows) != fmt.Sprintf("[[%s|%s]]", OpenArtifactLabel, openURL()) {
+			t.Fatalf("%s: follow-ups on the text, the file action on the file: %+v", sendAs, f.calls)
+		}
+		if statuses(res) != "sent#100,sent#101" || *res.FollowupsMessageID != 100 {
+			t.Fatalf("%s: %s", sendAs, statuses(res))
+		}
 	}
 }
 
-func TestDocumentNeverTakesTheCaption(t *testing.T) {
-	_, f, res := run(t, Reply{HTML: "Report attached", Followups: []string{"Next"}, Files: []File{file("/a/report.pdf", "document")}}, opts(), nil)
-	if len(f.calls) != 2 || f.calls[0].path != "" || f.calls[1].path != "/a/report.pdf" || f.calls[1].caption {
-		t.Fatalf("%+v", f.calls)
-	}
-	if fmt.Sprint(f.calls[0].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" || fmt.Sprint(f.calls[1].rows) != fmt.Sprintf("[[%s|%s]]", OpenArtifactLabel, openURL()) {
-		t.Fatalf("follow-ups on the text, the file action on the file: %+v", f.calls)
-	}
-	if statuses(res) != "sent#100,sent#101" || *res.FollowupsMessageID != 100 {
-		t.Fatal(statuses(res))
-	}
-}
-
-func TestTextOverTheCaptionLimitGoesFirst(t *testing.T) {
-	text := strings.Repeat("a", MaxCaptionLen)
-	_, f, _ := run(t, Reply{HTML: text, Files: []File{file("/a/chart.png", "photo")}}, opts(), nil)
-	if len(f.calls) != 2 || f.calls[0].text != threadLinked(text) || f.calls[1].caption {
-		t.Fatalf("thread link pushes it over the caption limit: %+v", f.calls)
+func TestFailedUploadLeavesTheSentTextAlone(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{{unknown, "sent#100,unknown"}, {rejected, "sent#100,failed"}, {floodErr, "sent#100,failed"}} {
+		_, f, res := run(t, Reply{HTML: "Hi", Followups: []string{"Next"}, Files: []File{file("/a/clip.mp4", "video")}}, opts(), func(n int, _ sent) error {
+			if n == 1 {
+				return c.err
+			}
+			return nil
+		})
+		if len(f.calls) != 2 || statuses(res) != c.want || *res.FollowupsMessageID != 100 {
+			t.Fatalf("%v: sent once each, text settled alone: %d calls, %s", c.err, len(f.calls), statuses(res))
+		}
 	}
 }
 
@@ -174,7 +160,7 @@ func TestUnlinkableFileHasNoButton(t *testing.T) {
 
 func TestFilesWithoutTextAndSeparateFollowups(t *testing.T) {
 	p, f, res := run(t, Reply{Followups: []string{"Next"}, Files: []File{file("/a/a.pdf", "document"), file("/a/b.png", "photo")}}, opts(), nil)
-	if !p.SeparateFollowups || len(f.calls) != 2 || f.calls[1].method != MethodPhoto || f.calls[1].caption {
+	if !p.SeparateFollowups || len(f.calls) != 2 || f.calls[1].method != MethodPhoto {
 		t.Fatalf("%+v %+v", p, f.calls)
 	}
 	if res.FollowupsMessageID != nil || statuses(res) != "sent#100,sent#101" {
@@ -188,11 +174,11 @@ func TestFilesWithoutTextAndSeparateFollowups(t *testing.T) {
 
 func TestSendAsDecidesNotTheExtension(t *testing.T) {
 	_, s, _ := run(t, Reply{HTML: "Hi", Files: []File{file("/a/clip.png", "document")}}, opts(), nil)
-	if len(s.calls) != 2 || s.calls[1].method != MethodDocument || s.calls[1].caption {
-		t.Fatalf("a document is never captioned: %+v", s.calls)
+	if len(s.calls) != 2 || s.calls[1].method != MethodDocument {
+		t.Fatalf("%+v", s.calls)
 	}
 	_, s, _ = run(t, Reply{HTML: "Hi", Files: []File{file("/a/clip.bin", "audio")}}, opts(), nil)
-	if len(s.calls) != 1 || s.calls[0].method != MethodAudio || !s.calls[0].caption {
+	if len(s.calls) != 2 || s.calls[1].method != MethodAudio {
 		t.Fatalf("%+v", s.calls)
 	}
 }
@@ -203,7 +189,7 @@ func TestFileWithoutAMethodFailsInsteadOfGoingOutAsADocument(t *testing.T) {
 	bogus := file("/a/b.pdf", "document")
 	bogus.Method = Method(99)
 	_, s, res := run(t, Reply{HTML: "Hi", Files: []File{unset, bogus, file("/a/c.pdf", "document")}}, opts(), nil)
-	if len(s.calls) != 2 || s.calls[0].caption || s.calls[1].path != "/a/c.pdf" {
+	if len(s.calls) != 2 || s.calls[0].path != "" || s.calls[1].path != "/a/c.pdf" {
 		t.Fatalf("only the text and the valid file are sent: %+v", s.calls)
 	}
 	if statuses(res) != "sent#100,failed,failed,sent#101" || res.Items[1].Error != NoSendMethod || res.Items[2].Error != NoSendMethod {
@@ -234,8 +220,8 @@ func TestMissingFileFailsWithoutASendAndTextStillGoes(t *testing.T) {
 	missing := file("/a/gone.png", "photo")
 	missing.Missing = true
 	_, f, res := run(t, Reply{HTML: "Here", Files: []File{missing}}, opts(), nil)
-	if len(f.calls) != 1 || f.calls[0].caption {
-		t.Fatalf("a missing file is never captioned: %+v", f.calls)
+	if len(f.calls) != 1 || f.calls[0].path != "" {
+		t.Fatalf("a missing file is never sent: %+v", f.calls)
 	}
 	if statuses(res) != "sent#100,failed" || res.Items[1].Error != FileNotFound {
 		t.Fatal(statuses(res))
@@ -290,30 +276,6 @@ func TestFloodRefusalStopsTheRemainingItems(t *testing.T) {
 	}
 	if !strings.HasPrefix(res.Items[2].Error, "not attempted after a flood refusal: ") {
 		t.Fatal(res.Items[2].Error)
-	}
-}
-
-func TestRefusedCaptionedFileStillDeliversTheText(t *testing.T) {
-	_, f, res := run(t, Reply{HTML: "Hi", Followups: []string{"Next"}, Files: []File{file("/a/v.ogg", "voice")}}, opts(), func(n int, _ sent) error {
-		if n == 0 {
-			return rejected
-		}
-		return nil
-	})
-	if len(f.calls) != 2 || f.calls[1].path != "" || fmt.Sprint(f.calls[1].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" {
-		t.Fatalf("%+v", f.calls)
-	}
-	if statuses(res) != "sent#101,failed" || *res.FollowupsMessageID != 101 {
-		t.Fatal(statuses(res))
-	}
-	for _, c := range []struct {
-		err  error
-		want string
-	}{{unknown, "unknown,unknown"}, {floodErr, "failed,failed"}} {
-		_, f, res := run(t, Reply{HTML: "Hi", Files: []File{file("/a/v.ogg", "voice")}}, opts(), func(int, sent) error { return c.err })
-		if len(f.calls) != 1 || statuses(res) != c.want {
-			t.Fatalf("%v: never resent: %d calls, %s", c.err, len(f.calls), statuses(res))
-		}
 	}
 }
 
