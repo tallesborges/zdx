@@ -28,20 +28,15 @@ func cliArgs(s Service, root, generations string) []string {
 	return []string{"--root", root, "engine", "launch", "--generations", generations}
 }
 
-// processType is the launchd `ProcessType` of s. The engine runs every
-// turn and worker, and the scheduler every job run, so both are `Standard`:
-// under `Background` their processes get only the efficiency cores and
-// throttled disk reads, and on a busy Mac a request that reads a few config
-// files waits for seconds. Every process launchd starts inherits this
-// policy, and a process cannot drop it from inside
-// (`setpriority(PRIO_DARWIN_PROCESS, 0, 0)` succeeds and changes nothing);
-// only the policy a process starts with counts. The bot stays `Background`.
-func processType(s Service) string {
-	if s == Engine || s == Scheduler {
-		return "Standard"
-	}
-	return "Background"
-}
+// processType is the launchd `ProcessType` of every service: `Standard`.
+// Under `Background` a service's processes (turns, workers, job runs, the
+// bot's own commands) get only the efficiency cores and throttled disk
+// reads, and on a busy Mac a request that reads a few config files waits
+// for seconds. Every process launchd starts inherits this policy, and a
+// process cannot drop it from inside (`setpriority(PRIO_DARWIN_PROCESS, 0,
+// 0)` succeeds and changes nothing); only the policy a process starts with
+// counts.
+const processType = "Standard"
 
 // RenderPlist is the launchd plist of s running program for root. The
 // engine runs the Go coordinator of the default install root of
@@ -87,7 +82,7 @@ func (h *Host) renderPlist(s Service, program string, cli []string, root string)
     <key>ThrottleInterval</key>
     <integer>10</integer>` + exitTimeout + `
     <key>ProcessType</key>
-    <string>` + processType(s) + `</string>
+    <string>` + processType + `</string>
     <key>StandardOutPath</key>
     <string>` + xmlEscape(h.LogPath(s, false)) + `</string>
     <key>StandardErrorPath</key>
@@ -202,7 +197,7 @@ func ParseLaunch(plist string) (*Launch, error) {
 // IsOutdated reports whether the command arguments or the `ProcessType`
 // are not the ones `install` writes now. They change only with the
 // program's contract, as when the bot moved from `zdx-gateway --root ROOT
-// bot` to `zdx-go gateway --root ROOT bot`, or the engine from `Background`
+// bot` to `zdx-go gateway --root ROOT bot`, or the services from `Background`
 // to `Standard`; launchd keeps the loaded definition until the service is
 // installed again. The program path is not compared: `install
 // --program` may have set another one. An engine plist of the removed Rust
@@ -210,7 +205,7 @@ func ParseLaunch(plist string) (*Launch, error) {
 // installs the Go coordinator of the default install root in its place. An
 // engine on another install root keeps it.
 func (l *Launch) IsOutdated(s Service) bool {
-	if l.ProcessType != processType(s) {
+	if l.ProcessType != processType {
 		return true
 	}
 	want := cliArgs(s, l.Root, l.Generations)

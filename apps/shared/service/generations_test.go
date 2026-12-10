@@ -125,22 +125,15 @@ func TestTheEnginePlistRunsTheCoordinatorAndALegacyOneIsOutdated(t *testing.T) {
 	if err != nil || legacy.Generations != "" || !legacy.IsOutdated(Engine) {
 		t.Fatalf("a Rust engine plist must be outdated: %+v %v", legacy, err)
 	}
-	if l.ProcessType != "Standard" {
-		t.Fatalf("the engine runs at normal priority: %+v", l)
-	}
-	background, _ := ParseLaunch(strings.Replace(plist, "<string>Standard</string>", "<string>Background</string>", 1))
-	if background.ProcessType != "Background" || !background.IsOutdated(Engine) {
-		t.Fatalf("a Background engine plist must be outdated: %+v", background)
-	}
-	if bot, _ := ParseLaunch(h.RenderPlist(Bot, "/Users/x/.local/bin/zdx-go", "/Users/x/projects")); bot.ProcessType != "Background" || bot.IsOutdated(Bot) {
-		t.Fatalf("the bot stays Background: %+v", bot)
-	}
-	scheduler := h.RenderPlist(Scheduler, "/Users/x/.local/bin/zdx", "/Users/x/projects")
-	if l, _ := ParseLaunch(scheduler); l.ProcessType != "Standard" || l.IsOutdated(Scheduler) {
-		t.Fatalf("job runs at normal priority: %+v", l)
-	}
-	if l, _ := ParseLaunch(strings.Replace(scheduler, "<string>Standard</string>", "<string>Background</string>", 1)); !l.IsOutdated(Scheduler) {
-		t.Fatalf("a Background scheduler plist must be outdated: %+v", l)
+	for _, s := range All {
+		current := h.RenderPlist(s, h.DefaultProgramFor(s), "/Users/x/projects")
+		if l, _ := ParseLaunch(current); l.ProcessType != "Standard" || l.IsOutdated(s) {
+			t.Fatalf("%s runs at normal priority: %+v", s, l)
+		}
+		background, _ := ParseLaunch(strings.Replace(current, "<string>Standard</string>", "<string>Background</string>", 1))
+		if background.ProcessType != "Background" || !background.IsOutdated(s) {
+			t.Fatalf("a Background %s plist must be outdated: %+v", s, background)
+		}
 	}
 }
 

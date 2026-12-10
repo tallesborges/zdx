@@ -21,7 +21,7 @@
     <key>ExitTimeOut</key>
     <integer>150</integer>
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Standard</string>
     <key>StandardOutPath</key>
     <string>/Users/x/.zdx/run/logs/bot.out</string>
     <key>StandardErrorPath</key>
