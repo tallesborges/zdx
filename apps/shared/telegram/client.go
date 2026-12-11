@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -72,6 +74,9 @@ type callSpec struct {
 	// timeout, when set, replaces the client's HTTP timeout for each
 	// attempt (uploads).
 	timeout time.Duration
+	// phases logs when each attempt finished writing its request and got
+	// its first response byte (uploads).
+	phases bool
 }
 
 // UploadTimeout is the time one upload attempt of size bytes may take,
@@ -184,11 +189,11 @@ func call[T any](ctx context.Context, c *Client, spec callSpec, build func() (*h
 	for attempt := 1; ; attempt++ {
 		waited, err := c.beforeCall(ctx, spec, admissionLimit)
 		if err != nil {
-			c.logCall(spec, attempt, 0, 0, nil, err)
+			c.logCall(spec, attempt, 0, 0, nil, nil, err)
 			return zero, err
 		}
 		started := c.clock.Now()
-		value, err := c.sendOnce(ctx, spec, build)
+		value, phases, err := c.sendOnce(ctx, spec, build)
 		var decoded T
 		var messageID *int64
 		if err == nil {
@@ -197,7 +202,7 @@ func call[T any](ctx context.Context, c *Client, spec callSpec, build func() (*h
 				err = &TransportError{Method: spec.method, Stage: Ambiguous, Detail: "accepted, but the result did not decode"}
 			}
 		}
-		c.logCall(spec, attempt, waited, c.clock.Now().Sub(started), messageID, err)
+		c.logCall(spec, attempt, waited, c.clock.Now().Sub(started), messageID, phases, err)
 		if err == nil {
 			return decoded, nil
 		}
@@ -271,12 +276,13 @@ func (c *Client) beforeCall(ctx context.Context, spec callSpec, limit time.Time)
 	}
 }
 
-// sendOnce performs one HTTP exchange and returns the envelope's result.
-func (c *Client) sendOnce(ctx context.Context, spec callSpec, build func() (*http.Request, error)) (json.RawMessage, error) {
+// sendOnce performs one HTTP exchange and returns the envelope's result and,
+// when spec.phases is set and a request was made, the exchange's phases.
+func (c *Client) sendOnce(ctx context.Context, spec callSpec, build func() (*http.Request, error)) (json.RawMessage, *exchangePhases, error) {
 	method := spec.method
 	req, err := build()
 	if err != nil {
-		return nil, &TransportError{Method: method, Stage: NotSent, Detail: "request build failed"}
+		return nil, nil, &TransportError{Method: method, Stage: NotSent, Detail: "request build failed"}
 	}
 	hc := c.http
 	if spec.timeout > 0 && hc.Timeout > 0 {
@@ -284,7 +290,17 @@ func (c *Client) sendOnce(ctx context.Context, spec callSpec, build func() (*htt
 		cp.Timeout = max(hc.Timeout, spec.timeout)
 		hc = &cp
 	}
-	resp, err := hc.Do(req.WithContext(ctx))
+	var timer *phaseTimer
+	if spec.phases {
+		timer = &phaseTimer{start: time.Now()}
+		ctx = httptrace.WithClientTrace(ctx, timer.trace())
+	}
+	value, err := exchange(hc, req.WithContext(ctx), method)
+	return value, timer.finish(), err
+}
+
+func exchange(hc *http.Client, req *http.Request, method string) (json.RawMessage, error) {
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, transportError(method, err)
 	}
@@ -294,6 +310,103 @@ func (c *Client) sendOnce(ctx context.Context, spec callSpec, build func() (*htt
 		return nil, &TransportError{Method: method, Stage: Ambiguous, Detail: "reading the answer failed: " + scrub(err)}
 	}
 	return parseResponse(method, body)
+}
+
+// exchangePhases are what this client saw of one HTTP exchange, as offsets
+// from the moment the request went to the transport. A nil offset is a
+// milestone the client did not see. A finished write means the request
+// left this process (kernel or TLS buffers), not that Telegram received or
+// processed it.
+type exchangePhases struct {
+	// written is when the transport finished writing the whole request,
+	// body included; writeFailed is set instead when the write failed.
+	written, writeFailed *time.Duration
+	// firstByte is when the first byte of the response arrived.
+	firstByte *time.Duration
+	// total is when the exchange ended: the answer read, or the failure.
+	total time.Duration
+}
+
+// phaseTimer collects exchangePhases from httptrace hooks. The transport
+// runs the hooks on its own goroutines, also after Do returns on a timeout,
+// so every field is guarded by mu and hooks after finish are ignored. It
+// uses the monotonic wall clock, not the injectable Clock: it times the
+// network.
+type phaseTimer struct {
+	mu        sync.Mutex
+	start     time.Time
+	done      bool
+	wroteAt   time.Duration
+	wroteOK   bool
+	wroteSeen bool
+	firstAt   time.Duration
+	firstSeen bool
+}
+
+func (t *phaseTimer) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		// The transport may retry a request it did not write, so the last
+		// write report wins.
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if !t.done {
+				t.wroteAt, t.wroteOK, t.wroteSeen = time.Since(t.start), info.Err == nil, true
+			}
+		},
+		GotFirstResponseByte: func() {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if !t.done && !t.firstSeen {
+				t.firstAt, t.firstSeen = time.Since(t.start), true
+			}
+		},
+	}
+}
+
+// finish ends the exchange and returns its phases; nil without a timer.
+func (t *phaseTimer) finish() *exchangePhases {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.done = true
+	p := exchangePhases{total: time.Since(t.start)}
+	if t.wroteSeen {
+		at := t.wroteAt
+		if t.wroteOK {
+			p.written = &at
+		} else {
+			p.writeFailed = &at
+		}
+	}
+	if t.firstSeen {
+		at := t.firstAt
+		p.firstByte = &at
+	}
+	return &p
+}
+
+// attrs are the log fields of the phases. A milestone the client did not
+// see logs "unobserved" (or "failed" for a failed write), never a time.
+func (p *exchangePhases) attrs() []any {
+	written := any("unobserved")
+	switch {
+	case p.written != nil:
+		written = p.written.Milliseconds()
+	case p.writeFailed != nil:
+		written = "failed"
+	}
+	attrs := []any{"request_written_ms", written}
+	if p.writeFailed != nil {
+		attrs = append(attrs, "request_write_failed_ms", p.writeFailed.Milliseconds())
+	}
+	firstByte := any("unobserved")
+	if p.firstByte != nil {
+		firstByte = p.firstByte.Milliseconds()
+	}
+	return append(attrs, "first_response_byte_ms", firstByte, "exchange_ms", p.total.Milliseconds())
 }
 
 // transportError classifies a client.Do failure. Only a failed dial is
@@ -370,11 +483,14 @@ func resultMessageID(v json.RawMessage) *int64 {
 
 // logCall logs one attempt. New messages log at info, others at debug.
 // Bodies and tokens are never logged.
-func (c *Client) logCall(spec callSpec, attempt int, waited, duration time.Duration, messageID *int64, err error) {
+func (c *Client) logCall(spec callSpec, attempt int, waited, duration time.Duration, messageID *int64, phases *exchangePhases, err error) {
 	attrs := []any{
 		"client", c.name, "pid", os.Getpid(), "bot", BotIdentity(c.token), "method", spec.method,
 		"chat", optional(spec.chat), "topic", optional(spec.topic), "attempt", attempt,
 		"waited_ms", waited.Milliseconds(), "duration_ms", duration.Milliseconds(),
+	}
+	if phases != nil {
+		attrs = append(attrs, phases.attrs()...)
 	}
 	newMessage := spec.kind == KindNewMessage
 	if err == nil {

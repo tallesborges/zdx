@@ -40,7 +40,7 @@ func (c *Client) DownloadFile(ctx context.Context, filePath string, limit int64)
 	}
 	started := c.clock.Now()
 	data, err := c.download(ctx, method, filePath, limit)
-	c.logCall(unscopedSpec(method), 1, 0, c.clock.Now().Sub(started), nil, err)
+	c.logCall(unscopedSpec(method), 1, 0, c.clock.Now().Sub(started), nil, nil, err)
 	return data, err
 }
 

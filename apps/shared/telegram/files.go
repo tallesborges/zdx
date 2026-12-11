@@ -139,6 +139,7 @@ func (c *Client) SendFile(ctx context.Context, chatID int64, m FileMethod, file 
 func (c *Client) sendFileRaw(ctx context.Context, chatID int64, m FileMethod, file Upload, opts MediaSend, caption *string, html bool) (*Message, error) {
 	spec := newMessageSpec(m.Method, chatID, opts.MessageThreadID)
 	spec.timeout = UploadTimeout(len(file.Data))
+	spec.phases = true
 	url := c.url(m.Method)
 	return call[*Message](ctx, c, spec, func() (*http.Request, error) {
 		var buf bytes.Buffer

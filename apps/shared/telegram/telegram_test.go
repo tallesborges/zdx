@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -572,6 +573,128 @@ func TestUploadTimeoutGrowsWithSizeAndIsBounded(t *testing.T) {
 	}
 	if got := UploadTimeout(MaxDocumentBytes); got != UploadMaxTimeout {
 		t.Fatalf("50 MiB: %v", got)
+	}
+}
+
+// callLines returns the `Telegram call` log lines of a JSON log.
+func callLines(t *testing.T, log *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("bad log line %q: %v", line, err)
+		}
+		if m["msg"] == "Telegram call" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func loggingClient(baseURL string, log *bytes.Buffer) *Client {
+	return NewClient(testToken, Options{BaseURL: baseURL, Clock: newFakeClock(), Logger: slog.New(slog.NewJSONHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+}
+
+func TestUploadLogsWhenTheRequestWasWrittenAndAnswered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(150 * time.Millisecond)
+		io.WriteString(w, `{"ok":true,"result":{"message_id":42,"chat":{"id":-1001,"type":"supergroup"},"date":1}}`)
+	}))
+	defer srv.Close()
+	var log bytes.Buffer
+	c := loggingClient(srv.URL, &log)
+	if _, err := c.SendFile(context.Background(), chat, MethodVideo, Upload{Data: make([]byte, 64<<10), FileName: "v.mp4", MimeType: "video/mp4"}, MediaSend{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendText(context.Background(), text("x")); err != nil {
+		t.Fatal(err)
+	}
+	lines := callLines(t, &log)
+	if len(lines) != 2 {
+		t.Fatalf("got %d call lines", len(lines))
+	}
+	upload := lines[0]
+	written, ok := upload["request_written_ms"].(float64)
+	if !ok {
+		t.Fatalf("request write not timed: %v", upload)
+	}
+	firstByte, ok := upload["first_response_byte_ms"].(float64)
+	if !ok || firstByte < 150 || firstByte < written {
+		t.Fatalf("first byte: %v", upload)
+	}
+	if total, ok := upload["exchange_ms"].(float64); !ok || total < firstByte {
+		t.Fatalf("total: %v", upload)
+	}
+	if _, ok := upload["request_write_failed_ms"]; ok {
+		t.Fatalf("no write failure: %v", upload)
+	}
+	if strings.Contains(log.String(), "SECRET") {
+		t.Fatal("token in log")
+	}
+	for _, key := range []string{"request_written_ms", "first_response_byte_ms", "exchange_ms"} {
+		if _, ok := lines[1][key]; ok {
+			t.Fatalf("a JSON call has no phases: %v", lines[1])
+		}
+	}
+}
+
+// An upload whose answer never comes is unknown; the log shows the request
+// was written and that no response byte was seen.
+func TestUnansweredUploadLogsTheResponseAsUnobserved(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	var log bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := loggingClient(srv.URL, &log).SendFile(ctx, chat, MethodVideo, Upload{Data: make([]byte, 64<<10), FileName: "v.mp4", MimeType: "video/mp4"}, MediaSend{})
+	if class, _ := Classify(err); class != ClassUnknown {
+		t.Fatalf("got %v", err)
+	}
+	lines := callLines(t, &log)
+	if len(lines) != 1 {
+		t.Fatalf("got %d call lines", len(lines))
+	}
+	line := lines[0]
+	if _, ok := line["request_written_ms"].(float64); !ok {
+		t.Fatalf("request write not timed: %v", line)
+	}
+	if line["first_response_byte_ms"] != "unobserved" || line["outcome"] != ClassUnknown.Label() {
+		t.Fatalf("got %v", line)
+	}
+	if total, ok := line["exchange_ms"].(float64); !ok || total < 300 {
+		t.Fatalf("total: %v", line)
+	}
+}
+
+func TestPhasesMarkMilestonesTheClientDidNotSee(t *testing.T) {
+	ms := func(d time.Duration) *time.Duration { return &d }
+	cases := []struct {
+		phases exchangePhases
+		want   map[string]any
+	}{
+		{exchangePhases{total: 5 * time.Millisecond}, map[string]any{"request_written_ms": "unobserved", "first_response_byte_ms": "unobserved", "exchange_ms": int64(5)}},
+		{exchangePhases{writeFailed: ms(3 * time.Millisecond), total: 4 * time.Millisecond}, map[string]any{"request_written_ms": "failed", "request_write_failed_ms": int64(3), "first_response_byte_ms": "unobserved", "exchange_ms": int64(4)}},
+		{exchangePhases{written: ms(time.Millisecond), firstByte: ms(2 * time.Millisecond), total: 3 * time.Millisecond}, map[string]any{"request_written_ms": int64(1), "first_response_byte_ms": int64(2), "exchange_ms": int64(3)}},
+	}
+	for _, tc := range cases {
+		attrs := tc.phases.attrs()
+		got := map[string]any{}
+		for i := 0; i < len(attrs); i += 2 {
+			got[attrs[i].(string)] = attrs[i+1]
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("got %v, want %v", got, tc.want)
+		}
+		for k, v := range tc.want {
+			if got[k] != v {
+				t.Fatalf("%s: got %v, want %v", k, got[k], v)
+			}
+		}
 	}
 }
 
