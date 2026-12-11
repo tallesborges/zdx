@@ -50,7 +50,9 @@ type Runner struct {
 	// RetryDelay is the wait before attempt n+1 (nil: one minute per failed
 	// attempt).
 	RetryDelay func(failedAttempt uint32) time.Duration
-	Now        func() time.Time
+	// Wait is the retry wait (nil: time.After).
+	Wait func(time.Duration) <-chan time.Time
+	Now  func() time.Time
 }
 
 type finishedRun struct {
@@ -220,21 +222,33 @@ func (r *Runner) attempts(job *Definition, req RunRequest, trigger Trigger, runI
 		}
 		r.Log.Warn("Job failed, retrying", "name", job.Name, "attempt", attempt, "attempts", attempts,
 			"delay_secs", int(delay.Seconds()), "err", deref(result.Error))
-		select {
-		case <-time.After(delay):
-		case <-r.Interrupted:
-			// The run's last record must carry its final outcome, which the
-			// history reads; attempt 0 adds no attempt.
-			text := "interrupted while waiting to retry"
+		// closing ends the run during a retry wait. The run's last record
+		// must carry its final outcome, which the history reads; attempt 0
+		// adds no attempt.
+		closing := func(outcome Outcome, text string, kind error) finishedRun {
 			now := offsetRFC3339(r.now())
 			final := rec
 			final.Attempt, final.StartedAt, final.FinishedAt, final.DurationMS = 0, now, now, 0
-			final.OK, final.Outcome, final.Error, final.Model, final.Root = false, ptr(Interrupted), &text, nil, nil
+			final.OK, final.Outcome, final.Error, final.Model, final.Root = false, ptr(outcome), &text, nil, nil
 			final.LatenessSecs = nil
 			if err := r.Home.AppendRunRecord(final); err != nil {
 				r.Log.Warn("Failed to append job run log", "err", err)
 			}
-			return finishedRun{outcome: Interrupted, err: r.failure(job, attempt, &text, ErrInterrupted), threadID: threadID}
+			return finishedRun{outcome: outcome, err: r.failure(job, attempt, &text, kind), threadID: threadID}
+		}
+		wait := time.After
+		if r.Wait != nil {
+			wait = r.Wait
+		}
+		select {
+		case <-wait(delay):
+		case <-r.Interrupted:
+			return closing(Interrupted, "interrupted while waiting to retry", ErrInterrupted)
+		}
+		// The wait can end late (sleep, a loaded machine), so the cutoff is
+		// checked again on the clock right before the retry starts.
+		if trigger == TriggerScheduler && job.Schedule.Ended(r.now()) {
+			return closing(Failed, "end_at passed before the retry could start; last error: "+deref(result.Error), nil)
 		}
 	}
 }

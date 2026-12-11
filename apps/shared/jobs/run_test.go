@@ -367,3 +367,50 @@ func TestEndAtStopsScheduledRetriesThatWouldStartAtOrAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEndAtStopsAScheduledRetryWhenTheWaitOversleepsTheCutoff(t *testing.T) {
+	t.Parallel()
+	home := Home{Dir: t.TempDir()}
+	bin, dir := fakeZdx(t, "failed", "failed", "failed", "failed")
+	writeFile(t, filepath.Join(home.JobsDir(), "watch.md"), "---\nschedule: \"*/15 * * * *\"\nend_at: \"2030-01-01T09:30:00Z\"\nmax_retries: 2\n---\nCheck.\n")
+	r := newRunner(t, home, bin)
+	clock := utc(2030, 1, 1, 9, 28)
+	r.Now = func() time.Time { return clock }
+	// The retry is planned for 09:29, before end_at, but the machine sleeps
+	// through the wait and wakes at 09:30.
+	r.RetryDelay = func(uint32) time.Duration { return time.Minute }
+	r.Wait = func(time.Duration) <-chan time.Time {
+		clock = utc(2030, 1, 1, 9, 30)
+		ready := make(chan time.Time, 1)
+		ready <- clock
+		return ready
+	}
+	occ := Occurrence{At: utc(2030, 1, 1, 9, 15), Key: "20300101T0915"}
+	err := r.Run(RunRequest{Name: "watch", Scheduled: &occ, NoThread: true})
+	want := "job 'watch' failed after 1 attempt(s): end_at passed before the retry could start; last error: provider said no"
+	if err == nil || err.Error() != want {
+		t.Fatal(err)
+	}
+	if calls := lines(t, filepath.Join(dir, "calls")); len(calls) != 1 {
+		t.Fatal("the retry did not start:", calls)
+	}
+	all := records(t, home)
+	if len(all) != 2 || *all[0].Outcome != Retrying || all[0].Attempt != 1 ||
+		*all[1].Outcome != Failed || all[1].Attempt != 0 || *all[1].RunID != *all[0].RunID ||
+		!strings.HasPrefix(*all[1].Error, "end_at passed") {
+		t.Fatalf("%+v", all)
+	}
+	claim, _ := home.ReadClaim("watch", occ.Key)
+	if claim == nil || *claim.Outcome != Failed {
+		t.Fatalf("%+v", claim)
+	}
+	if last := home.LastRun("watch"); last.Outcome != Failed || !strings.Contains(*last.Error, "end_at passed") {
+		t.Fatalf("%+v", last)
+	}
+
+	// The same oversleep in a manual run still retries.
+	clock = utc(2030, 1, 1, 9, 28)
+	if err := r.Run(RunRequest{Name: "watch", NoThread: true}); err == nil || !strings.Contains(err.Error(), "failed after 3 attempt(s)") {
+		t.Fatal(err)
+	}
+}
