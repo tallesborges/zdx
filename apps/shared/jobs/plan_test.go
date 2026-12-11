@@ -12,7 +12,12 @@ func at(h, m, s int) time.Time { return time.Date(2026, 10, 20, h, m, s, 0, time
 
 func planJob(t *testing.T, name string, schedule, runAt *string, grace *uint32) Definition {
 	t.Helper()
-	s, err := ParseSchedule(schedule, runAt)
+	return watchJob(t, name, schedule, runAt, nil, grace)
+}
+
+func watchJob(t *testing.T, name string, schedule, runAt, endAt *string, grace *uint32) Definition {
+	t.Helper()
+	s, err := ParseSchedule(schedule, runAt, endAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,5 +207,58 @@ func TestManualJobsAreNeverPlannedAndNextDueIgnoresThem(t *testing.T) {
 	}
 	if next, ok := NextDueAfter(jobs, at(12, 30, 0), planTZ); !ok || !next.Equal(at(15, 0, 0)) {
 		t.Fatal(next)
+	}
+}
+
+func TestEndAtStopsScheduledStartsAtTheCutoff(t *testing.T) {
+	t.Parallel()
+	// Every 15 minutes until 17:00 UTC (14:00 local); 17:00 is itself a cron match.
+	// A 20 min grace keeps a late 16:45 start possible past 17:00.
+	j := watchJob(t, "watch", ptr("*/15 * * * *"), nil, ptr("2026-10-20T14:00:00-03:00"), ptr(uint32(1200)))
+	w := newWorld()
+	if got := startKeys(w.plan(tick(at(16, 45, 5), at(16, 44, 35)), j)); fmt.Sprint(got) != "[watch@20261020T1345]" {
+		t.Fatal(got)
+	}
+	if got := startKeys(w.plan(tick(at(16, 59, 59), at(16, 59, 29)), j)); fmt.Sprint(got) != "[watch@20261020T1345]" {
+		t.Fatal("one second before the cutoff a late start is still allowed:", got)
+	}
+	if a := w.plan(tick(at(17, 0, 0), at(16, 59, 59)), j); len(a) != 0 {
+		t.Fatal("nothing starts at end_at, not even the 17:00 occurrence or a late 16:45:", kinds(a))
+	}
+	if a := w.plan(tick(at(17, 0, 20), at(17, 0, 0)), j); len(a) != 0 {
+		t.Fatal(kinds(a))
+	}
+	if _, ok := NextDueAfter([]Definition{j}, at(16, 50, 0), planTZ); ok {
+		t.Fatal("no occurrence is due at or after end_at")
+	}
+	if next, ok := NextDueAfter([]Definition{j}, at(16, 20, 0), planTZ); !ok || !next.Equal(at(16, 30, 0)) {
+		t.Fatal(next)
+	}
+}
+
+func TestEndAtCountsOnlyEarlierOccurrencesAsMissedAfterAnOutage(t *testing.T) {
+	t.Parallel()
+	// The Mac slept from 16:20 to 20:00; end_at is 17:00. Only 16:30 and
+	// 16:45 existed, so the wake tick records them missed and starts nothing.
+	j := watchJob(t, "watch", ptr("*/15 * * * *"), nil, ptr("2026-10-20T17:00:00Z"), nil)
+	w := newWorld().claim("watch", "20261020T1315", ClaimFinished)
+	a := w.plan(tick(at(20, 0, 0), at(16, 20, 0)), j)
+	if len(a) != 1 || a[0].Kind != ActMissRecurring || a[0].Count != 2 || a[0].Occurrence.Key != "20261020T1345" {
+		t.Fatal(kinds(a))
+	}
+	w.missed["watch"] = at(16, 45, 0)
+	if a := w.plan(tick(at(20, 0, 30), at(20, 0, 0)), j); len(a) != 0 {
+		t.Fatal(kinds(a))
+	}
+}
+
+func TestEndAtInTheFutureLeavesARecurringJobUnchanged(t *testing.T) {
+	t.Parallel()
+	plain := planJob(t, "poll", ptr("*/5 * * * *"), nil, nil)
+	bounded := watchJob(t, "poll", ptr("*/5 * * * *"), nil, ptr("2026-10-21T00:00:00Z"), nil)
+	for _, in := range []TickInput{tick(at(12, 7, 0), at(11, 58, 0)), tick(at(16, 0, 0), at(11, 0, 0))} {
+		if p, b := kinds(newWorld().plan(in, plain)), kinds(newWorld().plan(in, bounded)); p != b {
+			t.Fatalf("%s != %s", p, b)
+		}
 	}
 }

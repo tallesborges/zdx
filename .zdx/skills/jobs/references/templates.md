@@ -57,6 +57,27 @@ run_at: "2026-10-20T09:00:00-03:00"
 - <error handling rules>
 ```
 
+## Watch (recurring until end_at)
+
+```md
+---
+schedule: "*/15 * * * *"
+end_at: "2026-10-20T14:00:00-03:00"
+---
+
+# Goal
+Tell <who> when <condition>, then stop watching.
+
+# Execution Steps
+1. If an earlier run already posted the result (see Previous Runs), remove `$ZDX_HOME/jobs/<name>.md` and stop.
+2. Check <source> for <condition>.
+3. If it does not hold, return `Not yet.` and send nothing.
+4. If it holds, send <result> with <delivery skill>, then remove `$ZDX_HOME/jobs/<name>.md`.
+
+# Failure Policy
+- If <source> fails, return the error in one line and send nothing; the next check tries again.
+```
+
 ## Manual-only job
 
 ```md

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,11 +89,57 @@ func TestParseRejectsBadFiles(t *testing.T) {
 		"---\nmodel: \"a\n---\np":                                                "unterminated",
 		"---\nmodel: a: b\n---\np":                                               "only plain or quoted",
 		"---\n---\n   \n":                                                        "prompt body cannot be empty",
+		"---\nend_at: \"2030-01-02T09:00:00Z\"\n---\np":                          "end_at needs `schedule`",
+		"---\nrun_at: \"2030-01-02T09:00:00Z\"\nend_at: \"2030-01-02T10:00:00Z\"\n---\np": "end_at needs `schedule`",
+		"---\nschedule: \"0 9 * * *\"\nend_at: \"2030-01-02T09:00:00\"\n---\np":           "invalid end_at",
+		"---\nschedule: \"0 9 * * *\"\nend_at: \"2030-01-02T09:00:00.5Z\"\n---\np":        "whole seconds",
+		"---\nschedule: \"0 9 * * *\"\nend_at: \"  \"\n---\np":                            "end_at cannot be empty",
 	}
 	for content, want := range cases {
 		_, err := parse(t, content)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", content, err, want)
+		}
+	}
+}
+
+func TestParseReadsEndAtOnARecurringJob(t *testing.T) {
+	t.Parallel()
+	def, err := parse(t, "---\nschedule: \"*/15 * * * *\"\nend_at: 2026-10-20 14:00:00-03:00\n---\nCheck.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Schedule.Kind != Recurring || def.Schedule.EndAt == nil || !def.Schedule.EndAt.Equal(time.Date(2026, 10, 20, 17, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%+v", def.Schedule)
+	}
+	b, _ := json.Marshal(def.Schedule)
+	if string(b) != `{"kind":"recurring","cron":"*/15 * * * *","end_at":"2026-10-20T14:00:00-03:00"}` {
+		t.Fatal(string(b))
+	}
+	plain, _ := parse(t, "---\nschedule: \"0 9 * * *\"\n---\np")
+	if b, _ := json.Marshal(plain.Schedule); string(b) != `{"kind":"recurring","cron":"0 9 * * *"}` {
+		t.Fatal(string(b))
+	}
+}
+
+func TestRecurringJobStateEndsAtEndAt(t *testing.T) {
+	t.Parallel()
+	home := Home{Dir: t.TempDir()}
+	writeFile(t, filepath.Join(home.JobsDir(), "watch.md"), "---\nschedule: \"*/15 * * * *\"\nend_at: \"2026-10-20T17:00:00Z\"\n---\nCheck.")
+	job, err := LoadByName(home, "watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(h, m int) time.Time { return time.Date(2026, 10, 20, h, m, 0, 0, time.UTC) }
+	if st := StateOf(home, job, at(16, 40), time.UTC); st.Status != StatusScheduled || !st.NextRunAt.Equal(at(16, 45)) {
+		t.Fatalf("%+v", st)
+	}
+	if st := StateOf(home, job, at(16, 50), time.UTC); st.Status != StatusScheduled || st.NextRunAt != nil {
+		t.Fatalf("17:00 is at end_at, so no run is next: %+v", st)
+	}
+	for _, now := range []time.Time{at(17, 0), at(18, 0)} {
+		if st := StateOf(home, job, now, time.UTC); st.Status != StatusExpired || st.NextRunAt != nil {
+			t.Fatalf("%v: %+v", now, st)
 		}
 	}
 }

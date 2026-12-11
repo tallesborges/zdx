@@ -65,7 +65,7 @@ func TestCronRejectsBadExpressions(t *testing.T) {
 
 func TestOnceKeyIsTheUTCInstantAndDescribeKeepsTheOffset(t *testing.T) {
 	t.Parallel()
-	s, err := ParseSchedule(nil, ptr("2026-10-20T09:00:00-03:00"))
+	s, err := ParseSchedule(nil, ptr("2026-10-20T09:00:00-03:00"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestOnceKeyIsTheUTCInstantAndDescribeKeepsTheOffset(t *testing.T) {
 	if s.Describe() != "once 2026-10-20T09:00:00-03:00" {
 		t.Fatal(s.Describe())
 	}
-	z, _ := ParseSchedule(nil, ptr("2026-10-20T12:00:00Z"))
+	z, _ := ParseSchedule(nil, ptr("2026-10-20T12:00:00Z"), nil)
 	if z.Describe() != "once 2026-10-20T12:00:00+00:00" {
 		t.Fatal(z.Describe())
 	}
@@ -90,12 +90,12 @@ func TestRunAtAcceptsWhatChronoAccepted(t *testing.T) {
 	t.Parallel()
 	want := utc(2030, 1, 1, 9, 0)
 	for _, raw := range []string{"2030-01-01T09:00:00Z", "2030-01-01t09:00:00z", "2030-01-01 09:00:00Z", "2030-01-01T06:00:00-03:00", "2030-01-01T09:00:00.000Z"} {
-		if at, err := parseRunAt(raw); err != nil || !at.Equal(want) {
+		if at, err := parseInstant("run_at", raw); err != nil || !at.Equal(want) {
 			t.Errorf("%s: %v %v", raw, at, err)
 		}
 	}
 	for _, raw := range []string{"2030-01-01T09:00:00", "2030-01-01T09:00:00+00:60", "2030-01-01T09:00:00+24:00", "2030-01-01T09:00:00+0000", "2030-01-01"} {
-		if _, err := parseRunAt(raw); err == nil {
+		if _, err := parseInstant("run_at", raw); err == nil {
 			t.Errorf("%s accepted", raw)
 		}
 	}

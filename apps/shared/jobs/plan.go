@@ -102,8 +102,11 @@ func PlanTick(in TickInput, jobs []Definition, loc *time.Location, view JobView)
 			// An occurrence is in grace at t while it is at or after
 			// t - grace, i.e. strictly after edge(t).
 			edge := func(t time.Time) time.Time { return t.Add(-grace - time.Nanosecond) }
-			due := RecurringOccurrences(job.Schedule.cron, later(edge(in.Now), in.Since), in.Now, loc)
-			if n := len(due); n > 0 && view.Claim(name, due[n-1].Key) == NoClaim && !view.Busy(name) {
+			// Occurrences at or after end_at do not exist; one before it
+			// starts only while now is before end_at too.
+			sched := job.Schedule
+			due := RecurringOccurrences(sched.cron, later(edge(in.Now), in.Since), sched.beforeEnd(in.Now), loc)
+			if n := len(due); n > 0 && !sched.Ended(in.Now) && view.Claim(name, due[n-1].Key) == NoClaim && !view.Busy(name) {
 				starts = append(starts, Action{Kind: ActStart, Job: name, Occurrence: due[n-1]})
 			}
 
@@ -115,7 +118,7 @@ func PlanTick(in TickInput, jobs []Definition, loc *time.Location, view JobView)
 				after = later(after, through)
 			}
 			var missed []Occurrence
-			for _, occ := range RecurringOccurrences(job.Schedule.cron, after, edge(in.Now), loc) {
+			for _, occ := range RecurringOccurrences(sched.cron, after, sched.beforeEnd(edge(in.Now)), loc) {
 				if view.Claim(name, occ.Key) == NoClaim {
 					missed = append(missed, occ)
 				}
@@ -142,6 +145,7 @@ func NextDueAfter(jobs []Definition, now time.Time, loc *time.Location) (time.Ti
 			ok = at.After(now)
 		case Recurring:
 			at, ok = NextRecurringAfter(jobs[i].Schedule.cron, now, loc)
+			ok = ok && !jobs[i].Schedule.Ended(at)
 		}
 		if ok && (!found || at.Before(best)) {
 			best, found = at, true

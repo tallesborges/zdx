@@ -47,7 +47,7 @@ type scalar struct {
 	quoted bool
 }
 
-var frontmatterKeys = []string{"schedule", "run_at", "grace_secs", "model", "subagent", "root", "timeout_secs", "max_retries"}
+var frontmatterKeys = []string{"schedule", "run_at", "end_at", "grace_secs", "model", "subagent", "root", "timeout_secs", "max_retries"}
 
 // parseFlatYAML reads the frontmatter as a flat mapping of scalars (the
 // format docs/SPEC.md §8 Jobs defines). Unset keys are absent from the map.

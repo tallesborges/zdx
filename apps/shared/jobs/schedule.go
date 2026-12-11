@@ -38,22 +38,49 @@ type Schedule struct {
 	Cron string
 	// RunAt keeps the offset it was written with (Once).
 	RunAt time.Time
+	// EndAt (Recurring, optional) keeps the offset it was written with. No
+	// scheduled run starts at or after it.
+	EndAt *time.Time
 	cron  *Cron
 }
 
-// ParseSchedule builds the schedule from the `schedule` and `run_at` keys.
-func ParseSchedule(cron, runAt *string) (Schedule, error) {
+// Ended reports whether a recurring schedule's end_at has passed at now.
+func (s Schedule) Ended(now time.Time) bool {
+	return s.EndAt != nil && !now.Before(*s.EndAt)
+}
+
+// beforeEnd caps t to the last instant before end_at.
+func (s Schedule) beforeEnd(t time.Time) time.Time {
+	if s.EndAt != nil && !t.Before(*s.EndAt) {
+		return s.EndAt.Add(-time.Nanosecond)
+	}
+	return t
+}
+
+// ParseSchedule builds the schedule from the `schedule`, `run_at`, and
+// `end_at` keys.
+func ParseSchedule(cron, runAt, endAt *string) (Schedule, error) {
 	switch {
 	case cron != nil && runAt != nil:
 		return Schedule{}, fmt.Errorf("set either `schedule` (recurring) or `run_at` (once), not both")
+	case endAt != nil && cron == nil:
+		return Schedule{}, fmt.Errorf("end_at needs `schedule`")
 	case cron != nil:
 		parsed, err := ParseCron(*cron)
 		if err != nil {
 			return Schedule{}, err
 		}
-		return Schedule{Kind: Recurring, Cron: *cron, cron: parsed}, nil
+		s := Schedule{Kind: Recurring, Cron: *cron, cron: parsed}
+		if endAt != nil {
+			at, err := parseInstant("end_at", *endAt)
+			if err != nil {
+				return Schedule{}, err
+			}
+			s.EndAt = &at
+		}
+		return s, nil
 	case runAt != nil:
-		at, err := parseRunAt(*runAt)
+		at, err := parseInstant("run_at", *runAt)
 		if err != nil {
 			return Schedule{}, err
 		}
@@ -62,11 +89,12 @@ func ParseSchedule(cron, runAt *string) (Schedule, error) {
 	return Schedule{Kind: Manual}, nil
 }
 
-// parseRunAt accepts what chrono's RFC 3339 parser, which this replaces,
-// accepted: `T`, `t`, or a space between date and time, and `Z`, `z`, or a
-// `±HH:MM` offset (hours up to 23, minutes up to 59).
-func parseRunAt(raw string) (time.Time, error) {
-	invalid := fmt.Errorf("invalid run_at '%s': use RFC 3339 with an explicit offset, for example 2026-10-20T09:00:00-03:00 or 2026-10-20T12:00:00Z", raw)
+// parseInstant reads `run_at` and `end_at`. It accepts what chrono's RFC
+// 3339 parser, which this replaces, accepted: `T`, `t`, or a space between
+// date and time, and `Z`, `z`, or a `±HH:MM` offset (hours up to 23, minutes
+// up to 59).
+func parseInstant(key, raw string) (time.Time, error) {
+	invalid := fmt.Errorf("invalid %s '%s': use RFC 3339 with an explicit offset, for example 2026-10-20T09:00:00-03:00 or 2026-10-20T12:00:00Z", key, raw)
 	b := []byte(strings.TrimSpace(raw))
 	if len(b) < 20 {
 		return time.Time{}, invalid
@@ -86,7 +114,7 @@ func parseRunAt(raw string) (time.Time, error) {
 		return time.Time{}, invalid
 	}
 	if at.Nanosecond() != 0 {
-		return time.Time{}, fmt.Errorf("invalid run_at '%s': use whole seconds", raw)
+		return time.Time{}, fmt.Errorf("invalid %s '%s': use whole seconds", key, raw)
 	}
 	return at, nil
 }
@@ -129,15 +157,20 @@ func (s Schedule) DefaultGraceSecs() (uint32, bool) {
 	return 0, false
 }
 
-// MarshalJSON writes `{"kind": ...}` with `cron` or `run_at` (its own
-// offset, `Z` for UTC, as chrono's serde does).
+// MarshalJSON writes `{"kind": ...}` with `cron` (and `end_at` when set) or
+// `run_at` (its own offset, `Z` for UTC, as chrono's serde does).
 func (s Schedule) MarshalJSON() ([]byte, error) {
 	switch s.Kind {
 	case Recurring:
+		var end *string
+		if s.EndAt != nil {
+			end = ptr(s.EndAt.Format(time.RFC3339))
+		}
 		return json.Marshal(struct {
-			Kind ScheduleKind `json:"kind"`
-			Cron string       `json:"cron"`
-		}{s.Kind, s.Cron})
+			Kind  ScheduleKind `json:"kind"`
+			Cron  string       `json:"cron"`
+			EndAt *string      `json:"end_at,omitempty"`
+		}{s.Kind, s.Cron, end})
 	case Once:
 		return json.Marshal(struct {
 			Kind  ScheduleKind `json:"kind"`

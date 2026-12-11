@@ -404,3 +404,19 @@ func jsonEqual(a, b any) bool {
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
 }
+
+func TestListShowsEndAtAndAnExpiredWatch(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "jobs", "watch.md"), "---\nschedule: \"*/15 * * * *\"\nend_at: \"2020-01-01T12:00:00Z\"\n---\nCheck.\n", 0o644)
+	bin, _ := fakeResolve(t, `{"scheduler":null,"results":[{"settings":`+settings+`,"error":null}]}`)
+	until := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC).Local().Format("2006-01-02 15:04 -07:00")
+	text := zdxJobs(t, home, "--zdx", bin, "list")
+	if text.code != 0 || strings.TrimSpace(text.stdout) != "watch - */15 * * * * until "+until+" - expired" {
+		t.Fatal(text)
+	}
+	r := zdxJobs(t, home, "--zdx", bin, "list", "--json")
+	if !strings.Contains(r.stdout, `"end_at": "2020-01-01T12:00:00Z"`) || !strings.Contains(r.stdout, `"status": "expired"`) ||
+		!strings.Contains(r.stdout, `"next_run_at": null`) {
+		t.Fatal(r.stdout)
+	}
+}

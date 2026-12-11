@@ -179,7 +179,7 @@ func onceJob(t *testing.T, home Home, name, runAt, body string) string {
 }
 
 func runAtOf(t *testing.T, raw string) time.Time {
-	at, err := parseRunAt(raw)
+	at, err := parseInstant("run_at", raw)
 	if err != nil {
 		t.Fatal(err)
 	}

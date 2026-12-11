@@ -62,7 +62,8 @@ const usage = `usage: zdx jobs <command> [ARGS]
   run NAME [--keep]
       Run one job by name (file stem). A once job is consumed: it does not
       run again at run_at, and its file is archived. --keep runs a once job
-      as a test: its scheduled run stays pending.
+      as a test: its scheduled run stays pending. A recurring job also runs
+      after its end_at.
 
 zdx runs history itself: zdx jobs history --help.`
 
@@ -439,7 +440,7 @@ func summaryLine(o overview) string {
 		}
 		return fmt.Sprintf("%s - invalid: %s", o.Name, e)
 	}
-	line := fmt.Sprintf("%s - %s", o.Name, o.Schedule.Describe())
+	line := fmt.Sprintf("%s - %s", o.Name, scheduleLabel(*o.Schedule))
 	if o.Status != jobs.StatusManual {
 		line += " - " + string(o.Status)
 	}
@@ -450,6 +451,14 @@ func summaryLine(o overview) string {
 		line += fmt.Sprintf(", last %s %s", o.LastRun.Outcome, localTime(o.LastRun.FinishedAt))
 	}
 	return line
+}
+
+// scheduleLabel is Describe plus ` until <end_at>` when the schedule has one.
+func scheduleLabel(s jobs.Schedule) string {
+	if s.EndAt == nil {
+		return s.Describe()
+	}
+	return s.Describe() + " until " + localTime(*s.EndAt)
 }
 
 func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04 -07:00") }
@@ -724,7 +733,7 @@ func validationLine(j *jobs.Definition, s settingsView, status jobs.Status) stri
 		timeout = strconv.FormatUint(uint64(*j.TimeoutSecs), 10)
 	}
 	return fmt.Sprintf("- %s (user): schedule=%s, status=%s, grace_secs=%s, model=%s [%s], root=%s [%s], subagent=%s, timeout_secs=%s, max_retries=%d",
-		j.Name, j.Schedule.Describe(), status, grace, s.Model.Spec, s.Model.Origin, s.Root.Path, s.Root.Origin, subagent, timeout, j.MaxRetries)
+		j.Name, scheduleLabel(j.Schedule), status, grace, s.Model.Spec, s.Model.Origin, s.Root.Path, s.Root.Origin, subagent, timeout, j.MaxRetries)
 }
 
 // ---- runs ----

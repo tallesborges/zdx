@@ -23,6 +23,7 @@ A job is a headless agent run with no human in the loop. It always produces a vi
 
 - `schedule` (string): 5-field cron (`minute hour day-of-month month day-of-week`) in the scheduler's local time. Makes the job recurring.
 - `run_at` (string): one instant in RFC 3339 **with an explicit offset**, for example `"2026-10-20T09:00:00-03:00"` or `"2026-10-20T12:00:00Z"`. Makes the job a once job. A value without an offset is rejected.
+- `end_at` (string, needs `schedule`): same format as `run_at`. No scheduled run or retry starts at or after it; a run already going finishes. `zdx jobs run <name>` still works after it. Use it for a temporary watch.
 - `grace_secs` (int, 60 to 604800): how late a run may still start. Defaults: once 6 h, recurring 10 min. Not allowed on a manual job.
 - `model` (string): `provider[@account]:model[@thinking][@fast]`.
 - `subagent` (string): run with a named subagent profile.
@@ -38,6 +39,16 @@ Set `schedule` or `run_at`, never both. Neither means manual only. Do not add ot
 - After it runs (or is missed or interrupted), the file moves to `jobs/archive/<name>--<UTC instant>.md`. To run it again, write a new file or set a new `run_at`.
 - If the scheduler is down past the grace, the run is recorded as `missed` and is not run late.
 - `zdx jobs run <name>` uses up the scheduled occurrence. Test with `zdx jobs run <name> --keep`, which leaves it scheduled.
+
+### Temporary watch
+
+For "check every 15 min for up to 5 h, tell me only when X happens, then stop":
+
+- Frontmatter: `schedule: "*/15 * * * *"` and `end_at` = now + 5 h, absolute, with the user's offset. State both in your reply.
+- Prompt: check the condition. If it does not hold, return one line (for example `Not yet.`) and send nothing. If it holds: send the result with the delivery skill, then remove the job file (`rm "$ZDX_HOME/jobs/<name>.md"`) so no later run starts. Name the file in the prompt: the prompt is the run's consent.
+- Guard the send: "If an earlier run already posted the result (see Previous Runs), do not send again; remove the job file and stop."
+- Only a check that finds the result ends the watch early. A check that runs fine but finds nothing is not the end.
+- After `end_at` the file stays and `zdx jobs list` shows it `expired`. Delete it when it is no longer needed.
 
 ### What runs can repeat
 
@@ -80,7 +91,7 @@ For Telegram topics, shell reliability, and multi-channel fallback, see `referen
 
 **Latest run output:** `zdx jobs runs <name> | tail -2`, then read the thread ID it shows.
 
-**Status words** (`zdx jobs list`): `manual`, `scheduled`, `pending` (once, in the future), `due`, `expired` (past grace; will be recorded missed), `running`, `interrupted`, `finished`, `invalid`.
+**Status words** (`zdx jobs list`): `manual`, `scheduled`, `pending` (once, in the future), `due`, `expired` (once: past grace, will be recorded missed; recurring: past `end_at`, no more scheduled runs), `running`, `interrupted`, `finished`, `invalid`.
 
 ## Creation process
 
@@ -93,6 +104,7 @@ For Telegram topics, shell reliability, and multi-channel fallback, see `referen
    | Action | Change something (PR, file) | Side effects, status reporting |
    | Artifact | Generate or update a file | File path + validation in output |
    | Reminder | One message at a set time | `run_at`, short prompt, delivery |
+   | Watch | Check until something happens, for a limited time | `schedule` + `end_at`, notify only on a result, remove the file when done |
 
 3. **Draft:** kebab-case file name; minimal frontmatter (only keys that differ from defaults); the prompt structure below; empty state; failure policy.
 4. **Validate:** `zdx jobs validate`. If the user asks to test: `zdx jobs run <name>` (add `--keep` for a once job).
@@ -126,7 +138,7 @@ Direct imperative instructions, concrete verbs ("fetch", "summarize", "send", "s
 ## Examples and templates
 
 - `references/examples.md`: daily thread summary (recurring report), PR drafter (manual action), weekly email digest (recurring report + delivery).
-- `references/templates.md`: recurring, once, and manual-only starters.
+- `references/templates.md`: recurring, once, watch, and manual-only starters.
 
 ## Safety
 
@@ -138,7 +150,7 @@ Direct imperative instructions, concrete verbs ("fetch", "summarize", "send", "s
 ## Completion checklist
 
 - [ ] Job file exists at `$ZDX_HOME/jobs/<name>.md`, written by temp file + rename
-- [ ] Frontmatter is valid and minimal; `schedule` or `run_at` (with offset), not both
+- [ ] Frontmatter is valid and minimal; `schedule` or `run_at` (with offset), not both; `end_at` only with `schedule`
 - [ ] Body prompt is non-empty and specific, with empty state and failure policy
 - [ ] One-time side effects are guarded against a rerun
 - [ ] External delivery, if requested or implied, has target + policy + fallback; otherwise no delivery boilerplate

@@ -23,8 +23,8 @@ const (
 // State is the live state of one job, shared by every listing surface.
 type State struct {
 	Status Status `json:"status"`
-	// NextRunAt is the next recurring occurrence, or run_at of a once job
-	// that has not run yet (in the past while due or expired).
+	// NextRunAt is the next recurring occurrence before end_at, or run_at of
+	// a once job that has not run yet (in the past while due or expired).
 	NextRunAt *time.Time `json:"next_run_at"`
 	// LastRun is the latest final outcome, from any trigger.
 	LastRun *LastRun `json:"last_run"`
@@ -42,7 +42,9 @@ func StateOf(home Home, job *Definition, now time.Time, loc *time.Location) Stat
 		status = StatusManual
 	case Recurring:
 		status = StatusScheduled
-		if at, ok := NextRecurringAfter(job.Schedule.cron, now, loc); ok {
+		if job.Schedule.Ended(now) {
+			status = StatusExpired
+		} else if at, ok := NextRecurringAfter(job.Schedule.cron, now, loc); ok && !job.Schedule.Ended(at) {
 			next = &at
 		}
 	case Once:

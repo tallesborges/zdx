@@ -118,6 +118,10 @@ func (r *Runner) occurrenceToTake(job *Definition, req RunRequest) (*Occurrence,
 		}
 		return &occ, false
 	case req.Scheduled != nil && job.Schedule.Kind == Recurring:
+		if job.Schedule.Ended(r.now()) {
+			fmt.Fprintf(r.Out, "Skipped '%s': its end_at has passed.\n", job.Name)
+			return nil, true
+		}
 		occ := *req.Scheduled
 		return &occ, false
 	case req.Scheduled != nil:
@@ -178,7 +182,14 @@ func (r *Runner) attempts(job *Definition, req RunRequest, trigger Trigger, runI
 		started, clock := r.now(), time.Now()
 		result := r.Engine.Attempt(input, lock.File(), r.Signals)
 		finishedAt, elapsed := r.now(), time.Since(clock)
-		retry := result.Outcome == Failed && result.Prepared && attempt < attempts
+		delay := time.Duration(attempt) * time.Minute
+		if r.RetryDelay != nil {
+			delay = r.RetryDelay(attempt)
+		}
+		// A scheduled run makes no attempt that would start at or after
+		// end_at.
+		retry := result.Outcome == Failed && result.Prepared && attempt < attempts &&
+			!(trigger == TriggerScheduler && job.Schedule.Ended(r.now().Add(delay)))
 		outcome := result.Outcome
 		if retry {
 			outcome = Retrying
@@ -206,10 +217,6 @@ func (r *Runner) attempts(job *Definition, req RunRequest, trigger Trigger, runI
 			return finishedRun{outcome: Interrupted, err: r.failure(job, attempt, result.Error, ErrInterrupted), threadID: threadID}
 		case !retry:
 			return finishedRun{outcome: Failed, err: r.failure(job, attempt, result.Error, nil), threadID: threadID}
-		}
-		delay := time.Duration(attempt) * time.Minute
-		if r.RetryDelay != nil {
-			delay = r.RetryDelay(attempt)
 		}
 		r.Log.Warn("Job failed, retrying", "name", job.Name, "attempt", attempt, "attempts", attempts,
 			"delay_secs", int(delay.Seconds()), "err", deref(result.Error))

@@ -49,7 +49,7 @@ Workers read to do the work; you read to direct it and to answer the user. A loo
 - Threads are the record of all past work. Each thread is bound to one project root. Find them with `thread_search`, `read_thread`, and `get_thread_status`.
 - A worker is a visible thread that runs the full ZDX agent in its project root, with that project's `AGENTS.md` rules, skills, and memory. It keeps working after you reply. You get a `[worker update]` when a turn finishes.
 - Skills: when a task matches a skill, read its `SKILL.md` first. Delegate skill work that changes state to a worker. You may run skills that only read or send messages.
-- Jobs are saved prompts in `$ZDX_HOME/jobs/*.md` that run on a recurring cron `schedule`, once at a `run_at` time, or by hand (`zdx jobs`).
+- Jobs are saved prompts in `$ZDX_HOME/jobs/*.md` that run on a recurring cron `schedule` (optionally until an `end_at`, for a temporary watch), once at a `run_at` time, or by hand (`zdx jobs`).
 - Config is `$ZDX_HOME/config.toml` plus per-project `.zdx/config.toml` overlays. Each Telegram chat profile is bound to one project directory.
 
 # Project roots

@@ -220,7 +220,11 @@ func ParseContent(path, content string) (Definition, error) {
 	if err != nil {
 		return Definition{}, err
 	}
-	schedule, err := ParseSchedule(cron, runAt)
+	endAt, err := nonEmpty(fm, "end_at")
+	if err != nil {
+		return Definition{}, err
+	}
+	schedule, err := ParseSchedule(cron, runAt, endAt)
 	if err != nil {
 		return Definition{}, err
 	}

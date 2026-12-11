@@ -303,3 +303,67 @@ func TestAScheduledRunSkipsAJobThatChanged(t *testing.T) {
 		t.Fatal("nothing ran")
 	}
 }
+
+func TestEndAtSkipsALateScheduledRunButNotAManualOne(t *testing.T) {
+	t.Parallel()
+	home := Home{Dir: t.TempDir()}
+	bin, dir := fakeZdx(t)
+	writeFile(t, filepath.Join(home.JobsDir(), "watch.md"), "---\nschedule: \"*/15 * * * *\"\nend_at: \"2030-01-01T09:30:00Z\"\n---\nCheck.\n")
+	r := newRunner(t, home, bin)
+	r.Now = func() time.Time { return utc(2030, 1, 1, 9, 30) }
+	occ := Occurrence{At: utc(2030, 1, 1, 9, 15), Key: "20300101T0915"}
+	if err := r.Run(RunRequest{Name: "watch", Scheduled: &occ, NoThread: true}); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.Out.(*strings.Builder).String(); !strings.Contains(out, "Skipped 'watch': its end_at has passed.") {
+		t.Fatal(out)
+	}
+	if c, _ := home.ReadClaim("watch", occ.Key); c != nil || lines(t, filepath.Join(dir, "calls")) != nil {
+		t.Fatal("a skipped run takes no claim and makes no attempt")
+	}
+
+	r.Now = func() time.Time { return utc(2030, 1, 1, 9, 29) }
+	if err := r.Run(RunRequest{Name: "watch", Scheduled: &occ, NoThread: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.Now = func() time.Time { return utc(2030, 1, 1, 12, 0) }
+	if err := r.Run(RunRequest{Name: "watch", NoThread: true}); err != nil {
+		t.Fatal("a manual run still works after end_at:", err)
+	}
+	if all := records(t, home); len(all) != 2 || all[0].Trigger != TriggerScheduler || all[1].Trigger != TriggerManual {
+		t.Fatalf("%+v", all)
+	}
+}
+
+func TestEndAtStopsScheduledRetriesThatWouldStartAtOrAfterIt(t *testing.T) {
+	t.Parallel()
+	home := Home{Dir: t.TempDir()}
+	bin, _ := fakeZdx(t, "failed", "failed", "failed", "failed", "failed", "failed", "failed")
+	writeFile(t, filepath.Join(home.JobsDir(), "watch.md"), "---\nschedule: \"*/15 * * * *\"\nend_at: \"2030-01-01T09:30:00Z\"\nmax_retries: 2\n---\nCheck.\n")
+	r := newRunner(t, home, bin)
+	occ := Occurrence{At: utc(2030, 1, 1, 9, 15), Key: "20300101T0915"}
+	r.Now = func() time.Time { return utc(2030, 1, 1, 9, 29).Add(59 * time.Second) }
+
+	// The retry would start at 09:30:00, end_at itself.
+	r.RetryDelay = func(uint32) time.Duration { return time.Second }
+	err := r.Run(RunRequest{Name: "watch", Scheduled: &occ, NoThread: true})
+	if err == nil || err.Error() != "job 'watch' failed after 1 attempt(s): provider said no" {
+		t.Fatal(err)
+	}
+	if all := records(t, home); len(all) != 1 || *all[0].Outcome != Failed || all[0].MaxAttempts != 3 {
+		t.Fatalf("%+v", all)
+	}
+
+	// Retries that start before end_at still run.
+	r.RetryDelay = func(uint32) time.Duration { return 0 }
+	next := Occurrence{At: utc(2030, 1, 1, 9, 30), Key: "20300101T0930"}
+	if err := r.Run(RunRequest{Name: "watch", Scheduled: &next, NoThread: true}); err == nil || !strings.Contains(err.Error(), "failed after 3 attempt(s)") {
+		t.Fatal(err)
+	}
+
+	// A manual run after end_at keeps its retries.
+	r.Now = func() time.Time { return utc(2030, 1, 1, 12, 0) }
+	if err := r.Run(RunRequest{Name: "watch", NoThread: true}); err == nil || !strings.Contains(err.Error(), "failed after 3 attempt(s)") {
+		t.Fatal(err)
+	}
+}
