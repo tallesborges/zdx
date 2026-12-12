@@ -129,3 +129,13 @@ func TestCardText(t *testing.T) {
 	}
 	eqRows(t, CardKeyboard("https://e/a", "0123456789abcdef"), [][]string{{"↗ Open artifact|https://e/a", "⬇ Send file|sf:0123456789abcdef"}})
 }
+
+func TestCaptionedKeyboard(t *testing.T) {
+	fu := FollowupKeyboard([]string{"Next"})
+	eqRows(t, CaptionedKeyboard("https://e/a", fu), [][]string{{"↗ Open artifact|https://e/a"}, {"Next|fu:0"}, {"✕ Dismiss|fu:x"}})
+	eqRows(t, CaptionedKeyboard("", fu), [][]string{{"Next|fu:0"}, {"✕ Dismiss|fu:x"}})
+	eqRows(t, CaptionedKeyboard("https://e/a", nil), [][]string{{"↗ Open artifact|https://e/a"}})
+	if CaptionedKeyboard("", nil) != nil {
+		t.Fatal("neither action, no keyboard")
+	}
+}

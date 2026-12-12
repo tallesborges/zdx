@@ -12,8 +12,8 @@ import (
 // invalid reply target. They return the sent message id.
 type Sender interface {
 	SendText(ctx context.Context, html string, kb *telegram.InlineKeyboardMarkup) (int64, error)
-	// SendFile uploads f with method, without a caption.
-	SendFile(ctx context.Context, f File, method Method, kb *telegram.InlineKeyboardMarkup) (int64, error)
+	// SendFile uploads f with method; caption is nil for a plain file.
+	SendFile(ctx context.Context, f File, method Method, caption *string, kb *telegram.InlineKeyboardMarkup) (int64, error)
 }
 
 // Status is a delivery item outcome, as DeliveryStatus names it.
@@ -64,6 +64,10 @@ func Deliver(ctx context.Context, s Sender, p Plan) Result {
 			}
 			continue
 		}
+		if step.Kind == StepCaptioned {
+			deliverCaptioned(ctx, s, step, &res)
+			continue
+		}
 		if step.Kind == StepCard {
 			for _, i := range step.Items {
 				res.Items[i].LinkOnly = true
@@ -78,10 +82,52 @@ func Deliver(ctx context.Context, s Sender, p Plan) Result {
 }
 
 func send(ctx context.Context, s Sender, step Step) (int64, error) {
-	if step.Kind == StepFile {
-		return s.SendFile(ctx, *step.File, step.Method, step.Keyboard)
+	switch step.Kind {
+	case StepFile:
+		return s.SendFile(ctx, *step.File, step.Method, nil, step.Keyboard)
+	case StepCaptioned:
+		caption := step.Text
+		return s.SendFile(ctx, *step.File, step.Method, &caption, step.Keyboard)
+	default:
+		return s.SendText(ctx, step.Text, step.Keyboard)
 	}
-	return s.SendText(ctx, step.Text, step.Keyboard)
+}
+
+// deliverCaptioned runs the one captioned step. Success settles both items
+// on the file's message. A definite failure (rejected or never sent: a
+// local preparation error, an oversized file, Telegram's refusal) fails
+// only the file item, and the text goes out alone on the fallback step. A
+// flood refusal fails both items without the fallback, as an unabsorbed
+// flood stops the rest of a delivery. An ambiguous failure leaves both
+// items unknown and is never resent.
+func deliverCaptioned(ctx context.Context, s Sender, step Step, res *Result) {
+	id, err := send(ctx, s, step)
+	if err == nil {
+		settle(res, step, id, nil)
+		return
+	}
+	class, _ := telegram.Classify(err)
+	switch class {
+	case telegram.ClassUnknown:
+		mark(res, step.Items, Outcome{Status: StatusUnknown, Error: err.Error()})
+	case telegram.ClassFloodWait:
+		mark(res, step.Items, Outcome{Status: StatusFailed, Error: err.Error()})
+	default:
+		if step.Fallback == nil || len(step.Items) != 2 {
+			mark(res, step.Items, Outcome{Status: StatusFailed, Error: err.Error()})
+			return
+		}
+		res.Items[step.Items[1]] = Outcome{Status: StatusFailed, Error: err.Error()}
+		fb := *step.Fallback
+		id, err := send(ctx, s, fb)
+		settle(res, fb, id, err)
+	}
+}
+
+func mark(res *Result, items []int, o Outcome) {
+	for _, i := range items {
+		res.Items[i] = o
+	}
 }
 
 // settle records a send on the step's items. It returns the failure class

@@ -55,3 +55,9 @@ func MethodFromSendAs(sendAs string) (Method, error) {
 
 // valid reports a method PlanReply can send.
 func (m Method) valid() bool { return m >= MethodDocument && m <= MethodVideo }
+
+// takesReplyCaption reports whether a lone reply file may carry the reply
+// text as its caption. Every valid reply method does (sendDocument,
+// sendPhoto, sendVoice, sendAudio, sendVideo all take a caption); an HTML
+// file card is excluded in PlanReply, not here.
+func (m Method) takesReplyCaption() bool { return m.valid() }

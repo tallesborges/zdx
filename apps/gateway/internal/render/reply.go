@@ -88,12 +88,16 @@ const (
 	// StepCard sends Text (a file card) with sendMessage; nothing is
 	// uploaded. Set link_only on the file item when the step is attempted.
 	StepCard
+	// StepCaptioned uploads File with Method and Text as its caption. It
+	// settles the text item and the file item together.
+	StepCaptioned
 )
 
 // Step is one send of a plan.
 type Step struct {
 	Kind StepKind
-	// Text is the message HTML (StepText, StepCard).
+	// Text is the message HTML (StepText, StepCard) or the caption
+	// (StepCaptioned).
 	Text     string
 	File     *File
 	Method   Method
@@ -103,6 +107,12 @@ type Step struct {
 	// Followups: this message carries the follow-up keyboard; register
 	// Plan.Followups under its message id when it is sent.
 	Followups bool
+	// Fallback (StepCaptioned only) is sent when the captioned upload is
+	// definitely not delivered (telegram.ClassRejected or ClassNotSent):
+	// the file item fails and the text goes out alone. A flood refusal
+	// fails both items; an ambiguous failure makes both unknown and is
+	// never resent.
+	Fallback *Step
 }
 
 // Plan is how one reply is delivered.
@@ -130,11 +140,13 @@ const (
 //
 //   - The text gets the worker links and the Open thread link, then is split
 //     into messages of at most MaxMessageLen (SplitHTML).
-//   - The text parts go first, the follow-ups on the last part, then every
-//     file as its own message with its own Open artifact button. A file
-//     never carries the reply text as its caption: an upload can be slow or
-//     end without an answer, and the text must not share that outcome. An
-//     HTML file with a link is a file card, never uploaded.
+//   - Text whose full rendered form (reply text plus those links) fits one
+//     caption (VisibleUTF16Len <= MaxCaptionLen), with exactly one uploaded
+//     file, goes out as one captioned message carrying the file's Open
+//     artifact button and the follow-ups. Documents are captioned here too.
+//   - Otherwise the text parts go first, the follow-ups on the last part,
+//     then every file as its own message with its own Open artifact button.
+//     An HTML file with a link is a file card, never uploaded or captioned.
 //
 // A plan with no items means nothing to deliver; follow-ups, if any, then
 // go out separately.
@@ -142,12 +154,36 @@ func PlanReply(r Reply, o Options) Plan {
 	p := Plan{Followups: r.Followups}
 	hasText := strings.TrimSpace(r.HTML) != ""
 	var parts []string
+	var fullText string
 	if hasText {
-		text := AppendWorkerLinks(o.Workers, r.HTML)
-		text = AppendThreadLink(o.MiniAppBase, o.ThreadID, text)
-		parts = SplitHTML(text, MaxMessageLen)
+		fullText = AppendWorkerLinks(o.Workers, r.HTML)
+		fullText = AppendThreadLink(o.MiniAppBase, o.ThreadID, fullText)
+		parts = SplitHTML(fullText, MaxMessageLen)
 	}
 	p.SeparateFollowups = !hasText && len(r.Followups) > 0
+
+	openURL := func(f *File) string {
+		if o.MiniAppBase == "" || !f.Linkable {
+			return ""
+		}
+		url, _ := ArtifactLink(o.MiniAppBase, o.TopicThreadID, f.ArtifactKey)
+		return url
+	}
+
+	// One captioned message: short rendered text (worker and thread links
+	// included, measured after entity parsing) and exactly one file that
+	// will be uploaded. An HTML file with a link stays a file card, and a
+	// missing or methodless file never captions.
+	captioned := false
+	if hasText && len(parts) > 0 && len(r.Files) == 1 {
+		f := &r.Files[0]
+		url := openURL(f)
+		if !f.Missing && f.Method.takesReplyCaption() && !(url != "" && f.HTML) &&
+			VisibleUTF16Len(fullText) <= MaxCaptionLen {
+			captioned = true
+			parts = []string{fullText}
+		}
+	}
 
 	for i := range parts {
 		item := Item{Kind: ItemText}
@@ -172,12 +208,20 @@ func PlanReply(r Reply, o Options) Plan {
 	if hasText {
 		followups = FollowupKeyboard(r.Followups)
 	}
-	openURL := func(f *File) string {
-		if o.MiniAppBase == "" || !f.Linkable {
-			return ""
-		}
-		url, _ := ArtifactLink(o.MiniAppBase, o.TopicThreadID, f.ArtifactKey)
-		return url
+
+	if captioned {
+		f := &r.Files[0]
+		p.Steps = []Step{{
+			Kind: StepCaptioned, Text: fullText, File: f, Method: f.Method,
+			Keyboard:  CaptionedKeyboard(openURL(f), followups),
+			Items:     []int{0, fileOffset},
+			Followups: followups != nil,
+			Fallback: &Step{
+				Kind: StepText, Text: fullText, Keyboard: followups,
+				Items: []int{0}, Followups: followups != nil,
+			},
+		}}
+		return p
 	}
 
 	for i, part := range parts {

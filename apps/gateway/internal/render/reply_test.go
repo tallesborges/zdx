@@ -2,6 +2,7 @@ package render
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -35,10 +36,11 @@ func threadLinked(text string) string {
 
 // sent is one call the fake sender received.
 type sent struct {
-	text   string // message text
-	path   string
-	method Method
-	rows   [][]string
+	text    string // message text (SendText)
+	caption string // upload caption (SendFile; "" for a plain file)
+	path    string
+	method  Method
+	rows    [][]string
 }
 
 type fakeSender struct {
@@ -62,8 +64,12 @@ func (f *fakeSender) SendText(_ context.Context, html string, kb *telegram.Inlin
 	return f.record(sent{text: html, rows: buttons(kb)})
 }
 
-func (f *fakeSender) SendFile(_ context.Context, fl File, m Method, kb *telegram.InlineKeyboardMarkup) (int64, error) {
-	return f.record(sent{path: fl.Path, method: m, rows: buttons(kb)})
+func (f *fakeSender) SendFile(_ context.Context, fl File, m Method, caption *string, kb *telegram.InlineKeyboardMarkup) (int64, error) {
+	cap := ""
+	if caption != nil {
+		cap = *caption
+	}
+	return f.record(sent{caption: cap, path: fl.Path, method: m, rows: buttons(kb)})
 }
 
 var (
@@ -94,36 +100,132 @@ func run(t *testing.T, r Reply, o Options, fail func(int, sent) error) (Plan, *f
 	return p, f, Deliver(context.Background(), f, p)
 }
 
-// The reply text never rides on a file as its caption: an upload that ends
-// without an answer must not leave the text unknown too.
-func TestTextGoesBeforeAMediaFileNeverAsItsCaption(t *testing.T) {
+// The screenshot case: a short bold title and one PDF go out as one
+// captioned document carrying the Open thread link (in the caption, with
+// worker links above it), the Open artifact button, and the follow-ups.
+func TestShortTextAndAPDFGoAsOneCaptionedMessage(t *testing.T) {
+	o := opts()
+	o.Workers = []WorkerLink{{Title: "w", URL: "https://t.me/c/1/2"}}
+	_, f, res := run(t, Reply{HTML: "<b>The pdf</b>", Followups: []string{"Next"}, Files: []File{file("/a/report.pdf", "document")}}, o, nil)
+	want := threadLinked("<b>The pdf</b>\n\n🛠 <a href=\"https://t.me/c/1/2\">w</a>")
+	if len(f.calls) != 1 || f.calls[0].path != "/a/report.pdf" || f.calls[0].caption != want || f.calls[0].method != MethodDocument {
+		t.Fatalf("%+v", f.calls)
+	}
+	if fmt.Sprint(f.calls[0].rows) != fmt.Sprintf("[[%s|%s] [Next|fu:0] [✕ Dismiss|fu:x]]", OpenArtifactLabel, openURL()) {
+		t.Fatalf("open artifact then follow-ups on the one message: %+v", f.calls[0].rows)
+	}
+	if statuses(res) != "sent#100,sent#100" || *res.FollowupsMessageID != 100 {
+		t.Fatalf("%s", statuses(res))
+	}
+}
+
+// Short text with exactly one uploaded file of any method is one captioned
+// message; both items settle on it.
+func TestShortTextAndOneFileGoAsOneCaptionedMessage(t *testing.T) {
 	for _, sendAs := range []string{"photo", "voice", "audio", "video", "document"} {
 		_, f, res := run(t, Reply{HTML: "<b>Done</b>", Followups: []string{"Next"}, Files: []File{file("/a/clip", sendAs)}}, opts(), nil)
-		if len(f.calls) != 2 || f.calls[0].path != "" || f.calls[0].text != threadLinked("<b>Done</b>") || f.calls[1].path != "/a/clip" || f.calls[1].text != "" {
+		if len(f.calls) != 1 || f.calls[0].path != "/a/clip" || f.calls[0].caption != threadLinked("<b>Done</b>") {
 			t.Fatalf("%s: %+v", sendAs, f.calls)
 		}
-		if fmt.Sprint(f.calls[0].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" || fmt.Sprint(f.calls[1].rows) != fmt.Sprintf("[[%s|%s]]", OpenArtifactLabel, openURL()) {
-			t.Fatalf("%s: follow-ups on the text, the file action on the file: %+v", sendAs, f.calls)
+		if fmt.Sprint(f.calls[0].rows) != fmt.Sprintf("[[%s|%s] [Next|fu:0] [✕ Dismiss|fu:x]]", OpenArtifactLabel, openURL()) {
+			t.Fatalf("%s: %+v", sendAs, f.calls[0].rows)
 		}
-		if statuses(res) != "sent#100,sent#101" || *res.FollowupsMessageID != 100 {
+		if statuses(res) != "sent#100,sent#100" || *res.FollowupsMessageID != 100 {
 			t.Fatalf("%s: %s", sendAs, statuses(res))
 		}
 	}
 }
 
-func TestFailedUploadLeavesTheSentTextAlone(t *testing.T) {
+// The caption limit is measured on the rendered text including the appended
+// links (the visible "↗ Open thread" costs 15 UTF-16 units here), with tags
+// dropped: 1009 visible characters fit, 1010 do not, and stay separate even
+// though the text fits one 4096 message.
+func TestCaptionLimitCountsRenderedTextAndLinks(t *testing.T) {
 	for _, c := range []struct {
-		err  error
-		want string
-	}{{unknown, "sent#100,unknown"}, {rejected, "sent#100,failed"}, {floodErr, "sent#100,failed"}} {
-		_, f, res := run(t, Reply{HTML: "Hi", Followups: []string{"Next"}, Files: []File{file("/a/clip.mp4", "video")}}, opts(), func(n int, _ sent) error {
-			if n == 1 {
+		name      string
+		text      string
+		captioned bool
+	}{
+		{"exactly 1024 with the thread link", strings.Repeat("a", 1009), true},
+		{"one over with the thread link", strings.Repeat("a", 1010), false},
+		{"tags do not count", "<b>" + strings.Repeat("a", 1009) + "</b>", true},
+	} {
+		_, f, res := run(t, Reply{HTML: c.text, Files: []File{file("/a/report.pdf", "document")}}, opts(), nil)
+		if c.captioned {
+			if len(f.calls) != 1 || f.calls[0].caption != threadLinked(c.text) || statuses(res) != "sent#100,sent#100" {
+				t.Fatalf("%s: %+v %s", c.name, f.calls, statuses(res))
+			}
+			continue
+		}
+		if len(f.calls) != 2 || f.calls[0].text != threadLinked(c.text) || f.calls[1].path != "/a/report.pdf" || f.calls[1].caption != "" || statuses(res) != "sent#100,sent#101" {
+			t.Fatalf("%s: %+v %s", c.name, f.calls, statuses(res))
+		}
+	}
+}
+
+// Several attachments stay separate: the text (with the follow-ups) first,
+// then each file with no caption and its own Open artifact button.
+func TestShortTextAndSeveralFilesStaySeparate(t *testing.T) {
+	_, f, res := run(t, Reply{HTML: "<b>Done</b>", Followups: []string{"Next"}, Files: []File{file("/a/a.pdf", "document"), file("/a/b.png", "photo")}}, opts(), nil)
+	if len(f.calls) != 3 || f.calls[0].text != threadLinked("<b>Done</b>") || f.calls[1].caption != "" || f.calls[2].caption != "" {
+		t.Fatalf("%+v", f.calls)
+	}
+	if fmt.Sprint(f.calls[0].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" ||
+		fmt.Sprint(f.calls[1].rows) != fmt.Sprintf("[[%s|%s]]", OpenArtifactLabel, openURL()) {
+		t.Fatalf("follow-ups on the text, the file action on each file: %+v", f.calls)
+	}
+	if statuses(res) != "sent#100,sent#101,sent#102" || *res.FollowupsMessageID != 100 {
+		t.Fatalf("%s", statuses(res))
+	}
+}
+
+// A definitely refused captioned upload fails only the file item; the text
+// then goes out alone, with the follow-ups and without the file button. A
+// flood refusal fails both items with no separate text. An ambiguous upload
+// leaves both unknown and is never resent.
+func TestCaptionedUploadFailures(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		err         error
+		wantCalls   int
+		want        string
+		followups   bool
+		wantFileErr string
+	}{
+		{"rejected", rejected, 2, "sent#101,failed", true, ""},
+		{"never sent (local failure)", errors.New("decode photo: broken"), 2, "sent#101,failed", true, "decode photo: broken"},
+		{"unknown", unknown, 1, "unknown,unknown", false, ""},
+		{"flood", floodErr, 1, "failed,failed", false, ""},
+	} {
+		_, f, res := run(t, Reply{HTML: "Hi", Followups: []string{"Next"}, Files: []File{file("/a/report.pdf", "document")}}, opts(), func(n int, _ sent) error {
+			if n == 0 {
 				return c.err
 			}
 			return nil
 		})
-		if len(f.calls) != 2 || statuses(res) != c.want || *res.FollowupsMessageID != 100 {
-			t.Fatalf("%v: sent once each, text settled alone: %d calls, %s", c.err, len(f.calls), statuses(res))
+		if len(f.calls) != c.wantCalls || statuses(res) != c.want {
+			t.Fatalf("%s: %d calls, %s", c.name, len(f.calls), statuses(res))
+		}
+		if c.followups {
+			if *res.FollowupsMessageID != 101 {
+				t.Fatalf("%s: follow-ups ride on the fallback text", c.name)
+			}
+		} else if res.FollowupsMessageID != nil {
+			t.Fatalf("%s: no follow-ups message may be registered", c.name)
+		}
+		if f.calls[0].caption != threadLinked("Hi") {
+			t.Fatalf("%s: the upload carried the caption: %+v", c.name, f.calls[0])
+		}
+		if c.wantCalls == 2 {
+			if f.calls[1].text != threadLinked("Hi") || fmt.Sprint(f.calls[1].rows) != "[[Next|fu:0] [✕ Dismiss|fu:x]]" {
+				t.Fatalf("%s: the fallback is the text alone: %+v", c.name, f.calls[1])
+			}
+			if res.Items[0].MessageID == nil || *res.Items[0].MessageID != 101 {
+				t.Fatalf("%s: the text settles on the fallback message: %+v", c.name, res.Items[0])
+			}
+		}
+		if c.wantFileErr != "" && res.Items[1].Error != c.wantFileErr {
+			t.Fatalf("%s: file error %q", c.name, res.Items[1].Error)
 		}
 	}
 }
@@ -140,11 +242,20 @@ func TestHTMLWithALinkIsACardOnlyWithTheMiniApp(t *testing.T) {
 		t.Fatalf("only HTML becomes a card: %s", statuses(res))
 	}
 
-	_, f, res = run(t, Reply{HTML: "See it", Files: []File{file("/a/page.html", "document")}}, Options{ThreadID: "t"}, nil)
-	if len(f.calls) != 2 || f.calls[0].text != "See it" || f.calls[1].path != "/a/page.html" || f.calls[1].rows != nil {
-		t.Fatalf("no Mini App: uploaded, no buttons, no thread link: %+v", f.calls)
+	// A lone HTML file with a link is still a card, never a captioned upload:
+	// the text goes first, then the card.
+	_, f, res = run(t, Reply{HTML: "See it", Files: []File{file("/a/page.html", "document")}}, opts(), nil)
+	if len(f.calls) != 2 || f.calls[1].path != "" || !strings.HasPrefix(f.calls[1].text, "📄 <b>page.html</b>\n2.0 KB") || statuses(res) != "sent#100,sent#101(link)" {
+		t.Fatalf("a lone linked HTML file stays a card: %+v %s", f.calls, statuses(res))
 	}
-	if statuses(res) != "sent#100,sent#101" {
+
+	// Without a Mini App there is no link and no card: the HTML file is an
+	// ordinary captioned upload, with no buttons and no thread link.
+	_, f, res = run(t, Reply{HTML: "See it", Files: []File{file("/a/page.html", "document")}}, Options{ThreadID: "t"}, nil)
+	if len(f.calls) != 1 || f.calls[0].path != "/a/page.html" || f.calls[0].caption != "See it" || f.calls[0].rows != nil {
+		t.Fatalf("no Mini App: captioned upload, no buttons, no thread link: %+v", f.calls)
+	}
+	if statuses(res) != "sent#100,sent#100" {
 		t.Fatal(statuses(res))
 	}
 }
@@ -155,6 +266,11 @@ func TestUnlinkableFileHasNoButton(t *testing.T) {
 	_, s, _ := run(t, Reply{Files: []File{f}}, opts(), nil)
 	if len(s.calls) != 1 || s.calls[0].rows != nil {
 		t.Fatalf("%+v", s.calls)
+	}
+	// Captioned, it still gets no Open artifact button.
+	_, s, res := run(t, Reply{HTML: "See it", Files: []File{f}}, opts(), nil)
+	if len(s.calls) != 1 || s.calls[0].caption != threadLinked("See it") || s.calls[0].rows != nil || statuses(res) != "sent#100,sent#100" {
+		t.Fatalf("%+v %s", s.calls, statuses(res))
 	}
 }
 
@@ -174,11 +290,11 @@ func TestFilesWithoutTextAndSeparateFollowups(t *testing.T) {
 
 func TestSendAsDecidesNotTheExtension(t *testing.T) {
 	_, s, _ := run(t, Reply{HTML: "Hi", Files: []File{file("/a/clip.png", "document")}}, opts(), nil)
-	if len(s.calls) != 2 || s.calls[1].method != MethodDocument {
+	if len(s.calls) != 1 || s.calls[0].method != MethodDocument || s.calls[0].caption != threadLinked("Hi") {
 		t.Fatalf("%+v", s.calls)
 	}
 	_, s, _ = run(t, Reply{HTML: "Hi", Files: []File{file("/a/clip.bin", "audio")}}, opts(), nil)
-	if len(s.calls) != 2 || s.calls[1].method != MethodAudio {
+	if len(s.calls) != 1 || s.calls[0].method != MethodAudio || s.calls[0].caption != threadLinked("Hi") {
 		t.Fatalf("%+v", s.calls)
 	}
 }

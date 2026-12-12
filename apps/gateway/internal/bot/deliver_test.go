@@ -16,6 +16,7 @@ import (
 
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/gateway/internal/render"
+	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
 type memStore struct {
@@ -86,7 +87,11 @@ func smallJPEG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestTextAndDocumentGoOutAsPlannedAndAreRecorded(t *testing.T) {
+// The screenshot case at the Bot API level: short text and one PDF are a
+// single sendDocument whose HTML caption carries the text and the Open
+// thread link, with the Open artifact button on the same message. Both
+// delivery items settle on that message.
+func TestShortTextAndDocumentGoOutAsOneCaptionedMessage(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
 	store := &memStore{}
@@ -101,31 +106,43 @@ func TestTextAndDocumentGoOutAsPlannedAndAreRecorded(t *testing.T) {
 		}
 	}
 	f := store.final()
-	if got := statuses(f); len(got) != 2 || got[0] != "sent" || got[1] != "sent" || *f.Items[1].Path != doc {
+	if got := statuses(f); len(got) != 2 || got[0] != "sent" || got[1] != "sent" || *f.Items[1].Path != doc ||
+		*f.Items[0].MessageID != *f.Items[1].MessageID {
 		t.Fatalf("unexpected record %+v", f.Items)
 	}
 	docs := tg.of("sendDocument")
-	if len(docs) != 1 || len(tg.of("sendMessage")) != 1 || len(tg.of("deleteMessage")) != 1 {
+	if len(docs) != 1 || len(tg.of("sendMessage")) != 0 || len(tg.of("deleteMessage")) != 1 {
 		t.Fatalf("calls %+v", tg.calls)
+	}
+	if *f.Items[0].MessageID != docs[0].id {
+		t.Fatalf("both items settle on the document message: %+v", f.Items)
+	}
+	caption, _ := docs[0].body["caption"].(string)
+	if !strings.HasPrefix(caption, "hi\n\n") || !strings.Contains(caption, "↗ Open thread</a>") || docs[0].body["parse_mode"] == nil {
+		t.Fatalf("the caption carries the text and the Open thread link: %v", docs[0].body)
 	}
 	if !strings.Contains(docs[0].body["reply_markup"].(string), "startapp=a_k1_") {
 		t.Fatalf("the document carries its Open artifact link: %v", docs[0].body)
 	}
+	if docs[0].body["reply_to_message_id"] != "42" || docs[0].body["message_thread_id"] != "5" {
+		t.Fatalf("the captioned document keeps the reply target: %v", docs[0].body)
+	}
 }
 
-func TestTextGoesBeforeAPhotoWithoutACaption(t *testing.T) {
+func TestShortTextAndPhotoGoAsOneCaptionedMessage(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
 	store := &memStore{}
 	photo := writeFile(t, "shot.jpg", smallJPEG(t))
 	deliver(t, tg, store, plan(render.Reply{HTML: "look", Files: []render.File{{Path: photo, Method: render.MethodPhoto}}}))
 	photos, texts := tg.of("sendPhoto"), tg.of("sendMessage")
-	if len(photos) != 1 || len(texts) != 1 || photos[0].body["caption"] != nil || !strings.HasPrefix(texts[0].body["text"].(string), "look") || texts[0].id > photos[0].id {
+	caption, _ := photos[0].body["caption"].(string)
+	if len(photos) != 1 || len(texts) != 0 || !strings.HasPrefix(caption, "look") {
 		t.Fatalf("calls %+v", tg.calls)
 	}
 	f := store.final()
-	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[0].MessageID == *f.Items[1].MessageID {
-		t.Fatalf("each item settles on its own message: %+v", f.Items)
+	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[0].MessageID != *f.Items[1].MessageID || *f.Items[0].MessageID != photos[0].id {
+		t.Fatalf("both items settle on the photo message: %+v", f.Items)
 	}
 }
 
@@ -182,26 +199,23 @@ func TestVideoGoesOutAsSendVideo(t *testing.T) {
 	}
 }
 
-// The incident: a video upload got no readable answer while it carried the
-// reply text as its caption, so both were unknown. The text now goes first
-// and is sent; only the video is unknown, and it is not resent.
-func TestUnansweredVideoUploadLeavesTheTextSent(t *testing.T) {
+// An unanswered captioned upload may already be in the chat, caption and
+// all: both items are unknown, nothing is resent or sent separately.
+func TestUnansweredCaptionedVideoUploadLeavesBothUnknown(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
 	store := &memStore{}
 	clip := writeFile(t, "clip.mp4", mp4Bytes)
 	tg.queue("sendVideo", "garbage")
 	deliver(t, tg, store, plan(render.Reply{HTML: "watch", Files: []render.File{{Path: clip, Method: render.MethodVideo}}}))
-	v, texts := tg.of("sendVideo"), tg.of("sendMessage")
-	if len(v) != 1 || len(tg.of("sendDocument")) != 0 || v[0].body["caption"] != nil {
-		t.Fatalf("one upload, no caption, no document retry: %+v", tg.calls)
-	}
-	if len(texts) == 0 || !strings.HasPrefix(texts[0].body["text"].(string), "watch") || texts[0].id > v[0].id {
-		t.Fatalf("the text goes first: %+v", tg.calls)
+	v := tg.of("sendVideo")
+	caption, _ := v[0].body["caption"].(string)
+	if len(v) != 1 || len(tg.of("sendDocument")) != 0 || len(tg.of("sendMessage")) != 0 || !strings.HasPrefix(caption, "watch") {
+		t.Fatalf("one captioned upload, no resend, no separate text: %+v", tg.calls)
 	}
 	f := store.final()
-	if got := statuses(f); got[0] != "sent" || got[1] != "unknown" || *f.Items[0].MessageID != texts[0].id {
-		t.Fatalf("text sent, video unknown: %+v", f.Items)
+	if got := statuses(f); got[0] != "unknown" || got[1] != "unknown" || f.Items[0].MessageID != nil || f.Items[1].MessageID != nil {
+		t.Fatalf("text and video both unknown: %+v", f.Items)
 	}
 }
 
@@ -212,12 +226,13 @@ func TestAVideoTelegramCannotPlayFallsBackToADocument(t *testing.T) {
 	store := &memStore{}
 	clip := writeFile(t, "clip.webm", []byte("no magic"))
 	deliver(t, tg, store, plan(render.Reply{HTML: "watch", Files: []render.File{{Path: clip, Method: render.MethodVideo}}}))
-	if len(tg.of("sendVideo")) != 1 || len(tg.of("sendMessage")) != 1 {
+	if len(tg.of("sendVideo")) != 1 || len(tg.of("sendMessage")) != 0 {
 		t.Fatalf("calls %+v", tg.calls)
 	}
 	docs := tg.of("sendDocument")
-	if len(docs) != 1 || docs[0].body["document"] != "clip.webm|application/octet-stream" || docs[0].body["caption"] != nil {
-		t.Fatalf("the fallback is one document: %+v", tg.calls)
+	caption, _ := docs[0].body["caption"].(string)
+	if len(docs) != 1 || docs[0].body["document"] != "clip.webm|application/octet-stream" || !strings.HasPrefix(caption, "watch") {
+		t.Fatalf("the fallback is one captioned document: %+v", tg.calls)
 	}
 	f := store.final()
 	if got := statuses(f); got[0] != "sent" || got[1] != "sent" || *f.Items[1].MessageID != docs[0].id {
@@ -236,8 +251,8 @@ func TestOversizedVideoFailsWithoutASend(t *testing.T) {
 	}
 	fh.Close()
 	deliver(t, tg, store, plan(render.Reply{HTML: "watch", Files: []render.File{{Path: big, Method: render.MethodVideo}}}))
-	if len(tg.of("sendVideo")) != 0 || len(tg.of("sendDocument")) != 0 {
-		t.Fatalf("nothing may be uploaded: %+v", tg.calls)
+	if len(tg.of("sendVideo")) != 0 || len(tg.of("sendDocument")) != 0 || len(tg.of("sendMessage")) != 1 {
+		t.Fatalf("nothing may be uploaded; the text goes alone: %+v", tg.calls)
 	}
 	f := store.final()
 	if got := statuses(f); got[0] != "sent" || got[1] != "failed" || !strings.Contains(*f.Items[1].Error, "exceeds Telegram limit") {
@@ -331,19 +346,69 @@ func TestInvalidReplyTargetIsDroppedOnce(t *testing.T) {
 	}
 }
 
-func TestUnabsorbedFloodRefusalStopsTheRest(t *testing.T) {
+// A flood refusal the client could not absorb fails both captioned items
+// and sends no separate text.
+func TestCaptionedFloodRefusalFailsBothItems(t *testing.T) {
 	t.Parallel()
 	tg := newFakeTG(t)
-	tg.queue("sendMessage", `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":500}}`)
+	tg.queue("sendDocument", `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":500}}`)
 	store := &memStore{}
 	doc := writeFile(t, "a.pdf", []byte("%PDF"))
 	deliver(t, tg, store, plan(render.Reply{HTML: "a", Files: []render.File{{Path: doc, Method: render.MethodDocument}}}))
 	f := store.final()
-	if got := statuses(f); got[0] != "failed" || got[1] != "failed" || !strings.HasPrefix(*f.Items[1].Error, "not attempted after a flood refusal") {
+	if got := statuses(f); got[0] != "failed" || got[1] != "failed" || f.Items[0].Error == nil || f.Items[1].Error == nil || *f.Items[0].Error != *f.Items[1].Error {
 		t.Fatalf("got %+v", f.Items)
 	}
-	if len(tg.of("sendDocument")) != 0 {
-		t.Fatal("nothing more may be sent after the refusal")
+	if len(tg.of("sendDocument")) != 1 || len(tg.of("sendMessage")) != 0 {
+		t.Fatalf("one captioned attempt, no separate text: %+v", tg.calls)
+	}
+}
+
+// A definitely refused captioned document fails only the file item; the
+// text (with its Open thread link) then goes out as its own message.
+func TestRejectedCaptionedDocumentSendsTheTextSeparately(t *testing.T) {
+	t.Parallel()
+	tg := newFakeTG(t)
+	tg.queue("sendDocument", `{"ok":false,"error_code":400,"description":"Bad Request: wrong file"}`)
+	store := &memStore{}
+	doc := writeFile(t, "report.pdf", []byte("%PDF-1.4"))
+	deliver(t, tg, store, plan(render.Reply{HTML: "hi", Files: []render.File{{Path: doc, ArtifactKey: "k1", Linkable: true, Method: render.MethodDocument}}}))
+	docs, texts := tg.of("sendDocument"), tg.of("sendMessage")
+	caption, _ := docs[0].body["caption"].(string)
+	if len(docs) != 1 || len(texts) != 1 || !strings.HasPrefix(caption, "hi\n\n") {
+		t.Fatalf("calls %+v", tg.calls)
+	}
+	text, _ := texts[0].body["text"].(string)
+	if !strings.HasPrefix(text, "hi\n\n") || !strings.Contains(text, "↗ Open thread</a>") {
+		t.Fatalf("the fallback text keeps its links: %v", texts[0].body)
+	}
+	f := store.final()
+	if got := statuses(f); got[0] != "sent" || got[1] != "failed" || *f.Items[0].MessageID != texts[0].id || f.Items[1].Error == nil {
+		t.Fatalf("text sent on the fallback, file failed: %+v", f.Items)
+	}
+}
+
+// A captioned message quotes through reply_parameters like any file send,
+// and keeps the topic.
+func TestCaptionedDocumentKeepsQuoteAndTopic(t *testing.T) {
+	t.Parallel()
+	tg := newFakeTG(t)
+	store := &memStore{}
+	d := &Deliverer{Telegram: tg.client(), Store: store, Followups: &Followups{}, Log: quiet}
+	chat := int64(-100)
+	target := ReplyTarget{Chat: chat, Topic: ptr(int64(5)), Quote: &telegram.ReplyParameters{MessageID: 42, ChatID: &chat}}
+	doc := writeFile(t, "report.pdf", []byte("%PDF-1.4"))
+	status := int64(77)
+	if err := d.Deliver(context.Background(), thread, nil, target, &status, plan(render.Reply{HTML: "hi", Files: []render.File{{Path: doc, Method: render.MethodDocument}}})); err != nil {
+		t.Fatal(err)
+	}
+	docs := tg.of("sendDocument")
+	params, _ := docs[0].body["reply_parameters"].(string)
+	if len(docs) != 1 || docs[0].body["reply_to_message_id"] != nil || !strings.Contains(params, `"message_id":42`) || docs[0].body["message_thread_id"] != "5" {
+		t.Fatalf("quote and topic on the captioned document: %v", docs[0].body)
+	}
+	if got := statuses(store.final()); got[0] != "sent" || got[1] != "sent" {
+		t.Fatalf("got %v", got)
 	}
 }
 

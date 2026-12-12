@@ -19,6 +19,8 @@ const (
 	// MaxMessageLen is the sendMessage text limit. Longer reply text is split
 	// with SplitHTML.
 	MaxMessageLen = 4096
+	// MaxCaptionLen is the media caption limit, measured with VisibleUTF16Len.
+	MaxCaptionLen = 1024
 )
 
 // telegramTags are the tags Telegram accepts with parse_mode=HTML.
@@ -186,6 +188,28 @@ func UTF16Len(s string) int {
 		}
 	}
 	return n
+}
+
+// VisibleUTF16Len is an upper bound on Telegram's "characters after entities
+// parsing" for HTML: tags are dropped and text is counted in UTF-16 code
+// units. Entities count as 2, so a numeric entity outside the BMP is never
+// undercounted.
+func VisibleUTF16Len(s string) int {
+	count := 0
+	for cursor := 0; cursor < len(s); {
+		rest := s[cursor:]
+		if tag, ok := parseTelegramTag(rest); ok {
+			cursor += tag.n
+		} else if n := entityLen(rest); n > 0 {
+			cursor += n
+			count += 2
+		} else {
+			n := runeLen(rest)
+			count += UTF16Len(rest[:n])
+			cursor += n
+		}
+	}
+	return count
 }
 
 func visibleCharCount(s string) int {
