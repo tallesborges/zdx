@@ -386,6 +386,10 @@ func (m *Model) hints(width int) string {
 			return hintFit(width, "↵", "open", "esc", "cancel")
 		case c.edit != nil && c.edit.stage == stageLevel:
 			return hintFit(width, "esc", "back")
+		case c.edit != nil && c.edit.stage == stageAlternatives:
+			return hintFit(width, "↵", "change", "a", "add", "d", "remove", "K/J", "move", "s", "check", "esc", "cancel")
+		case c.edit != nil && c.edit.op == opAlternatives && (c.edit.stage == stagePick || c.edit.stage == stageConfirm):
+			return hintFit(width, "esc", "back to the list")
 		case c.edit != nil:
 			return hintFit(width, "esc", "cancel")
 		}
@@ -395,10 +399,18 @@ func (m *Model) hints(width int) string {
 			switch {
 			case st.Kind == "toggle" && r.mode < 0:
 				tabHints = append(tabHints, "↵", "toggle")
-			case r.mode >= 0 || st.Kind != "modes":
+			case r.mode >= 0:
+				tabHints = append(tabHints, "↵", "primary", "e", "description", "l", "alternatives", "d", "delete")
+			case st.Kind != "modes":
 				tabHints = append(tabHints, "↵", "edit")
 			}
-			if here, known := setHere(st); here || !known {
+			if st.Kind == "modes" {
+				tabHints = append(tabHints, "a", "add mode")
+			}
+			switch here, known := setHere(st); {
+			case (here || !known) && st.Kind == "modes":
+				tabHints = append(tabHints, "x", "reset all modes")
+			case here || !known:
 				tabHints = append(tabHints, "x", "reset")
 			}
 		}
@@ -431,6 +443,8 @@ func (m *Model) helpLines() []string {
 		key("Agents  ↵", "open the selected run's transcript"),
 		key("Threads  ↵  t", "open transcript · all threads or workers only"),
 		key("Config  ↵ x n N /", "edit · reset · next/previous override (● rows) · switch workspace; opens on global"),
+		key("Config modes  a e l d", "add a mode · description · alternatives (ordered) · delete one mode (warns if used)"),
+		key("Config modes  ↵ x", "pick the mode's primary · x resets the whole list in this file"),
 		key("Usage  Q  [ ]", "fetch quotas now · token window 1/7/30/90/365 days"),
 		key("Usage  m  p", "daily chart: tokens, tokens without cache reads, or requests · split by provider"),
 		key("Jobs  ↵ R t", "run history · run now (asks first) · last run's thread"),

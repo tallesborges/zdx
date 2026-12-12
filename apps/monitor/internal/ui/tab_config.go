@@ -685,15 +685,19 @@ func (m *Model) configStrip(width int, rows []configRow) []string {
 	}
 
 	enter := accent.Bold(true).Render("↵") + " " + configAction(r, s)
-	if r.mode < 0 && st.Kind == "modes" {
-		enter = dim.Render("↵ on a mode row picks its model")
+	k := func(key, what string) string { return accent.Bold(true).Render(key) + dim.Render(" "+what) }
+	switch {
+	case r.mode >= 0:
+		enter = k("↵", "primary") + "  " + k("e", "description") + "  " + k("l", "alternatives") + "  " + k("d", "delete") + "  " + k("a", "add")
+	case st.Kind == "modes":
+		enter = k("a", "add a mode") + dim.Render("  ·  ↵ e l d on a mode row")
 	}
 	var reset string
 	switch {
 	case known && !here:
 		reset = ruleStyle.Render("x  nothing to reset in this file")
 	case r.mode >= 0 || st.Kind == "modes":
-		reset = accent.Bold(true).Render("x") + dim.Render(" reset removes every mode from this file")
+		reset = accent.Bold(true).Render("x") + dim.Render(" reset all modes in this file")
 	case !known:
 		reset = accent.Bold(true).Render("x") + dim.Render(" reset removes it from this file")
 	default:

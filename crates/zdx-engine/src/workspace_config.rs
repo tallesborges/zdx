@@ -866,6 +866,15 @@ pub fn parse_value(key: &str, raw: &str) -> Result<OwnedValue> {
                     .thinking
                     .unwrap_or_default();
             }
+            for (index, mode) in modes.iter().enumerate() {
+                let name = mode.name.trim();
+                anyhow::ensure!(
+                    !modes[..index]
+                        .iter()
+                        .any(|other| other.name.trim().eq_ignore_ascii_case(name)),
+                    "two modes are named {name:?}; mode names must differ"
+                );
+            }
             Ok(OwnedValue::Modes(modes))
         }
     }
@@ -892,6 +901,111 @@ pub struct ChangeOutcome {
     pub reach: Reach,
     /// The setting as the scope sees it after the write (not on a dry run).
     pub setting: Option<Setting>,
+    /// For a `model_modes` change: `mode:<name>` values that name a
+    /// configured mode now and would name none after it, so they fail when
+    /// next used. Always empty for other keys.
+    pub lost_mode_refs: Vec<LostModeRef>,
+}
+
+/// A `mode:<name>` value a change leaves without its mode.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LostModeRef {
+    /// Dotted key (`model`, `subagents.overrides.<name>.model`, …).
+    pub key: String,
+    /// The value as written.
+    pub value: String,
+    /// Label of the layer that sets the value (`global` or an overlay).
+    pub set_in: String,
+    /// The checked scopes (`global` or workspace names) that read it.
+    pub workspaces: Vec<String>,
+}
+
+/// Every `mode:<name>` value of the model settings in `config`.
+fn mode_ref_values(config: &Config) -> Vec<(String, String)> {
+    let json = config.to_json_value().ok();
+    let mut out = Vec::new();
+    for key in Config::EDITABLE_MODEL_FIELDS {
+        let pointer = format!("/{}", key.replace('.', "/"));
+        if let Some(serde_json::Value::String(value)) =
+            json.as_ref().and_then(|json| json.pointer(&pointer))
+            && config::mode_ref_name(value).is_some()
+        {
+            out.push(((*key).to_string(), value.clone()));
+        }
+    }
+    for (name, entry) in &config.subagents.overrides {
+        if let Some(value) = &entry.model
+            && config::mode_ref_name(value).is_some()
+        {
+            out.push((format!("subagents.overrides.{name}.model"), value.clone()));
+        }
+    }
+    out
+}
+
+/// The mode references that stop resolving when `file` is replaced by
+/// `changed` in each of `chains` (lowest precedence first). A chain that
+/// does not layer `file`, or that fails to load, is skipped.
+#[must_use]
+pub fn lost_mode_refs_in_chains(
+    file: &Path,
+    changed: &Path,
+    chains: &[(&str, Vec<PathBuf>)],
+    global: &Path,
+) -> Vec<LostModeRef> {
+    let mut out: Vec<LostModeRef> = Vec::new();
+    for (name, layers) in chains {
+        if !layers.iter().any(|layer| same_file(layer, file)) {
+            continue;
+        }
+        let after_layers: Vec<PathBuf> = layers
+            .iter()
+            .map(|layer| {
+                if same_file(layer, file) {
+                    changed.to_path_buf()
+                } else {
+                    layer.clone()
+                }
+            })
+            .collect();
+        let (Ok((before, _)), Ok((after, sources))) = (
+            Config::load_layered_with_sources_unresolved(layers),
+            Config::load_layered_with_sources_unresolved(&after_layers),
+        ) else {
+            continue;
+        };
+        for (key, value) in mode_ref_values(&after) {
+            let resolved_before = matches!(before.resolve_mode_ref(&value), Some(Ok(_)));
+            let resolved_after = matches!(after.resolve_mode_ref(&value), Some(Ok(_)));
+            if !resolved_before || resolved_after {
+                continue;
+            }
+            let set_in = match sources.source(&key) {
+                Some(source) => {
+                    let source = if source == changed { file } else { source };
+                    if same_file(source, global) {
+                        "global".to_string()
+                    } else {
+                        overlay_label(source)
+                    }
+                }
+                None => "default".to_string(),
+            };
+            match out
+                .iter_mut()
+                .find(|lost| lost.key == key && lost.value == value && lost.set_in == set_in)
+            {
+                Some(lost) => lost.workspaces.push((*name).to_string()),
+                None => out.push(LostModeRef {
+                    key,
+                    value,
+                    set_in,
+                    workspaces: vec![(*name).to_string()],
+                }),
+            }
+        }
+    }
+    out
 }
 
 /// Applies `change` to `scope`'s own file, after checking that every layer
@@ -937,6 +1051,18 @@ pub fn change_setting(
     Config::load_layered(&checked)
         .with_context(|| format!("the change would break the config of {}", scope.name()))?;
     let changed = std::fs::read(check.path()).ok() != original;
+    let lost_mode_refs = if key == MODEL_MODES_KEY && changed {
+        let mut chains: Vec<(&str, Vec<PathBuf>)> = vec![(scope.name(), layers.clone())];
+        for workspace in workspaces {
+            if matches!(scope, Scope::Workspace(own) if own.root == workspace.root) {
+                continue;
+            }
+            chains.push((workspace.name.as_str(), layer_chain(&workspace.root)));
+        }
+        lost_mode_refs_in_chains(&file, check.path(), &chains, &paths::config_path())
+    } else {
+        Vec::new()
+    };
 
     if !dry_run && changed {
         apply(&file, key, change)?;
@@ -958,6 +1084,7 @@ pub fn change_setting(
         changed,
         reach,
         setting,
+        lost_mode_refs,
     })
 }
 
@@ -1213,6 +1340,73 @@ mod tests {
         fs::write(&parent, "model = [").unwrap();
         let broken = reach_in_chains(&global, &keys, &chains, &global);
         assert_eq!(broken["model"].unknown, vec!["example", "app"]);
+    }
+
+    /// Removing a mode reports every value that names it and the layer that
+    /// sets it; a layer that defines its own copy of the mode keeps it.
+    #[test]
+    fn lost_mode_refs_name_the_values_a_removed_mode_breaks() {
+        let (dir, global, parent, workspace) = fixture();
+        let review = "[[model_modes]]\nname = \"review\"\nprimary = \"p:r\"\n\n";
+        let smart = "[[model_modes]]\nname = \"smart\"\nprimary = \"p:s\"\n";
+        fs::write(
+            &global,
+            format!("{review}{smart}[subagents.overrides.oracle]\nmodel = \"mode:Review\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            &parent,
+            "[subagents.overrides.explorer]\nmodel = \"mode:review\"\n",
+        )
+        .unwrap();
+        let own = workspace.overlay_path.clone();
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, format!("{review}{smart}")).unwrap();
+        let changed = dir.path().join("changed.toml");
+        fs::write(
+            &changed,
+            format!("{smart}[subagents.overrides.oracle]\nmodel = \"mode:Review\"\n"),
+        )
+        .unwrap();
+        let chains = vec![
+            ("global", vec![global.clone()]),
+            ("example", vec![global.clone(), parent.clone()]),
+            ("app", vec![global.clone(), parent.clone(), own]),
+        ];
+
+        let lost = lost_mode_refs_in_chains(&global, &changed, &chains, &global);
+        assert_eq!(
+            lost,
+            vec![
+                LostModeRef {
+                    key: "subagents.overrides.oracle.model".into(),
+                    value: "mode:Review".into(),
+                    set_in: "global".into(),
+                    workspaces: vec!["global".into(), "example".into()],
+                },
+                LostModeRef {
+                    key: "subagents.overrides.explorer.model".into(),
+                    value: "mode:review".into(),
+                    set_in: "example".into(),
+                    workspaces: vec!["example".into()],
+                },
+            ]
+        );
+
+        fs::write(&changed, format!("{review}{smart}")).unwrap();
+        assert!(lost_mode_refs_in_chains(&global, &changed, &chains, &global).is_empty());
+    }
+
+    #[test]
+    fn mode_lists_with_duplicate_names_are_refused() {
+        let raw = r#"[{"name":"fast","primary":"p:a"},{"name":" Fast ","primary":"p:b"}]"#;
+        let error = parse_value(MODEL_MODES_KEY, raw).unwrap_err();
+        assert!(
+            error.to_string().contains("mode names must differ"),
+            "{error}"
+        );
+        let raw = r#"[{"name":"fast","primary":"p:a"},{"name":"deep","primary":"p:b"}]"#;
+        assert!(parse_value(MODEL_MODES_KEY, raw).is_ok());
     }
 
     /// The global scope reads only the global file, and a reset there falls

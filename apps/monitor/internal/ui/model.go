@@ -435,7 +435,19 @@ func (m *Model) tabKey(key string) tea.Cmd {
 		case "enter":
 			return m.startConfigEdit(false)
 		case "x", "delete":
+			// On a mode row the delete key removes that mode, not the list.
+			if r := m.config.selectedRow(); key == "delete" && r != nil && r.mode >= 0 {
+				return m.startModeEdit(opDelete)
+			}
 			return m.startConfigEdit(true)
+		case "a":
+			return m.startModeEdit(opAdd)
+		case "e":
+			return m.startModeEdit(opDescription)
+		case "l":
+			return m.startModeEdit(opAlternatives)
+		case "d":
+			return m.startModeEdit(opDelete)
 		}
 		m.config.list.key(key, m.config.rowCount(), m.config.list.pageSize())
 		m.config.list.remember(m.config.ids())

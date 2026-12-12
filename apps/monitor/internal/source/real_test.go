@@ -84,6 +84,17 @@ func TestRealZdxShapes(t *testing.T) {
 	if reset, err := s.ChangeSetting(ctx, source.SettingChange{Key: "title_model", Workspace: root}); err != nil || !reset.Changed {
 		t.Fatalf("reset: %+v %v", reset, err)
 	}
+	overlay := "[[model_modes]]\nname = \"review\"\nprimary = \"p:r\"\n\n[[model_modes]]\nname = \"smart\"\nprimary = \"p:s\"\n\n" +
+		"[subagents.overrides.oracle]\nmodel = \"mode:review\"\n"
+	if err := os.WriteFile(filepath.Join(root, ".zdx", "config.toml"), []byte(overlay), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onlySmart := `[{"name":"smart","description":"","primary":"p:s","alternatives":[]}]`
+	lost, err := s.ChangeSetting(ctx, source.SettingChange{Key: "model_modes", Value: &onlySmart, Workspace: root, DryRun: true})
+	if err != nil || len(lost.LostModeRefs) != 1 || lost.LostModeRefs[0].Key != "subagents.overrides.oracle.model" ||
+		lost.LostModeRefs[0].Value != "mode:review" || len(lost.LostModeRefs[0].Workspaces) == 0 {
+		t.Fatalf("mode delete dry run: %+v %v", lost, err)
+	}
 	svc, err := s.Services(ctx)
 	if err != nil || len(svc.Services) == 0 || svc.Services[0].Label == "" {
 		t.Fatalf("services: %+v %v", svc, err)

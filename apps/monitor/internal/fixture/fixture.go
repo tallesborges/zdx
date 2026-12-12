@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -571,6 +572,9 @@ func (b *Backend) ChangeSetting(ctx context.Context, ch source.SettingChange) (d
 	out := data.ChangeOutcome{Key: ch.Key, File: file, DryRun: ch.DryRun, Changed: true}
 	out.Reach.Reads = []string{"Documents", "example-app"}
 	out.Reach.Unknown = []string{"zdx"}
+	if ch.Key == "model_modes" && ch.Value != nil && !strings.Contains(*ch.Value, `"name":"deep"`) {
+		out.LostModeRefs = []data.LostModeRef{{Key: "subagents.overrides.oracle.model", Value: "mode:deep", SetIn: "global", Workspaces: []string{"global", "Documents", "example-app"}}}
+	}
 	return out, nil
 }
 

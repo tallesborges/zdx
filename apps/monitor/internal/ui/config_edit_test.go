@@ -150,7 +150,7 @@ func TestConfigShowsEveryModeAndTheWriteTarget(t *testing.T) {
 		}
 	}
 	selectRow(t, m, "model_modes#fast")
-	if got := plain(m); !strings.Contains(got, "quick  ·  or p:b") || !strings.Contains(got, "pick the model for mode fast") {
+	if got := plain(m); !strings.Contains(got, "quick  ·  or p:b") || !strings.Contains(got, "↵ primary  e description  l alternatives  d delete") {
 		t.Fatalf("mode row detail:\n%s", got)
 	}
 	openScope(t, m, "global")
@@ -203,6 +203,7 @@ func TestConfigEditModeToggleAndReset(t *testing.T) {
 	}
 	press(m, special(tea.KeyDown))
 	press(m, special(tea.KeyEnter)) // p:fixed, no levels
+	mustShow(t, m, "model_modes · deep primary", "+ p:fixed")
 	press(m, special(tea.KeyEnter))
 	w := f.written()
 	if len(w) != 1 || w[0].Key != "model_modes" {

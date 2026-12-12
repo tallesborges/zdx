@@ -28,6 +28,10 @@ const (
 	stageLevel
 	stageText
 	stageConfirm
+	// Mode list edits (config_modes.go).
+	stageName
+	stageDescription
+	stageAlternatives
 )
 
 // configEdit is one edit in progress: pick a value, then confirm what Rust
@@ -42,9 +46,16 @@ type configEdit struct {
 	row     string
 	setting data.Setting
 	reset   bool
-	// mode is the index of the mode whose primary is edited, or -1.
+	// mode is the index of the edited mode in modes, or -1. setting.Modes
+	// keeps the list as the tab showed it; modes is the edited copy.
 	mode  int
 	modes []data.ModeView
+	// op is what a mode edit changes (opNone for any other setting).
+	op modeOp
+	// alt is the alternative a pick replaces (len for a new one); alts is
+	// the alternatives list's selection.
+	alt  int
+	alts listState
 
 	picker   *data.Picker
 	loadErr  error
@@ -132,7 +143,7 @@ func (m *Model) startConfigEdit(reset bool) tea.Cmd {
 		return nil
 	}
 	m.configGen++
-	e := &configEdit{gen: m.configGen, scope: *s, key: st.Key, label: st.Label, row: r.id, setting: *st, reset: reset, mode: r.mode, modes: st.Modes}
+	e := &configEdit{gen: m.configGen, scope: *s, key: st.Key, label: st.Label, row: r.id, setting: *st, reset: reset, mode: r.mode, modes: cloneModes(st.Modes)}
 	t.edit = e
 	if reset {
 		e.shown = "reset (remove it from this file)"
@@ -144,10 +155,11 @@ func (m *Model) startConfigEdit(reset bool) tea.Cmd {
 	switch {
 	case r.mode >= 0:
 		e.label = "mode " + st.Modes[r.mode].Name + " primary"
+		e.op = opPrimary
 		return m.loadPicker()
 	case st.Kind == "modes":
 		m.closeConfigEdit()
-		t.notice, t.noticeBad = "pick a mode row to change its model", true
+		t.notice, t.noticeBad = "pick a mode row to change its model, or a to add a mode", true
 		return nil
 	case st.Kind == "toggle":
 		var cur string
@@ -249,9 +261,14 @@ func (m *Model) applyConfigChange(msg configChangeMsg) tea.Cmd {
 	}
 	file := e.scope
 	file.file = msg.outcome.File
-	t.notice, t.noticeBad = fmt.Sprintf("%s %s in %s", verb, e.key, file.relFile()), false
+	what := verb + " " + e.key
+	if done := e.modeDone(); done != "" && msg.outcome.Changed {
+		what = done
+	}
+	t.notice, t.noticeBad = fmt.Sprintf("%s in %s", what, file.relFile()), false
 	if msg.outcome.Changed {
 		t.saved = e.row
+		t.list.id = e.row
 	}
 	m.invalidate(keyWorkspaces)
 	return m.refresh(m.now())
@@ -296,35 +313,14 @@ func (e *configEdit) entries() []pickEntry {
 }
 
 // picked turns a chosen spec into the value to write: the spec itself, or
-// for a mode's primary the whole mode list with that primary replaced.
+// for a mode edit the whole mode list with that spec in place.
 func (m *Model) picked(spec string) tea.Cmd {
 	e := m.config.edit
-	if e.mode < 0 {
+	if e.op == opNone {
 		e.shown = spec
 		return m.checkChange(&spec)
 	}
-	type mode struct {
-		Name         string   `json:"name"`
-		Description  string   `json:"description"`
-		Primary      string   `json:"primary"`
-		Alternatives []string `json:"alternatives"`
-	}
-	modes := make([]mode, len(e.modes))
-	for i, md := range e.modes {
-		modes[i] = mode{Name: md.Name, Description: md.Description, Primary: md.Primary, Alternatives: md.Alternatives}
-		if modes[i].Alternatives == nil {
-			modes[i].Alternatives = []string{}
-		}
-	}
-	modes[e.mode].Primary = spec
-	raw, err := json.Marshal(modes)
-	if err != nil {
-		e.stage, e.checkErr = stageConfirm, err
-		return nil
-	}
-	value := string(raw)
-	e.shown = spec
-	return m.checkChange(&value)
+	return m.pickedForMode(spec)
 }
 
 // configEditKey handles every key while an edit is open.
@@ -333,14 +329,22 @@ func (m *Model) configEditKey(msg tea.KeyPressMsg) tea.Cmd {
 	e := t.edit
 	key := msg.String()
 	if key == "esc" {
-		if e.stage == stageLevel {
+		switch {
+		case e.stage == stageLevel:
 			e.stage, e.list = stagePick, listState{}
-			return nil
+		case e.op == opAlternatives && (e.stage == stagePick || (e.stage == stageConfirm && !e.applying)):
+			// Back to the list with its edits kept.
+			e.stopRead()
+			e.stage, e.filter, e.list = stageAlternatives, "", listState{}
+			e.outcome, e.checkErr = nil, nil
+		default:
+			m.closeConfigEdit()
 		}
-		m.closeConfigEdit()
 		return nil
 	}
 	switch e.stage {
+	case stageName, stageDescription, stageAlternatives:
+		return m.modeEditKey(msg)
 	case stagePick, stageLevel:
 		entries := e.entries()
 		switch key {
@@ -407,9 +411,14 @@ func (m *Model) editBox(width int) []string {
 	if e.reset {
 		title = bold.Render("Reset ")
 	}
-	if e.mode >= 0 {
-		title += bold.Render("mode ") + modeStyle.Bold(true).Render(e.modes[e.mode].Name)
-	} else {
+	switch {
+	case e.reset && st.Kind == "modes":
+		title += bold.Render("every mode")
+	case e.op != opNone && e.op != opPrimary:
+		title = e.modeTitle()
+	case e.mode >= 0:
+		title += bold.Render("mode ") + modeStyle.Bold(true).Render(e.target().Name)
+	default:
 		title += bold.Render(st.Label)
 	}
 	scope := accent.Render(e.scope.name)
@@ -419,13 +428,21 @@ func (m *Model) editBox(width int) []string {
 	title += dim.Render("  in ") + scope
 	current := stringValue(st.Value)
 	if e.mode >= 0 {
-		current = e.modes[e.mode].Primary
+		current = e.target().Primary
+	}
+	if e.op == opAlternatives {
+		current = ""
+		if alts := e.modes[e.mode].Alternatives; e.alt < len(alts) {
+			current = alts[e.alt]
+		}
 	}
 	nowMark := ok.Render("● now")
 	var lines []string
 	switch e.stage {
+	case stageName, stageDescription, stageAlternatives:
+		lines = m.modeEditLines(iw)
 	case stagePick, stageLevel:
-		lines = append(lines, dim.Render("now   ")+fullValue(row))
+		lines = append(lines, dim.Render("now   ")+e.nowValue(row))
 		if e.stage == stageLevel {
 			lines = append(lines, dim.Render("model ")+specValue(e.levelsOf.ID)+dim.Render("  ·  thinking level"))
 		} else {
@@ -448,6 +465,9 @@ func (m *Model) editBox(width int) []string {
 			lines = append(lines, m.pickLines(iw, current, nowMark, narrow)...)
 		}
 		choose, back := " choose", " cancel"
+		if e.op == opAlternatives {
+			back = " back"
+		}
 		if e.stage == stageLevel {
 			choose, back = " check", " back"
 		}
@@ -528,17 +548,24 @@ func (m *Model) confirmLines(iw int, row *configRow, narrow bool) []string {
 	e := m.config.edit
 	st := row.setting
 	key := st.Key
-	if e.mode >= 0 {
-		key = "model_modes · " + e.modes[e.mode].Name + " primary"
+	if e.mode >= 0 && !e.reset {
+		key = "model_modes · " + e.target().Name + " " + e.op.part()
 	}
 	file := dim.Render(e.scope.relFile())
 	if !e.scope.hasFile {
 		file += warn.Render(" new file")
 	}
 	lines := []string{leftRight(muted.Render(key), file, iw), ""}
+	if e.op != opNone && e.op != opPrimary {
+		lines = append(lines, e.modeDiffLines(iw)...)
+		return append(lines, m.checkLines(iw, narrow)...)
+	}
 
 	before := fullValue(row)
-	if isNull(st.Value) && e.mode < 0 {
+	switch {
+	case e.reset && st.Kind == "modes":
+		before = settingValue(st)
+	case isNull(st.Value) && e.mode < 0:
 		before = dim.Render("unset")
 	}
 	src := st.Source.Label
@@ -562,10 +589,21 @@ func (m *Model) confirmLines(iw int, row *configRow, narrow bool) []string {
 	default:
 		lines = append(lines, ok.Bold(true).Render("+ ")+specValue(e.shown))
 	}
-	lines = append(lines, ruleStyle.Render(strings.Repeat("─", iw)))
+	return append(lines, m.checkLines(iw, narrow)...)
+}
+
+// checkLines are the dry run's answer under the change: refused, pending,
+// or the reach, the mode values the change breaks, and what ↵ writes.
+func (m *Model) checkLines(iw int, narrow bool) []string {
+	e := m.config.edit
+	lines := []string{ruleStyle.Render(strings.Repeat("─", iw))}
+	back := " back"
+	if e.op == opAlternatives {
+		back = " back to the list"
+	}
 	switch {
 	case e.checkErr != nil:
-		return append(lines, bad.Bold(true).Render("refused  ")+bad.Render(oneLine(e.checkErr.Error())), "", keyStyle.Render("esc")+dim.Render(" back"))
+		return append(lines, bad.Bold(true).Render("refused  ")+bad.Render(oneLine(e.checkErr.Error())), "", keyStyle.Render("esc")+dim.Render(back))
 	case e.outcome == nil:
 		return append(lines, dim.Render("checking with a dry run…"))
 	}
@@ -574,6 +612,7 @@ func (m *Model) confirmLines(iw int, row *configRow, narrow bool) []string {
 	if !o.Changed {
 		lines = append(lines, "       "+dim.Render("no change: the file already says this"))
 	}
+	lines = append(lines, lostRefLines(o.LostModeRefs, iw)...)
 	lines = append(lines, "")
 	if e.applying {
 		return append(lines, accent.Render("writing…"))
@@ -586,7 +625,15 @@ func (m *Model) confirmLines(iw int, row *configRow, narrow bool) []string {
 	if narrow {
 		right = ""
 	}
-	return append(lines, leftRight(accent.Bold(true).Render("↵")+accent.Render(" write")+keyStyle.Render("   esc")+dim.Render(" cancel"), right, iw))
+	write := accent.Bold(true).Render("↵") + accent.Render(" write")
+	if len(o.LostModeRefs) > 0 {
+		write = warn.Bold(true).Render("↵") + warn.Render(" write anyway")
+	}
+	cancel := " cancel"
+	if e.op == opAlternatives {
+		cancel = " back"
+	}
+	return append(lines, leftRight(write+keyStyle.Render("   esc")+dim.Render(cancel), right, iw))
 }
 
 // reachLines mark each workspace the dry run names: ✓ reads the file's

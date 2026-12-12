@@ -132,6 +132,15 @@ pub fn change_setting(key: &str, value: Option<&str>, target: &Target<'_>) -> Re
     for group in outcome.reach.skip_groups() {
         println!("  not by: set in {}", group.by);
     }
+    for lost in &outcome.lost_mode_refs {
+        println!(
+            "  names a mode the change removes: {} = {:?} (set in {}; read by {})",
+            lost.key,
+            lost.value,
+            lost.set_in,
+            lost.workspaces.join(", ")
+        );
+    }
     Ok(())
 }
 

@@ -326,6 +326,17 @@ type ChangeOutcome struct {
 	Changed bool     `json:"changed"`
 	Reach   Reach    `json:"reach"`
 	Setting *Setting `json:"setting"`
+	// LostModeRefs are the `mode:<name>` values a mode list change leaves
+	// without their mode (Rust reports them; empty for other keys).
+	LostModeRefs []LostModeRef `json:"lost_mode_refs"`
+}
+
+// LostModeRef is one value that names a mode the change removes.
+type LostModeRef struct {
+	Key        string   `json:"key"`
+	Value      string   `json:"value"`
+	SetIn      string   `json:"set_in"`
+	Workspaces []string `json:"workspaces"`
 }
 
 // Reach is which workspaces read a file's value for a key.
