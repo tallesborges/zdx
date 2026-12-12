@@ -45,8 +45,6 @@ pub struct AgentOptions {
     pub surface: Option<String>,
     /// Optional `OpenAI` Responses text verbosity override for this run.
     pub text_verbosity: Option<TextVerbosity>,
-    /// `OpenAI` Responses API service tier: `"priority"` for faster inference (2× cost).
-    pub service_tier: Option<String>,
     /// Logical role for this run, e.g. `"chat"`, `"exec"`, `"telegram"`,
     /// `"subagent"`. Surfaced in the active-agents registry alongside `surface`.
     pub activity_kind: Option<String>,
@@ -2035,6 +2033,7 @@ fn build_run_turn_setup(
     messages: &[ChatMessage],
     thinking_override: Option<ThinkingLevel>,
 ) -> Result<RunTurnSetup> {
+    crate::models::reject_removed_fast_modifier(&config.model).map_err(anyhow::Error::msg)?;
     let spec = crate::models::ModelSpec::parse(&config.model);
     if let Some((custom_cfg, bare_model)) = config.providers.custom_provider_for_model(spec.base) {
         let provider_name = spec
@@ -2081,15 +2080,6 @@ fn build_run_turn_setup(
             })
             .map(str::to_owned),
         text_verbosity: options.text_verbosity,
-        service_tier: options
-            .service_tier
-            .as_deref()
-            .or(if selection.fast && provider.supports_priority_tier() {
-                Some("priority")
-            } else {
-                None
-            })
-            .map(str::to_owned),
         base_url: provider_config.effective_base_url(),
         api_key: provider_config.effective_api_key(),
         provider_text_verbosity: provider_config.effective_text_verbosity(),
@@ -3964,7 +3954,6 @@ mod tests {
             .with_background_commands(background_commands),
             surface: Some("exec".to_string()),
             text_verbosity: None,
-            service_tier: None,
             activity_kind: None,
             activity_parent_thread_id: None,
             activity_subagent_name: None,
@@ -3985,6 +3974,35 @@ mod tests {
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case("bash"))
             .expect("bash present")
+    }
+
+    /// A spec with the removed `@fast` modifier fails before any client is
+    /// built, so it never reaches a provider as part of the model id.
+    #[test]
+    fn removed_fast_modifier_fails_before_a_request() {
+        let home = crate::test_support::temp_zdx_home();
+        let mut config = Config::default();
+        config.subagents.enabled = false;
+        config.providers.openai.api_key = Some("test-key".to_string());
+        let options = bash_policy_options(home.path(), &["read"], false, None);
+
+        for (model, replacement) in [
+            ("openai:gpt-6@fast", "openai:gpt-6"),
+            ("openai-codex:gpt-6@high@fast", "openai-codex:gpt-6@high"),
+        ] {
+            config.model = model.to_string();
+            let Err(err) = build_run_turn_setup(&config, &options, None, &[], None) else {
+                panic!("{model} must be refused");
+            };
+            assert!(
+                err.to_string().contains(&format!("use `{replacement}`")),
+                "{err}"
+            );
+        }
+
+        config.model = "openai:gpt-6@high".to_string();
+        let setup = build_run_turn_setup(&config, &options, None, &[], None).unwrap();
+        assert_eq!(setup.model, "gpt-6");
     }
 
     /// The tool list, the `Bash` schema, and the tool context all come from
@@ -4264,7 +4282,6 @@ mod tests {
             tool_config: ToolConfig::new(ToolRegistry::new(), ToolSelection::Explicit(Vec::new())),
             surface: None,
             text_verbosity: None,
-            service_tier: None,
             activity_kind: None,
             activity_parent_thread_id: None,
             activity_subagent_name: None,

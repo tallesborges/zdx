@@ -57,7 +57,7 @@ pub fn definition_with_subagents(
                 },
                 "model": {
                     "type": "string",
-                    "description": "Optional model override for this invocation (`provider:model[@thinking][@fast]`, or `mode:<name>` for a configured model mode). Set only when the user explicitly requests it; otherwise omit it to preserve the named subagent profile. Must resolve to an available subagent model."
+                    "description": "Optional model override for this invocation (`provider:model[@thinking]`, or `mode:<name>` for a configured model mode). Set only when the user explicitly requests it; otherwise omit it to preserve the named subagent profile. Must resolve to an available subagent model."
                 },
                 "thread_id": {
                     "type": "string",
@@ -634,6 +634,13 @@ fn resolve_execution_model(
         if let Err(err) =
             subagents::apply_subagent_model(&mut resolved, &definition.name, source, model)
         {
+            if crate::config::ModelSelectionError::is_removed_fast_in(&err) {
+                return Err(ToolOutput::failure(
+                    "invalid_input",
+                    format!("{err:#}"),
+                    None,
+                ));
+            }
             return Err(ToolOutput::failure(
                 "unknown_model_mode",
                 format!("{err:#}"),

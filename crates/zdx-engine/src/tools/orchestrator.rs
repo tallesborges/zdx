@@ -259,7 +259,7 @@ fn definition_for(op: Op) -> ToolDefinition {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override (`provider:model[@thinking][@fast]`, or `mode:<name>` for a configured model mode). Omit to inherit configuration."
+                        "description": "Optional model override (`provider:model[@thinking]`, or `mode:<name>` for a configured model mode). Omit to inherit configuration."
                     }
                 },
                 "required": ["prompt"],
@@ -487,6 +487,8 @@ fn set_last_answer(worker: &mut Value, bounded: Option<&BoundedWorkerText>) {
 /// possibly another account).
 fn resolve_worker_model_spec(root: &Path, model: &str) -> Result<String, ToolOutput> {
     if crate::config::mode_ref_name(model).is_none() {
+        crate::models::reject_removed_fast_modifier(model)
+            .map_err(|message| ToolOutput::failure("invalid_input", message, None))?;
         return Ok(model.to_string());
     }
     let mut config =
@@ -502,6 +504,9 @@ fn resolve_worker_model_spec(root: &Path, model: &str) -> Result<String, ToolOut
                 )
             })?;
     config.apply_model_selection(model).map_err(|err| {
+        if let crate::config::ModelSelectionError::RemovedFastModifier(message) = err {
+            return ToolOutput::failure("invalid_input", message, None);
+        }
         ToolOutput::failure(
             "unknown_model_mode",
             format!("{err} for worker root {}", root.display()),
@@ -919,6 +924,13 @@ mod tests {
         let text = serde_json::to_string(&refused).unwrap();
         assert!(text.contains("unknown_model_mode"), "{text}");
         assert!(text.contains("configured: smart"), "{text}");
+
+        // The removed `@fast` is refused before a worker is created.
+        let refused =
+            resolve_worker_model_spec(workspace.path(), "openai:gpt-5.5@low@fast").unwrap_err();
+        let text = serde_json::to_string(&refused).unwrap();
+        assert!(text.contains("invalid_input"), "{text}");
+        assert!(text.contains("use `openai:gpt-5.5@low`"), "{text}");
     }
 
     /// A mode only the orchestrator's own config defines is refused: the

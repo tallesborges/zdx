@@ -142,7 +142,6 @@ pub struct ProviderBuildContext<'a> {
     pub thinking_level: ThinkingLevel,
     pub cache_key: Option<String>,
     pub text_verbosity: Option<TextVerbosity>,
-    pub service_tier: Option<String>,
     /// Resolved per-provider base URL override.
     pub base_url: Option<&'a str>,
     /// Resolved per-provider API key.
@@ -208,8 +207,6 @@ pub struct ProviderSelection {
     /// Named OAuth account for multi-account providers (`provider@account:model`).
     /// `None` means the default account.
     pub account: Option<String>,
-    /// Whether the spec carried the `@fast` modifier (priority service tier).
-    pub fast: bool,
     /// Explicit thinking level from an `@<level>` modifier (`None` = unset).
     pub thinking: Option<ThinkingLevel>,
 }
@@ -549,15 +546,6 @@ impl ProviderKind {
         self.meta().is_subscription
     }
 
-    /// Returns true if this provider accepts the `priority` service tier
-    /// (selected with the `@fast` model-spec modifier).
-    ///
-    /// Acceptance is not a grant: the `ChatGPT` Codex backend takes the field
-    /// and may still complete on `default`, which the Responses stream logs.
-    pub fn supports_priority_tier(self) -> bool {
-        matches!(self, Self::OpenAI | Self::OpenAICodex)
-    }
-
     pub fn api_key_env_var(self) -> Option<&'static str> {
         self.meta().api_key_env
     }
@@ -657,9 +645,8 @@ impl ProviderKind {
 /// The provider segment may carry a named OAuth account:
 /// `claude-cli@work:sonnet-4`. Without prefix, defaults to Anthropic.
 ///
-/// Trailing modifiers (`@fast`, `@<thinking>`) are stripped from the returned
-/// model id and surfaced as [`ProviderSelection::fast`] /
-/// [`ProviderSelection::thinking`].
+/// A trailing `@<thinking>` modifier is stripped from the returned model id
+/// and surfaced as [`ProviderSelection::thinking`].
 pub fn resolve_provider(model: &str) -> ProviderSelection {
     let spec = ModelSpec::parse(model);
     let trimmed = spec.base;
@@ -672,7 +659,6 @@ pub fn resolve_provider(model: &str) -> ProviderSelection {
             kind,
             model: rest.to_string(),
             account: account.map(ToString::to_string),
-            fast: spec.fast,
             thinking: spec.thinking,
         };
     }
@@ -682,7 +668,6 @@ pub fn resolve_provider(model: &str) -> ProviderSelection {
         kind: ProviderKind::Anthropic,
         model: trimmed.to_string(),
         account: None,
-        fast: spec.fast,
         thinking: spec.thinking,
     }
 }
@@ -756,16 +741,14 @@ mod tests {
         assert_eq!(selection.kind, ProviderKind::ClaudeCli);
         assert_eq!(selection.model, "claude-fable-5");
         assert!(selection.account.is_none());
-        assert!(!selection.fast);
     }
 
     #[test]
-    fn resolve_provider_strips_modifiers_from_model_id() {
-        let selection = resolve_provider("openai:gpt-5.2@high@fast");
+    fn resolve_provider_strips_thinking_from_model_id() {
+        let selection = resolve_provider("openai:gpt-5.2@high");
 
         assert_eq!(selection.kind, ProviderKind::OpenAI);
         assert_eq!(selection.model, "gpt-5.2");
-        assert!(selection.fast);
         assert_eq!(selection.thinking, Some(zdx_types::ThinkingLevel::High));
     }
 

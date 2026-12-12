@@ -11,7 +11,7 @@
 //! undefined mode), no topic may be created. Running the default instead
 //! could use another provider or account.
 
-use crate::config::{Config, ThinkingLevel, UnknownModeError};
+use crate::config::{Config, ModelSelectionError, ThinkingLevel};
 use crate::core::thread_persistence;
 use crate::subagents::{ORCHESTRATOR_SUBAGENT_NAME, apply_orchestrator_override};
 
@@ -121,8 +121,9 @@ impl TopicStart {
     /// selection to keep.
     ///
     /// # Errors
-    /// The pick names a mode this config does not define.
-    pub fn resolve_pick(&self, pick: &str) -> Result<String, UnknownModeError> {
+    /// The pick names a mode this config does not define, or carries the
+    /// removed `@fast` modifier.
+    pub fn resolve_pick(&self, pick: &str) -> Result<String, ModelSelectionError> {
         let mut config = self.config.clone();
         config.apply_model_selection(pick)?;
         Ok(config.model_selection())

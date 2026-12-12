@@ -25,7 +25,7 @@ A job is a headless agent run with no human in the loop. It always produces a vi
 - `run_at` (string): one instant in RFC 3339 **with an explicit offset**, for example `"2026-10-20T09:00:00-03:00"` or `"2026-10-20T12:00:00Z"`. Makes the job a once job. A value without an offset is rejected.
 - `end_at` (string, needs `schedule`): same format as `run_at`. No scheduled run or retry starts at or after it; a run already going finishes. `zdx jobs run <name>` still works after it. Use it for a temporary watch.
 - `grace_secs` (int, 60 to 604800): how late a run may still start. Defaults: once 6 h, recurring 10 min. Not allowed on a manual job.
-- `model` (string): `provider[@account]:model[@thinking][@fast]`.
+- `model` (string): `provider[@account]:model[@thinking]`.
 - `subagent` (string): run with a named subagent profile.
 - `root` (string): absolute path or `~/...` to run in another workspace.
 - `timeout_secs` (int, > 0): hard limit for each tool call.

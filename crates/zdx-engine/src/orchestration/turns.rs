@@ -87,11 +87,8 @@ pub fn open_ordinary_thread(
             return Ok(id.to_string());
         }
     }
-    if let Some(model) = model
-        && crate::config::mode_ref_name(model).is_some()
-    {
-        let mut config = load_config(root)?;
-        config.apply_model_selection(model)?;
+    if let Some(model) = model {
+        check_new_thread_model(root, model)?;
     }
     let _lease = thread_id.map(lease_for_create).transpose()?;
     let mut thread = match thread_id {
@@ -145,13 +142,8 @@ pub fn open_profile_thread(
     let profile = profile.unwrap_or(ORCHESTRATOR_SUBAGENT_NAME);
     // Fail before anything is written when the profile cannot run.
     subagents::load_persistent_profile(root, profile)?;
-    if let Some(model) = model
-        && crate::config::mode_ref_name(model).is_some()
-    {
-        // Refuse a mode the thread's root does not define before anything is
-        // written, instead of failing every later turn.
-        let mut config = load_config(root)?;
-        config.apply_model_selection(model)?;
+    if let Some(model) = model {
+        check_new_thread_model(root, model)?;
     }
     let _lease = thread_id.map(lease_for_create).transpose()?;
     let mut thread = match thread_id {
@@ -164,6 +156,25 @@ pub fn open_profile_thread(
         thread.set_model_override(Some(model.to_string()))?;
     }
     Ok(thread.id.clone())
+}
+
+/// Refuses a new thread's model before anything is written, instead of
+/// failing every later turn: a mode the thread's root does not define, or
+/// the removed `@fast` modifier (`invalid`).
+fn check_new_thread_model(root: &Path, model: &str) -> Result<()> {
+    if crate::config::mode_ref_name(model).is_some() {
+        let mut config = load_config(root)?;
+        return config
+            .apply_model_selection(model)
+            .map_err(|err| match err {
+                crate::config::ModelSelectionError::RemovedFastModifier(message) => {
+                    coded(ErrorCode::Invalid, message)
+                }
+                err @ crate::config::ModelSelectionError::UnknownMode(_) => anyhow::Error::new(err),
+            });
+    }
+    crate::models::reject_removed_fast_modifier(model)
+        .map_err(|message| coded(ErrorCode::Invalid, message))
 }
 
 /// The run lease while a new thread with a chosen id is created, so its
@@ -295,7 +306,6 @@ pub async fn run_profile(turn: ProfileTurn) {
             .to_string(),
         ),
         text_verbosity: route.map(|_| TextVerbosity::Low),
-        service_tier: None,
         activity_kind: Some(ACTIVITY_KIND.to_string()),
         activity_parent_thread_id: None,
         activity_subagent_name: None,
@@ -408,7 +418,6 @@ pub async fn run_ordinary(turn: OrdinaryTurn) {
         tool_config: ToolConfig::new(ToolRegistry::builtins(), ToolSelection::default()),
         surface: Some(surface.to_string()),
         text_verbosity: route.map(|_| TextVerbosity::Low),
-        service_tier: None,
         activity_kind: Some(surface.to_string()),
         activity_parent_thread_id: None,
         activity_subagent_name: None,

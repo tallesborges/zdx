@@ -255,12 +255,12 @@ const editFixture = "---\n# owner: example\nroot: \"~/work\"   # keep me\nmodel:
 func TestSetModelReplacesOnlyTheModelLine(t *testing.T) {
 	t.Parallel()
 	path := writeFile(t, filepath.Join(t.TempDir(), "job.md"), editFixture)
-	updated, err := SetModel(path, ptr("claude-cli@work:claude-sonnet-5@low@fast"))
-	if err != nil || *updated.Model != "claude-cli@work:claude-sonnet-5@low@fast" {
+	updated, err := SetModel(path, ptr("claude-cli@work:claude-sonnet-5@low"))
+	if err != nil || *updated.Model != "claude-cli@work:claude-sonnet-5@low" {
 		t.Fatal(err)
 	}
 	want := strings.Replace(editFixture, "model: claude-cli:claude-opus-5@high # current pick",
-		"model: \"claude-cli@work:claude-sonnet-5@low@fast\" # current pick", 1)
+		"model: \"claude-cli@work:claude-sonnet-5@low\" # current pick", 1)
 	if got := readFile(t, path); got != want {
 		t.Fatalf("%q", got)
 	}

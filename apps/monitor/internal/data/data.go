@@ -436,7 +436,6 @@ type ResolvedModel struct {
 	Account        *string `json:"account"`
 	Model          string  `json:"model"`
 	Thinking       string  `json:"thinking"`
-	Fast           bool    `json:"fast"`
 	Origin         string  `json:"origin"`
 	ThinkingOrigin string  `json:"thinking_origin"`
 }

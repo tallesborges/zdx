@@ -89,7 +89,6 @@ pub(crate) fn responses_config(
         parallel_tool_calls: Some(true),
         tool_choice: Some("auto".to_string()),
         truncation: None,
-        service_tier: None,
         reasoning_origin: None,
     }
 }

@@ -43,6 +43,7 @@ pub struct Delegated<'a> {
 /// Returns an error, before anything runs, when the program is missing, is
 /// not an absolute path, or is this binary; or when the exec fails.
 pub fn delegate(globals: &Delegated<'_>, args: Vec<OsString>) -> Result<()> {
+    reject_removed_fast_model(&args)?;
     let (mut command, program) = JOBS.command(globals.root)?;
     if let Some(prompt) = globals.system_prompt {
         command.arg("--system-prompt").arg(prompt);
@@ -55,6 +56,23 @@ pub fn delegate(globals: &Delegated<'_>, args: Vec<OsString>) -> Result<()> {
     }
     command.args(args);
     go_program::exec(command, &program)
+}
+
+/// `set-model NAME SPEC` with the removed `@fast` in SPEC is refused before
+/// the Go program writes the job file.
+fn reject_removed_fast_model(args: &[OsString]) -> Result<()> {
+    if args.first().is_none_or(|arg| arg != "set-model") {
+        return Ok(());
+    }
+    for spec in args[1..]
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .filter(|arg| !arg.starts_with("--"))
+        .skip(1)
+    {
+        zdx_engine::models::reject_removed_fast_modifier(&spec).map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]

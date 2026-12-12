@@ -30,7 +30,7 @@ pub type ExecChild = tokio::process::Child;
 /// Options for a child `zdx exec` subagent run.
 #[derive(Debug, Clone, Default)]
 pub struct ExecSubagentOptions {
-    /// Optional model override (`-m provider:model[@thinking][@fast]`).
+    /// Optional model override (`-m provider:model[@thinking]`).
     pub model: Option<String>,
     /// Optional final system prompt override (`--effective-system-prompt`).
     pub system_prompt: Option<String>,

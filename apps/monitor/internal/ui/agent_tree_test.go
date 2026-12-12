@@ -163,7 +163,7 @@ func TestModelSpecUsesOnlyReportedParts(t *testing.T) {
 		// `@` and `:` inside a model id are not modifiers or boundaries.
 		{ptr("claude-sonnet-9@20260101"), ptr("vertex"), nil, ptr("high"), "vertex:claude-sonnet-9@20260101@high"},
 		{ptr("gemini-x@HIGH"), ptr("gemini"), nil, ptr("high"), "gemini:gemini-x@HIGH"},
-		{ptr("gemini-x@high@fast"), ptr("gemini"), nil, ptr("high"), "gemini:gemini-x@high@fast"},
+		{ptr("gemini-x@high@preview"), ptr("gemini"), nil, ptr("high"), "gemini:gemini-x@high@preview"},
 		{ptr("openrouter@team"), ptr("openrouter"), nil, nil, "openrouter:openrouter@team"},
 		{ptr("meta/llama-9:free"), ptr("openrouter"), nil, nil, "openrouter:meta/llama-9:free"},
 	}

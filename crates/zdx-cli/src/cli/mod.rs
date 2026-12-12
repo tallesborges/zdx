@@ -34,7 +34,7 @@ struct Cli {
     #[arg(long)]
     system_prompt: Option<String>,
 
-    /// Override the model from config (`provider:model[@thinking][@fast]`)
+    /// Override the model from config (`provider:model[@thinking]`)
     #[arg(long)]
     model: Option<String>,
 
@@ -137,7 +137,7 @@ enum Commands {
         #[arg(long = "effective-system-prompt-file", hide = true)]
         effective_system_prompt_file: Option<PathBuf>,
 
-        /// Override the model from config (`provider:model[@thinking][@fast]`)
+        /// Override the model from config (`provider:model[@thinking]`)
         #[arg(short, long)]
         model: Option<String>,
 
@@ -639,7 +639,7 @@ enum EngineCommands {
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
 
-        /// Model of a new thread (`provider:model[@thinking][@fast]`), kept for
+        /// Model of a new thread (`provider:model[@thinking]`), kept for
         /// every later turn
         #[arg(short, long)]
         model: Option<String>,

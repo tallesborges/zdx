@@ -29,7 +29,6 @@ pub struct OpenAICodexConfig {
     pub reasoning_effort: Option<String>,
     pub text_verbosity: Option<TextVerbosity>,
     pub prompt_cache_key: Option<String>,
-    pub service_tier: Option<String>,
     /// Named OAuth account (`None` = default account).
     pub account: Option<String>,
 }
@@ -40,7 +39,6 @@ impl OpenAICodexConfig {
         reasoning_effort: Option<String>,
         text_verbosity: Option<TextVerbosity>,
         prompt_cache_key: Option<String>,
-        service_tier: Option<String>,
         account: Option<String>,
     ) -> Self {
         Self {
@@ -48,7 +46,6 @@ impl OpenAICodexConfig {
             reasoning_effort,
             text_verbosity,
             prompt_cache_key,
-            service_tier,
             account,
         }
     }
@@ -175,7 +172,6 @@ fn codex_responses_config(config: &OpenAICodexConfig) -> ResponsesConfig {
         parallel_tool_calls: Some(true),
         tool_choice: Some("auto".to_string()),
         truncation: None, // Default: "disabled" - fail if context exceeded
-        service_tier: config.service_tier.clone(),
         reasoning_origin: None,
     }
 }
@@ -233,7 +229,6 @@ pub fn build(
             super::responses_reasoning_effort(ctx.thinking_level, ctx.model).map(str::to_owned),
             ctx.text_verbosity.or(ctx.provider_text_verbosity),
             ctx.cache_key.clone(),
-            ctx.service_tier.clone(),
             ctx.account.map(ToString::to_string),
         ),
         ctx.fallback_system_prompt.to_string(),
@@ -273,7 +268,6 @@ mod tests {
             None,
             Some("thread-a".to_string()),
             None,
-            None,
         );
         let headers =
             build_headers("account-a", "token-a", config.prompt_cache_key.as_deref()).unwrap();
@@ -292,8 +286,7 @@ mod tests {
     /// Tool references render as the names Codex declares the tools under.
     #[test]
     fn tool_refs_render_as_declared_names() {
-        let config =
-            OpenAICodexConfig::new("gpt-6.2-sol".to_string(), None, None, None, None, None);
+        let config = OpenAICodexConfig::new("gpt-6.2-sol".to_string(), None, None, None, None);
         let tools = crate::tool_names::ToolNames::tool_ref_fixture();
         let body = build_request_body(
             &codex_responses_config(&config),
@@ -303,6 +296,7 @@ mod tests {
         )
         .unwrap();
         let body = serde_json::to_value(body).unwrap();
+        assert!(body.get("service_tier").is_none());
         assert_eq!(body["tools"][1]["name"], "edit");
         assert_eq!(body["tools"][2]["name"], "apply_patch");
         assert_eq!(body["tools"][0]["description"], "Use edit or apply_patch.");
@@ -341,8 +335,7 @@ mod tests {
     /// input item and `instructions` must be absent.
     #[test]
     fn codex_request_sends_system_prompt_as_leading_developer_item() {
-        let config =
-            OpenAICodexConfig::new("gpt-6.2-sol".to_string(), None, None, None, None, None);
+        let config = OpenAICodexConfig::new("gpt-6.2-sol".to_string(), None, None, None, None);
         let system = codex_system_prompt(Some("custom system"), "fallback");
         let body = build_request_body(
             &codex_responses_config(&config),
@@ -365,7 +358,6 @@ mod tests {
             Some("medium".to_string()),
             None,
             Some("thread-a".to_string()),
-            None,
             None,
         )
     }
@@ -447,8 +439,7 @@ mod tests {
 
     #[test]
     fn codex_config_defaults_text_verbosity_to_medium_when_unset() {
-        let config =
-            super::OpenAICodexConfig::new("gpt-5.4".to_string(), None, None, None, None, None);
+        let config = super::OpenAICodexConfig::new("gpt-5.4".to_string(), None, None, None, None);
 
         assert_eq!(
             config.text_verbosity.unwrap_or_default().as_str(),

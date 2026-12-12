@@ -318,6 +318,9 @@ pub fn set(key: &str, val_str: &str, local: bool, force_string: bool) -> Result<
     let mut doc = read_or_create_doc(&path)?;
     let parts = parse_key_path(key)?;
 
+    if zdx_engine::workspace_config::setting_kind(key).is_some() || parts[0] == "model_modes" {
+        zdx_engine::models::reject_removed_fast_modifier(val_str).map_err(anyhow::Error::msg)?;
+    }
     let parsed_val = parse_cli_value(val_str, force_string);
 
     let mut curr = MutContainer::Item(doc.as_item_mut());

@@ -296,3 +296,79 @@ fn test_thread_op_lists_the_operations_it_answers() {
     let refused = thread_op(home, root, &json!({"op":"no_such_view","thread_id":"none"}));
     assert_eq!(refused["code"], "invalid", "{refused}");
 }
+
+/// The removed `@fast` modifier is refused before anything is written,
+/// created, or queued, and the current selection stays; `mode:fast` (a mode
+/// named `fast`) and plain specs still work.
+#[test]
+fn test_removed_fast_modifier_is_refused_on_input() {
+    let home = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let home = home.path();
+    let root = root.path();
+    let config = "model = \"anthropic:claude-sonnet-5\"\n[[model_modes]]\nname = \"fast\"\n\
+                  description = \"quick checks\"\nprimary = \"anthropic:claude-haiku-5-5@low\"\n";
+    fs::write(home.join("config.toml"), config).unwrap();
+    let thread = "telegram--100-topic-41";
+    write_thread(
+        home,
+        thread,
+        &json!({"root_path": root, "model_override": "anthropic:claude-opus-5@high"}),
+    );
+    let thread_file = home.join("threads").join(format!("{thread}.jsonl"));
+    let before = fs::read_to_string(&thread_file).unwrap();
+    let same = |line: Value| thread_op(home, root, &line);
+    let refused = |reply: &Value, fix: &str| {
+        assert_eq!(reply["code"], "invalid", "{reply}");
+        let message = reply["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&format!("use `{fix}`")), "{reply}");
+    };
+
+    // A thread pick (TUI and bot `/model`): the stored override stays.
+    for (spec, fix) in [
+        ("openai:gpt-6@high@fast", "openai:gpt-6@high"),
+        ("openai-codex@work:gpt-6@fast", "openai-codex@work:gpt-6"),
+    ] {
+        let reply = same(json!({"op":"update_thread","thread_id":thread,"model":spec}));
+        refused(&reply, fix);
+    }
+    assert_eq!(fs::read_to_string(&thread_file).unwrap(), before);
+
+    // The chat default: the config file stays.
+    refused(
+        &same(json!({"op":"set_chat_model","root":root,"model":"openai:gpt-6@fast"})),
+        "openai:gpt-6",
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("config.toml")).unwrap(),
+        config
+    );
+
+    // A new topic's pick, and a new thread (`zdx engine send --model`): no
+    // thread file is created.
+    refused(
+        &same(
+            json!({"op":"topic_start","root":root,"source_thread_id":thread,
+            "pick":"openai:gpt-6@fast@low"}),
+        ),
+        "openai:gpt-6@low",
+    );
+    refused(
+        &same(
+            json!({"op":"coordinator_open_ordinary_thread","thread_id":"telegram-8",
+            "root":root,"model":"openai:gpt-6@fast"}),
+        ),
+        "openai:gpt-6",
+    );
+    assert!(!home.join("threads").join("telegram-8.jsonl").exists());
+
+    // `mode:fast` and plain specs are accepted.
+    let picked = same(json!({"op":"update_thread","thread_id":thread,"model":"mode:fast"}));
+    assert_eq!(picked["reply"], "thread_updated", "{picked}");
+    let opened = same(
+        json!({"op":"coordinator_open_ordinary_thread","thread_id":"telegram-9",
+        "root":root,"model":"anthropic:claude-opus-5@high"}),
+    );
+    assert!(opened["code"].is_null(), "{opened}");
+    assert!(home.join("threads").join("telegram-9.jsonl").exists());
+}

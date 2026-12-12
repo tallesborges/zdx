@@ -58,7 +58,7 @@ const usage = `usage: zdx jobs <command> [ARGS]
       Show job run history, filtered by job and finished date.
   set-model NAME (SPEC | --clear)
       Set or clear the model of one job file; other keys, comments, and the
-      prompt stay unchanged. SPEC is provider[@account]:model[@thinking][@fast].
+      prompt stay unchanged. SPEC is provider[@account]:model[@thinking].
   run NAME [--keep]
       Run one job by name (file stem). A once job is consumed: it does not
       run again at run_at, and its file is archived. --keep runs a once job

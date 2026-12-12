@@ -191,7 +191,6 @@ impl OpencodeGoClient {
                     reasoning_effort: config.reasoning_effort,
                     text_verbosity: None,
                     prompt_cache_key: config.cache_key,
-                    service_tier: None,
                     extra_headers: session_headers,
                 }))
             }

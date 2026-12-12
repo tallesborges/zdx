@@ -58,7 +58,7 @@ func zdxJobs(t *testing.T, home string, args ...string) result {
 	return result{code, stdout.String(), stderr.String()}
 }
 
-const settings = `{"root":{"path":"/caller","origin":"caller"},"model":{"spec":"fake:model@low","provider":"fake","account":null,"model":"model","thinking":"low","fast":false,"origin":"job","thinking_origin":"job"},"subagent":null}`
+const settings = `{"root":{"path":"/caller","origin":"caller"},"model":{"spec":"fake:model@low","provider":"fake","account":null,"model":"model","thinking":"low","origin":"job","thinking_origin":"job"},"subagent":null}`
 
 func homeWithJobs(t *testing.T) string {
 	home := t.TempDir()

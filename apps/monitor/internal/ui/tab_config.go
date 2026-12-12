@@ -306,7 +306,7 @@ func specValue(spec string) string {
 }
 
 // splitLevel takes a thinking level off a spec's end: "p:m@high" is
-// ("p:m", "high"). Other `@` parts (an account, `@fast`) stay.
+// ("p:m", "high"). Other `@` parts (an account) stay.
 func splitLevel(spec string) (head, level string) {
 	at := strings.LastIndex(spec, "@")
 	if at < 0 || at < strings.Index(spec, ":") {

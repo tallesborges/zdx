@@ -69,7 +69,6 @@ impl From<&ExecOptions> for AgentOptions {
             tool_config: opts.tool_config.clone(),
             surface: Some("exec".to_string()),
             text_verbosity: None,
-            service_tier: None,
             activity_kind: opts.activity_kind.clone(),
             activity_parent_thread_id: opts.activity_parent_thread_id.clone(),
             activity_subagent_name: opts.activity_subagent_name.clone(),

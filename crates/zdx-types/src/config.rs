@@ -131,72 +131,46 @@ impl TextVerbosity {
     }
 }
 
-/// Suffix marking the priority service tier (faster inference, 2× cost).
-pub const FAST_MODIFIER: &str = "fast";
-
-/// A parsed model spec: `provider:model` plus optional `@` modifiers.
+/// A parsed model spec: `provider:model` plus an optional `@<thinking>` modifier.
 ///
-/// Modifiers are order-independent trailing `@` segments, each either a
-/// [`ThinkingLevel`] name or the literal `fast`. The canonical rendering is
-/// `base[@thinking][@fast]`, e.g. `openai:gpt-5.2@high@fast`. Parsing stops at
-/// the first unrecognized segment so a provider account prefix
-/// (`claude-cli@work:sonnet-4`) is never consumed.
+/// The modifier is a trailing `@` segment naming a [`ThinkingLevel`]. The
+/// canonical rendering is `base[@thinking]`, e.g. `openai:gpt-5.2@high`.
+/// Only the last `@` segment is read, and only when it names a level, so a
+/// provider account prefix (`claude-cli@work:sonnet-4`) is never consumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSpec<'a> {
-    /// Model id without modifiers, including any `provider:` prefix.
+    /// Model id without the modifier, including any `provider:` prefix.
     pub base: &'a str,
     /// Explicit thinking level from an `@<level>` suffix.
     pub thinking: Option<ThinkingLevel>,
-    /// Whether the `@fast` modifier is present.
-    pub fast: bool,
 }
 
 impl<'a> ModelSpec<'a> {
     #[must_use]
     pub fn parse(spec: &'a str) -> Self {
-        let mut base = spec.trim();
-        let mut thinking = None;
-        let mut fast = false;
-
-        while let Some((head, suffix)) = base.rsplit_once('@') {
-            if !fast && suffix.eq_ignore_ascii_case(FAST_MODIFIER) {
-                fast = true;
-            } else if thinking.is_none()
-                && let Some(level) = ThinkingLevel::from_name(suffix)
-            {
-                thinking = Some(level);
-            } else {
-                break;
-            }
-            base = head;
+        let trimmed = spec.trim();
+        if let Some((head, suffix)) = trimmed.rsplit_once('@')
+            && let Some(level) = ThinkingLevel::from_name(suffix)
+        {
+            return Self {
+                base: head,
+                thinking: Some(level),
+            };
         }
-
         Self {
-            base,
-            thinking,
-            fast,
+            base: trimmed,
+            thinking: None,
         }
     }
 
     /// Renders the spec without the thinking modifier, for callers that carry
-    /// the thinking level in a separate field but must not drop `@fast`.
+    /// the thinking level in a separate field.
     #[must_use]
     pub fn without_thinking(&self) -> String {
-        Self {
-            base: self.base,
-            thinking: None,
-            fast: self.fast,
-        }
-        .to_string()
+        self.base.to_string()
     }
 
-    /// Returns the spec with `fast` set to the given value.
-    #[must_use]
-    pub fn with_fast(&self, fast: bool) -> Self {
-        Self { fast, ..*self }
-    }
-
-    /// Returns the spec with an explicit thinking level, keeping `fast`.
+    /// Returns the spec with an explicit thinking level.
     #[must_use]
     pub fn with_thinking(&self, thinking: ThinkingLevel) -> Self {
         Self {
@@ -212,16 +186,49 @@ impl std::fmt::Display for ModelSpec<'_> {
         if let Some(level) = self.thinking {
             write!(f, "@{}", level.display_name())?;
         }
-        if self.fast {
-            write!(f, "@{FAST_MODIFIER}")?;
-        }
         Ok(())
     }
 }
 
+/// Fails for a spec that still carries `@fast`, a removed modifier that
+/// requested the paid priority service tier. Without this check the
+/// segment would reach the provider as part of the model id. The error
+/// names the spec to use instead.
+///
+/// # Errors
+/// Returns the message to show when a trailing `@` segment is `fast`.
+pub fn reject_removed_fast_modifier(spec: &str) -> Result<(), String> {
+    let mut rest = spec.trim();
+    let mut thinking = None;
+    let mut found = false;
+    while let Some((head, suffix)) = rest.rsplit_once('@') {
+        if suffix.eq_ignore_ascii_case("fast") {
+            found = true;
+        } else if let Some(level) = ThinkingLevel::from_name(suffix) {
+            // The leftmost level is the one written with `@fast`; a level
+            // after it was inherited when a surface canonicalized the spec.
+            thinking = Some(level);
+        } else {
+            break;
+        }
+        rest = head;
+    }
+    if !found {
+        return Ok(());
+    }
+    let replacement = ModelSpec {
+        base: rest,
+        thinking,
+    };
+    Err(format!(
+        "model `{}` uses `@fast`, which ZDX no longer supports. Remove it from the model setting: use `{replacement}`.",
+        spec.trim()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ModelSpec, ThinkingLevel};
+    use super::{ModelSpec, ThinkingLevel, reject_removed_fast_modifier};
 
     #[test]
     fn legacy_minimal_deserializes_as_low() {
@@ -231,24 +238,16 @@ mod tests {
     }
 
     #[test]
-    fn model_spec_parses_modifiers_in_any_order() {
+    fn model_spec_parses_thinking_modifier() {
         let plain = ModelSpec::parse("gemini:x");
         assert_eq!(plain.base, "gemini:x");
         assert_eq!(plain.thinking, None);
-        assert!(!plain.fast);
 
         let thinking = ModelSpec::parse("gemini:x@high");
         assert_eq!(thinking.base, "gemini:x");
         assert_eq!(thinking.thinking, Some(ThinkingLevel::High));
-        assert!(!thinking.fast);
-
-        for spec in ["openai:gpt-5@high@fast", "openai:gpt-5@fast@high"] {
-            let parsed = ModelSpec::parse(spec);
-            assert_eq!(parsed.base, "openai:gpt-5");
-            assert_eq!(parsed.thinking, Some(ThinkingLevel::High));
-            assert!(parsed.fast);
-            assert_eq!(parsed.to_string(), "openai:gpt-5@high@fast");
-        }
+        assert_eq!(thinking.to_string(), "gemini:x@high");
+        assert_eq!(thinking.without_thinking(), "gemini:x");
     }
 
     #[test]
@@ -256,21 +255,33 @@ mod tests {
         let unknown = ModelSpec::parse("gemini:x@bogus");
         assert_eq!(unknown.base, "gemini:x@bogus");
         assert_eq!(unknown.thinking, None);
-        assert!(!unknown.fast);
 
-        let account = ModelSpec::parse("claude-cli@work:sonnet-4");
+        let account = ModelSpec::parse("claude-cli@work:sonnet-4@low");
         assert_eq!(account.base, "claude-cli@work:sonnet-4");
-        assert!(!account.fast);
-
-        let account_fast = ModelSpec::parse("claude-cli@work:sonnet-4@fast");
-        assert_eq!(account_fast.base, "claude-cli@work:sonnet-4");
-        assert!(account_fast.fast);
+        assert_eq!(account.thinking, Some(ThinkingLevel::Low));
     }
 
     #[test]
-    fn model_spec_without_thinking_keeps_fast() {
-        let spec = ModelSpec::parse("openai:gpt-5@max@fast");
-        assert_eq!(spec.without_thinking(), "openai:gpt-5@fast");
-        assert_eq!(spec.with_fast(false).to_string(), "openai:gpt-5@max");
+    fn removed_fast_modifier_is_rejected_with_the_spec_to_use() {
+        for (spec, replacement) in [
+            ("openai:gpt-5@fast", "openai:gpt-5"),
+            ("openai:gpt-5@high@fast", "openai:gpt-5@high"),
+            (
+                "openai-codex@work:gpt-5@FAST@max",
+                "openai-codex@work:gpt-5@max",
+            ),
+            ("openai:gpt-5@high@fast@low", "openai:gpt-5@high"),
+        ] {
+            let err = reject_removed_fast_modifier(spec).unwrap_err();
+            assert!(err.contains(&format!("use `{replacement}`")), "{err}");
+        }
+        for spec in [
+            "openai:gpt-5@high",
+            "fast@work:gpt-5",
+            "lmstudio:qwen@q4_k_m",
+            "mode:fast",
+        ] {
+            assert_eq!(reject_removed_fast_modifier(spec), Ok(()), "{spec}");
+        }
     }
 }

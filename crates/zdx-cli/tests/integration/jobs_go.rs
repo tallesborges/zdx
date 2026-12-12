@@ -148,6 +148,34 @@ fn test_jobs_subcommands_exec_the_go_program_with_their_flags() {
     assert!(out.contains(&format!("bin={}\n", zdx.display())), "{out}");
 }
 
+/// `set-model` with the removed `@fast` is refused before the program runs,
+/// so no job file (healthy or not) is written; other specs pass through.
+#[test]
+fn test_jobs_set_model_refuses_the_removed_fast_modifier() {
+    let sb = sandbox();
+    let program = fake_program(&sb, 0);
+    let output = zdx_jobs(
+        &sb,
+        Some(&program),
+        &[],
+        &["set-model", "daily", "openai:gpt-6@high@fast"],
+    )
+    .output()
+    .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("use `openai:gpt-6@high`"), "{stderr}");
+    assert!(!sb.out.exists(), "the program must not run");
+
+    for spec in ["openai:gpt-6@high", "mode:fast"] {
+        let status = zdx_jobs(&sb, Some(&program), &[], &["set-model", "daily", spec])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{spec}");
+        assert_eq!(recorded_args(&sb).last().map(String::as_str), Some(spec));
+    }
+}
+
 #[test]
 fn test_jobs_keep_the_go_programs_exit_status() {
     let sb = sandbox();

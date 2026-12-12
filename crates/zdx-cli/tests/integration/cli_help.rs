@@ -30,7 +30,7 @@ fn test_exec_uses_model_spec_without_standalone_thinking_flag() {
         .args(["exec", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("provider:model[@thinking][@fast]"))
+        .stdout(predicate::str::contains("provider:model[@thinking]"))
         .stdout(predicate::str::contains("--thinking").not());
 }
 

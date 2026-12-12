@@ -3590,7 +3590,6 @@ fn responses_body(history: &[crate::providers::ChatMessage]) -> serde_json::Valu
         parallel_tool_calls: None,
         tool_choice: None,
         truncation: None,
-        service_tier: None,
         reasoning_origin: None,
     };
     serde_json::to_value(build_request_body(&config, history, &[], Some("system")).unwrap())
@@ -3738,7 +3737,6 @@ fn all_turns_body(history: &[crate::providers::ChatMessage], origin: &str) -> se
         parallel_tool_calls: None,
         tool_choice: None,
         truncation: None,
-        service_tier: None,
         reasoning_origin: Some(origin.to_string()),
     };
     serde_json::to_value(build_request_body(&config, history, &[], Some("system")).unwrap())

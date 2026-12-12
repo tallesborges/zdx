@@ -847,6 +847,7 @@ pub fn parse_value(key: &str, raw: &str) -> Result<OwnedValue> {
                 !raw.is_empty(),
                 "{key} needs a value; reset it to remove it"
             );
+            crate::models::reject_removed_fast_modifier(raw).map_err(anyhow::Error::msg)?;
             Ok(OwnedValue::Spec(raw.to_string()))
         }
         SettingKind::Toggle => match raw {
@@ -862,6 +863,10 @@ pub fn parse_value(key: &str, raw: &str) -> Result<OwnedValue> {
                     !mode.name.trim().is_empty() && !mode.primary.trim().is_empty(),
                     "every mode needs a name and a primary model"
                 );
+                for spec in std::iter::once(&mode.primary).chain(&mode.alternatives) {
+                    crate::models::reject_removed_fast_modifier(spec)
+                        .map_err(anyhow::Error::msg)?;
+                }
                 mode.thinking = crate::models::ModelSpec::parse(&mode.primary)
                     .thinking
                     .unwrap_or_default();
@@ -1407,6 +1412,22 @@ mod tests {
         );
         let raw = r#"[{"name":"fast","primary":"p:a"},{"name":"deep","primary":"p:b"}]"#;
         assert!(parse_value(MODEL_MODES_KEY, raw).is_ok());
+    }
+
+    /// `mode:fast` names a configured mode; `@fast` is the removed priority
+    /// tier modifier and is refused with the spec to use instead.
+    #[test]
+    fn removed_fast_modifier_is_refused_but_a_mode_named_fast_is_not() {
+        assert!(parse_value("model", "mode:fast").is_ok());
+        assert!(parse_value("model", "openai:gpt-6@high").is_ok());
+        let error = parse_value("model", "openai:gpt-6@high@fast").unwrap_err();
+        assert!(
+            error.to_string().contains("use `openai:gpt-6@high`"),
+            "{error}"
+        );
+        let raw = r#"[{"name":"fast","primary":"p:a@low","alternatives":["p:b@fast"]}]"#;
+        let error = parse_value(MODEL_MODES_KEY, raw).unwrap_err();
+        assert!(error.to_string().contains("use `p:b`"), "{error}");
     }
 
     /// The global scope reads only the global file, and a reset there falls

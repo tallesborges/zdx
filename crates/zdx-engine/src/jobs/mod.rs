@@ -95,7 +95,6 @@ pub struct ResolvedJobModel {
     /// Requested thinking level. Providers may still serve a model without
     /// reasoning at `off`.
     pub thinking: String,
-    pub fast: bool,
     pub origin: SettingOrigin,
     /// Layer that supplied the thinking level; differs from `origin` when the
     /// winning spec had no `@<level>` suffix and inherited it.
@@ -324,7 +323,6 @@ fn describe_model(
         account,
         model,
         thinking: config.thinking_level.display_name().to_string(),
-        fast: parsed.fast,
         origin,
         thinking_origin,
         spec,

@@ -37,8 +37,6 @@ pub struct ResponsesConfig {
     /// Truncation strategy: "auto" or "disabled" (default)
     /// "auto" drops items from conversation start if context is exceeded
     pub truncation: Option<String>,
-    /// `OpenAI` Responses API service tier: `"priority"` for faster inference (2× cost), `"flex"` for reduced cost.
-    pub service_tier: Option<String>,
     /// Opt-in replay of earlier turns' reasoning, for routes whose model
     /// renders it (`reasoning.context: "all_turns"`). The value identifies the
     /// route, credential, and model: completed reasoning items are stamped
@@ -123,7 +121,6 @@ pub async fn send_responses_stream_named(
 
     let byte_stream = wrap_stream(trace, response.bytes_stream());
     let event_stream = ResponsesSseParser::new(byte_stream, config.model.clone())
-        .with_requested_service_tier(config.service_tier.clone())
         .with_reasoning_origin(config.reasoning_origin.clone());
     if !names.renames() {
         return Ok(maybe_wrap_with_metrics(event_stream));
@@ -208,7 +205,6 @@ fn request_body(
         truncation: config.truncation.clone(),
         prompt_cache_key: config.prompt_cache_key.clone(),
         parallel_tool_calls: config.parallel_tool_calls,
-        service_tier: config.service_tier.clone(),
     }
 }
 
@@ -556,7 +552,6 @@ mod tests {
             parallel_tool_calls: Some(true),
             tool_choice: None,
             truncation: None,
-            service_tier: None,
             reasoning_origin: reasoning_origin.map(str::to_owned),
         }
     }
@@ -790,7 +785,6 @@ mod tests {
             parallel_tool_calls: Some(true),
             tool_choice: Some("auto".to_string()),
             truncation: None,
-            service_tier: None,
             reasoning_origin: None,
         };
 

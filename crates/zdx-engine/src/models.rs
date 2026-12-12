@@ -328,9 +328,8 @@ impl ModelOption {
     }
 }
 
-/// Resolves a model spec against a set of models, ignoring `@fast` /
-/// `@<thinking>` modifiers so a spec like `acme:flash-2@max` still finds the
-/// underlying model.
+/// Resolves a model spec against a set of models, ignoring an `@<thinking>`
+/// modifier so a spec like `acme:flash-2@max` still finds the underlying model.
 fn find_model<'a>(models: &'a [ModelOption], id: &str) -> Option<&'a ModelOption> {
     let base = ModelSpec::parse(id).base;
 
@@ -423,12 +422,12 @@ fn model_reads_images_in(
         .is_none_or(|entry| entry.capabilities.input_images)
 }
 
-/// Model spec parsing/formatting (`provider:model[@thinking][@fast]`) lives in
+/// Model spec parsing/formatting (`provider:model[@thinking]`) lives in
 /// `zdx-types` so providers and engine share one grammar.
-pub use zdx_types::config::ModelSpec;
+pub use zdx_types::config::{ModelSpec, reject_removed_fast_modifier};
 
-/// Formats a model spec with an explicit thinking level, preserving any other
-/// modifier already present in the spec (e.g. `@fast`).
+/// Formats a model spec with an explicit thinking level, replacing any level
+/// already present in the spec.
 #[must_use]
 pub fn format_model_thinking(model: &str, level: crate::config::ThinkingLevel) -> String {
     ModelSpec::parse(model).with_thinking(level).to_string()
@@ -438,8 +437,7 @@ pub fn format_model_thinking(model: &str, level: crate::config::ThinkingLevel) -
 ///
 /// An explicit `@<level>` suffix wins. A suffixless override changes only the
 /// model and inherits the active level. The returned model is canonical and
-/// carries the effective level inline, preserving other modifiers such as
-/// `@fast`.
+/// carries the effective level inline.
 #[must_use]
 pub fn resolve_model_spec(
     model: &str,
@@ -448,21 +446,6 @@ pub fn resolve_model_spec(
     let spec = ModelSpec::parse(model);
     let thinking = spec.thinking.unwrap_or(inherited);
     (spec.with_thinking(thinking).to_string(), thinking)
-}
-
-/// Returns the `@fast` variant of a model spec when its provider supports the
-/// priority service tier (`OpenAI` and `OpenAI` Codex), otherwise `None`.
-#[must_use]
-pub fn fast_variant(model: &str) -> Option<String> {
-    let spec = ModelSpec::parse(model);
-    if spec.fast
-        || !crate::providers::resolve_provider(spec.base)
-            .kind
-            .supports_priority_tier()
-    {
-        return None;
-    }
-    Some(spec.with_fast(true).to_string())
 }
 
 /// Returns the bare model id (with any leading `provider:` prefix stripped).
@@ -541,8 +524,8 @@ mod tests {
     use super::{
         ModelCapabilities, ModelOption, ModelPricing, UserModelOverride, UserModelOverridesFile,
         apply_user_model_overrides, bare_model_id, custom_provider_models,
-        declared_audio_models_in, embedded_overrides, explicit_api_override, fast_variant,
-        find_model, format_model_thinking, model_id_matches_patterns, model_reads_images_in,
+        declared_audio_models_in, embedded_overrides, explicit_api_override, find_model,
+        format_model_thinking, model_id_matches_patterns, model_reads_images_in,
         resolve_audio_input, resolve_model_spec, wildcard_match,
     };
     use crate::config::{CustomProviderConfig, ProvidersConfig, ThinkingLevel};
@@ -901,24 +884,10 @@ api = "openai-completions"
     }
 
     #[test]
-    fn fast_variant_offered_only_for_priority_tier_providers() {
+    fn format_model_thinking_replaces_thinking() {
         assert_eq!(
-            fast_variant("openai:gpt-5.2").as_deref(),
-            Some("openai:gpt-5.2@fast")
-        );
-        assert_eq!(
-            fast_variant("openai-codex:gpt-5.2").as_deref(),
-            Some("openai-codex:gpt-5.2@fast")
-        );
-        assert_eq!(fast_variant("openai:gpt-5.2@fast"), None);
-        assert_eq!(fast_variant("claude-haiku-4-5"), None);
-    }
-
-    #[test]
-    fn format_model_thinking_keeps_fast_and_replaces_thinking() {
-        assert_eq!(
-            format_model_thinking("openai:gpt-5.2@fast", ThinkingLevel::High),
-            "openai:gpt-5.2@high@fast"
+            format_model_thinking("openai:gpt-5.2", ThinkingLevel::High),
+            "openai:gpt-5.2@high"
         );
         assert_eq!(
             format_model_thinking("openai:gpt-5.2@low", ThinkingLevel::High),
@@ -929,12 +898,12 @@ api = "openai-completions"
     #[test]
     fn resolve_model_spec_inherits_or_replaces_thinking() {
         assert_eq!(
-            resolve_model_spec("openai:gpt-5.2@fast", ThinkingLevel::High),
-            ("openai:gpt-5.2@high@fast".to_string(), ThinkingLevel::High)
+            resolve_model_spec("openai:gpt-5.2", ThinkingLevel::High),
+            ("openai:gpt-5.2@high".to_string(), ThinkingLevel::High)
         );
         assert_eq!(
-            resolve_model_spec("openai:gpt-5.2@off@fast", ThinkingLevel::High),
-            ("openai:gpt-5.2@off@fast".to_string(), ThinkingLevel::Off)
+            resolve_model_spec("openai:gpt-5.2@off", ThinkingLevel::High),
+            ("openai:gpt-5.2@off".to_string(), ThinkingLevel::Off)
         );
     }
 

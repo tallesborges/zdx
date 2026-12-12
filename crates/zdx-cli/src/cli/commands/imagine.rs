@@ -61,6 +61,7 @@ impl ImagineRunOptions<'_> {
 
 pub async fn run(options: ImagineRunOptions<'_>) -> Result<()> {
     let model_input = options.model_override.unwrap_or(DEFAULT_IMAGINE_MODEL);
+    zdx_engine::models::reject_removed_fast_modifier(model_input).map_err(anyhow::Error::msg)?;
     let provider_selection = resolve_provider(model_input);
 
     let images_api_flags = options.images_api_flags();
@@ -276,8 +277,8 @@ fn validate_codex_image_options(
             selection.model
         );
     }
-    if selection.thinking.is_some() || selection.fast {
-        bail!("OpenAI Codex image generation takes no @thinking or @fast modifier");
+    if selection.thinking.is_some() {
+        bail!("OpenAI Codex image generation takes no @thinking modifier");
     }
     if options.aspect.is_some() || options.size.is_some() {
         bail!(
@@ -294,9 +295,9 @@ async fn generate_openai_images(
     if options.aspect.is_some() {
         bail!("OpenAI image generation does not support --aspect; use --size instead");
     }
-    if selection.thinking.is_some() || selection.fast {
+    if selection.thinking.is_some() {
         bail!(
-            "OpenAI Images API models take no @thinking or @fast modifier; use --complexity and --quality instead"
+            "OpenAI Images API models take no @thinking modifier; use --complexity and --quality instead"
         );
     }
 

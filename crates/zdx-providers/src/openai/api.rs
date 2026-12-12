@@ -19,7 +19,6 @@ pub struct OpenAIConfig {
     pub reasoning_effort: Option<String>,
     pub text_verbosity: Option<TextVerbosity>,
     pub prompt_cache_key: Option<String>,
-    pub service_tier: Option<String>,
     /// Extra headers sent with every HTTP request (e.g. proxy routing headers).
     pub extra_headers: HeaderMap,
 }
@@ -46,7 +45,6 @@ impl OpenAIConfig {
         reasoning_effort: Option<String>,
         text_verbosity: Option<TextVerbosity>,
         prompt_cache_key: Option<String>,
-        service_tier: Option<String>,
     ) -> Result<Self> {
         let api_key = ProviderKind::OpenAI.resolve_api_key(config_api_key)?;
         let base_url = ProviderKind::OpenAI.resolve_base_url(config_base_url)?;
@@ -59,7 +57,6 @@ impl OpenAIConfig {
             reasoning_effort,
             text_verbosity,
             prompt_cache_key,
-            service_tier,
             extra_headers: HeaderMap::new(),
         })
     }
@@ -133,7 +130,6 @@ fn responses_config(config: &OpenAIConfig) -> ResponsesConfig {
         parallel_tool_calls: Some(true),
         tool_choice: Some("auto".to_string()),
         truncation: None, // Default: "disabled" - fail if context exceeded
-        service_tier: config.service_tier.clone(),
         reasoning_origin: reasoning_origin(config),
     }
 }
@@ -171,7 +167,6 @@ pub fn build(
         super::responses_reasoning_effort(ctx.thinking_level, ctx.model).map(str::to_owned),
         ctx.text_verbosity.or(ctx.provider_text_verbosity),
         ctx.cache_key.clone(),
-        ctx.service_tier.clone(),
     )?)))
 }
 
@@ -188,7 +183,6 @@ mod tests {
             reasoning_effort: Some("medium".to_string()),
             text_verbosity: None,
             prompt_cache_key: Some("thread-a".to_string()),
-            service_tier: None,
             extra_headers: HeaderMap::new(),
         }
     }
@@ -238,6 +232,7 @@ mod tests {
 
                 assert_eq!(body["reasoning"]["context"], "all_turns", "{model}");
                 assert_eq!(body["store"], false);
+                assert!(body.get("service_tier").is_none(), "{model}");
                 assert_eq!(body["include"][0], "reasoning.encrypted_content");
                 assert_eq!(reasoning_items(&body), 1, "{model}");
             }
@@ -300,7 +295,6 @@ mod tests {
             reasoning_effort: None,
             text_verbosity: None,
             prompt_cache_key: None,
-            service_tier: None,
             extra_headers: HeaderMap::new(),
         };
 

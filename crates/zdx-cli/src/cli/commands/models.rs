@@ -226,7 +226,6 @@ pub fn list(
             .map(|m| {
                 serde_json::json!({
                     "id": m.qualified_id(),
-                    "fast_id": zdx_engine::models::fast_variant(&m.qualified_id()),
                     "provider": m.provider,
                     "subscription": is_subscription_provider(m.provider),
                     "model": m.id,
@@ -249,22 +248,13 @@ pub fn list(
 
     let width = models
         .iter()
-        .map(|m| {
-            let id = m.qualified_id();
-            zdx_engine::models::fast_variant(&id).map_or(id.len(), |fast| fast.len())
-        })
+        .map(|m| m.qualified_id().len())
         .max()
         .unwrap_or(0);
 
     for m in &models {
         let full_id = m.qualified_id();
         println!("{full_id:<width$}  {}", m.display_name);
-        if let Some(fast_id) = zdx_engine::models::fast_variant(&full_id) {
-            println!(
-                "{fast_id:<width$}  {} (priority tier, 2× cost)",
-                m.display_name
-            );
-        }
     }
 
     Ok(())

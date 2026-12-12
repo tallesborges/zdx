@@ -859,7 +859,46 @@ impl UnknownModeError {
     /// Whether `err`, or any error it wraps, is an [`UnknownModeError`].
     #[must_use]
     pub fn is_in(err: &anyhow::Error) -> bool {
-        err.chain().any(<dyn std::error::Error>::is::<Self>)
+        err.chain().any(|cause| {
+            cause.is::<Self>()
+                || matches!(
+                    cause.downcast_ref::<ModelSelectionError>(),
+                    Some(ModelSelectionError::UnknownMode(_))
+                )
+        })
+    }
+}
+
+/// Why an explicit model selection was refused; the config is unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSelectionError {
+    UnknownMode(UnknownModeError),
+    /// The selection, or the primary of the mode it names, carries the
+    /// removed `@fast` modifier. The message names the spec to use.
+    RemovedFastModifier(String),
+}
+
+impl std::fmt::Display for ModelSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownMode(err) => err.fmt(f),
+            Self::RemovedFastModifier(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ModelSelectionError {}
+
+impl ModelSelectionError {
+    /// Whether `err`, or any error it wraps, refuses the removed `@fast`.
+    #[must_use]
+    pub fn is_removed_fast_in(err: &anyhow::Error) -> bool {
+        err.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<Self>(),
+                Some(Self::RemovedFastModifier(_))
+            )
+        })
     }
 }
 
@@ -1078,7 +1117,7 @@ impl Config {
     /// selection can be persisted as the reference; an unknown mode is logged
     /// and leaves the current selection in place.
     pub fn apply_model_spec(&mut self, model: &str) {
-        if let Err(err) = self.apply_model_selection(model) {
+        if let Err(err) = self.apply_stored_selection(model) {
             tracing::warn!(err = %err, "keeping the current model");
         }
     }
@@ -1089,9 +1128,24 @@ impl Config {
     /// never silently runs some other model (and so another account).
     ///
     /// # Errors
-    /// Returns [`UnknownModeError`] when the reference names no configured
-    /// mode; the config is left unchanged then.
-    pub fn apply_model_selection(&mut self, model: &str) -> Result<(), UnknownModeError> {
+    /// Returns [`ModelSelectionError`] when the reference names no configured
+    /// mode, or when the selection (or the named mode's primary) carries the
+    /// removed `@fast` modifier; the config is left unchanged then.
+    pub fn apply_model_selection(&mut self, model: &str) -> Result<(), ModelSelectionError> {
+        let spec = match self.find_mode(model) {
+            Some(Ok(mode)) => mode.primary.as_str(),
+            _ => model,
+        };
+        crate::models::reject_removed_fast_modifier(spec)
+            .map_err(ModelSelectionError::RemovedFastModifier)?;
+        self.apply_stored_selection(model)
+            .map_err(ModelSelectionError::UnknownMode)
+    }
+
+    /// [`Self::apply_model_selection`] for a selection already stored (a
+    /// thread's override, a lenient runtime spec): an old `@fast` spec is
+    /// applied as written, and the turn that would send it refuses it.
+    fn apply_stored_selection(&mut self, model: &str) -> Result<(), UnknownModeError> {
         match self.apply_mode_ref(model) {
             Some(Ok(())) => Ok(()),
             Some(Err(_)) => Err(self.unknown_mode(model)),
@@ -1218,7 +1272,7 @@ impl Config {
         thinking_override: Option<ThinkingLevel>,
     ) -> Result<(), UnknownModeError> {
         if let Some(model) = model_override {
-            self.apply_model_selection(model)?;
+            self.apply_stored_selection(model)?;
         }
         if let Some(level) = thinking_override {
             self.model = crate::models::format_model_thinking(&self.model, level);
@@ -3890,14 +3944,14 @@ language = "pt"
                 ThinkingLevel::Off,
             ),
             (
-                "openai-codex@work:gpt-6-astra@fast@HIGH",
-                "openai-codex@work:gpt-6-astra@high@fast",
+                "openai-codex@work:gpt-6-astra@HIGH",
+                "openai-codex@work:gpt-6-astra@high",
                 ThinkingLevel::High,
             ),
             ("claude-cli:opus", "claude-cli:opus", ThinkingLevel::Off),
             (
-                "openai-codex@work:gpt-6-astra@fast",
-                "openai-codex@work:gpt-6-astra@fast",
+                "openai-codex@work:gpt-6-astra",
+                "openai-codex@work:gpt-6-astra",
                 ThinkingLevel::Off,
             ),
         ] {
@@ -3923,10 +3977,10 @@ language = "pt"
         let path = dir.path().join("config.toml");
         for operation in 0..6 {
             fs::write(&path,
-                "model = \"openai-codex@work:gpt-6-astra@high@fast\"\n\n[subagents.overrides.explorer]\nmodel = \"gemini:flash@low\"\n"
+                "model = \"openai-codex@work:gpt-6-astra@high\"\n\n[subagents.overrides.explorer]\nmodel = \"gemini:flash@low\"\n"
             ).unwrap();
             match operation {
-                0 => Config::save_model_field_to(&path, "title_model", "helper@fast@low"),
+                0 => Config::save_model_field_to(&path, "title_model", "helper@low"),
                 1 => Config::save_model_field_to(&path, "speech.model", "tts"),
                 2 => Config::save_model_modes_to(
                     &path,
@@ -3948,10 +4002,10 @@ language = "pt"
             let document: toml::Value = toml::from_str(&contents).unwrap();
             assert!(document.get("thinking_level").is_none());
             let config = Config::load_from(&path).unwrap();
-            assert_eq!(config.model, "openai-codex@work:gpt-6-astra@high@fast");
+            assert_eq!(config.model, "openai-codex@work:gpt-6-astra@high");
             assert_eq!(config.thinking_level, ThinkingLevel::High);
             if operation == 0 {
-                assert_eq!(config.title_model, "helper@fast@low");
+                assert_eq!(config.title_model, "helper@low");
             }
         }
     }
@@ -4130,12 +4184,7 @@ language = "pt"
             ("openai-codex:gpt-6-astra@high", ThinkingLevel::High),
             ("openai-codex:gpt-6-astra@off", ThinkingLevel::Off),
             ("openai-codex:gpt-6-astra", ThinkingLevel::Off),
-            ("openai-codex:gpt-6-astra@fast", ThinkingLevel::Off),
-            ("openai-codex:gpt-6-astra@fast@high", ThinkingLevel::High),
-            (
-                "openai-codex@work:gpt-6-astra@high@fast",
-                ThinkingLevel::High,
-            ),
+            ("openai-codex@work:gpt-6-astra@high", ThinkingLevel::High),
         ] {
             let contents = format!("model = {model:?}\n");
             fs::write(&path, &contents).unwrap();
@@ -4236,11 +4285,8 @@ primary = "anthropic:claude-opus-4-6"
             ("claude-cli:opus@high", ThinkingLevel::High),
             ("claude-cli:opus@off", ThinkingLevel::Off),
             ("claude-cli:opus", ThinkingLevel::Off),
-            (
-                "openai-codex@work:gpt-6-astra@fast@high",
-                ThinkingLevel::High,
-            ),
-            ("openai-codex@work:gpt-6-astra@fast", ThinkingLevel::Off),
+            ("openai-codex@work:gpt-6-astra@high", ThinkingLevel::High),
+            ("openai-codex@work:gpt-6-astra", ThinkingLevel::Off),
         ] {
             let contents = format!("model_modes = [{{ name = \"test\", primary = {model:?} }}]\n");
             fs::write(&path, &contents).unwrap();
@@ -4418,7 +4464,11 @@ primary = "anthropic:claude-opus-4-6"
         config.apply_model_spec("mode:nope");
         assert_eq!(config.model, "base:model@medium");
         assert_eq!(config.model_mode, None);
-        let err = config.apply_model_selection(" mode:nope ").unwrap_err();
+        let ModelSelectionError::UnknownMode(err) =
+            config.apply_model_selection(" mode:nope ").unwrap_err()
+        else {
+            panic!("an unknown mode");
+        };
         assert_eq!(err.selection, "mode:nope");
         assert_eq!(err.configured, vec!["fast".to_string()]);
         assert!(err.to_string().contains("configured: fast"), "{err}");
@@ -4442,6 +4492,41 @@ primary = "anthropic:claude-opus-4-6"
         config.apply_model_spec("other:model");
         assert_eq!(config.model_mode, None);
         assert_eq!(config.model_selection(), "other:model@low");
+    }
+
+    /// An explicit selection with the removed `@fast`, or a mode whose
+    /// primary has it, is refused and changes nothing; a stored thread
+    /// override is applied as written (the turn refuses it), never rewritten.
+    #[test]
+    fn apply_model_selection_refuses_the_removed_fast_modifier() {
+        let mut config = Config {
+            model: "base:model@medium".to_string(),
+            thinking_level: ThinkingLevel::Medium,
+            model_modes: vec![ModelMode {
+                name: "old".to_string(),
+                description: String::new(),
+                primary: "quick:model@low@fast".to_string(),
+                alternatives: Vec::new(),
+                thinking: ThinkingLevel::Low,
+            }],
+            ..Default::default()
+        };
+        for (selection, fix) in [
+            ("openai:gpt-6@high@fast", "use `openai:gpt-6@high`"),
+            ("mode:old", "use `quick:model@low`"),
+        ] {
+            let err = config.apply_model_selection(selection).unwrap_err();
+            assert!(
+                matches!(&err, ModelSelectionError::RemovedFastModifier(m) if m.contains(fix)),
+                "{err}"
+            );
+            assert_eq!(config.model_selection(), "base:model@medium");
+        }
+
+        config
+            .apply_thread_model_override(Some("openai:gpt-6@fast"), None)
+            .unwrap();
+        assert_eq!(config.model, "openai:gpt-6@fast@medium");
     }
 
     /// A mode primary must name a model; a reference there cannot resolve.
@@ -4492,19 +4577,19 @@ text_verbosity = "low"
 
         fs::write(
             &config_path,
-            "model = \"claude-cli:opus@low@fast\"\nmax_tokens = 4096\n",
+            "model = \"claude-cli:opus@low\"\nmax_tokens = 4096\n",
         )
         .unwrap();
 
         Config::save_model_field_to(
             &config_path,
             "model",
-            &crate::models::format_model_thinking("claude-cli:opus@low@fast", ThinkingLevel::High),
+            &crate::models::format_model_thinking("claude-cli:opus@low", ThinkingLevel::High),
         )
         .unwrap();
 
         let config = Config::load_from(&config_path).unwrap();
-        assert_eq!(config.model, "claude-cli:opus@high@fast");
+        assert_eq!(config.model, "claude-cli:opus@high");
         assert_eq!(config.thinking_level, ThinkingLevel::High);
         assert_eq!(config.max_tokens, Some(4096));
 
@@ -4528,10 +4613,10 @@ text_verbosity = "low"
             ),
             (Some("claude-cli:claude-opus-5"), None),
             (
-                Some("openai-codex@work:gpt-6-astra@fast@high"),
+                Some("openai-codex@work:gpt-6-astra@high"),
                 Some(ThinkingLevel::High),
             ),
-            (Some("openai-codex:gpt-6-astra@fast"), None),
+            (Some("openai-codex:gpt-6-astra"), None),
             (None, None),
         ] {
             let mut fields = Vec::new();
@@ -4676,7 +4761,7 @@ max_tokens = 4096
             Config::save_subagent_override_to(
                 &path,
                 "explorer",
-                "openai-codex@work:gpt-6-astra@fast@high",
+                "openai-codex@work:gpt-6-astra@high",
                 ThinkingLevel::Off,
             )
             .unwrap();
@@ -4693,7 +4778,7 @@ max_tokens = 4096
             let explorer = &config.subagents.overrides["explorer"];
             assert_eq!(
                 explorer.model.as_deref(),
-                Some("openai-codex@work:gpt-6-astra@off@fast")
+                Some("openai-codex@work:gpt-6-astra@off")
             );
             assert_eq!(explorer.thinking_level, Some(ThinkingLevel::Off));
             assert_eq!(
@@ -4729,7 +4814,7 @@ max_tokens = 4096
                 ModelMode {
                     name: "fast".into(),
                     description: "quick checks".into(),
-                    primary: "openai-codex@work:gpt-6-astra@fast@high".into(),
+                    primary: "openai-codex@work:gpt-6-astra@high".into(),
                     alternatives: vec!["gemini:flash".into()],
                     thinking: ThinkingLevel::Low,
                 },
@@ -4753,7 +4838,7 @@ max_tokens = 4096
         assert_eq!(cfg.model_modes[1].thinking, ThinkingLevel::High);
         assert_eq!(
             cfg.model_modes[0].primary,
-            "openai-codex@work:gpt-6-astra@low@fast"
+            "openai-codex@work:gpt-6-astra@low"
         );
         assert_eq!(
             cfg.model_modes[0].alternatives,
