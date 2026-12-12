@@ -83,27 +83,12 @@ Know-how from earlier artifacts. Use what helps; none of it is required.
 - Choose a look that fits the task and the product it shows, and keep it legible: readable body size, enough contrast, a legend when color carries meaning. CSS variables keep a theme consistent; if the page supports light and dark mode, check contrast in both.
 - Some looks read as generic when they appear without a reason: purple-blue gradients, glow, emoji as bullets, the same card around every block, a large hero that pushes the content down. Use one when the content calls for it.
 
-### SVG diagrams
+### Diagrams and charts
 
-- `width="100%"` scales the whole SVG, labels included, by (rendered width / viewBox width). A 360 px phone with normal margins renders a figure about 328 px wide, so a 680-wide viewBox turns 14 px labels into about 7 px. Past artifacts often had this problem.
-- Labels stay at about 11 px or more when the viewBox width is at most about 28 times the smallest label size. Other options: split a wide diagram into an overview and parts, or give it a horizontal scroll box with a minimum width. On desktop the same scaling makes labels large; cap the figure width or place figures side by side.
-- For zoom, per-figure controls that change the SVG width inside its own scroll box work better than scaling the whole page.
-- SVG text does not wrap. Size each box from its longest label (about 0.6 times the font size per character for sans text, more for symbols) and break lines with `tspan`. Too many boxes in one row get cramped on a phone; wrap them into rows or split the diagram.
-- Connector paths need `fill="none"`, or they render as filled shapes. Lines that stop at box edges, and arrows routed around other boxes, read cleanly. Label an arrow when its meaning is not obvious from its ends. One arrow marker with `stroke="context-stroke"` takes the color of each line that uses it.
-- On a transparent SVG, the page background decides text contrast. Set the wrapper background and check contrast in both themes.
-- Reference diagrams (boxes, labels, containment) help the reader point at parts. Intuition diagrams (a spatial picture of the mechanism) help the reader feel how it works. A page can use both, intuition first.
-- Cycles drawn as rings tend to collide with their own labels; a stepper, or a line with a return arrow, often reads better.
-- One SVG per figure, with `role="img"` and a `<title>`, keeps each figure easy to caption and annotate.
+Two references in this skill's folder hold the craft for figures. Read the one you need before you build that kind of figure, not after:
 
-### Charts
-
-- Choose the form before the colors. A single number can be a large figure, one ratio a meter, a few exact values a table; a chart earns its place when the shape of the data matters.
-- Draw to scale and show units. One y-axis per chart; two axes on one chart invite false comparisons.
-- Color the series that matters and keep the rest gray. A color stays with its entity when a filter or view changes.
-- Sequential data: one hue from light to dark. Diverging data: two hues with a neutral middle.
-- Round displayed numbers to what the reader needs.
-- Tooltips can add detail, but every value should be reachable without hover.
-- Hand-written SVG suits small charts. A charting library helps when it saves real work (many points, interaction).
+- `references/diagrams.md` before you draw any diagram: a flow, an architecture, a state machine, a before/after, or an option comparison.
+- `references/charts.md` before you build any chart, stat tile, meter, KPI row, table of figures, or dashboard, by hand or with a library.
 
 ### Prototypes and mockups
 
