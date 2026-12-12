@@ -139,6 +139,23 @@ input_images = true
 output_limit = 128000
 
 [[model]]
+id = "openai:gpt-6.3-astra"
+provider = "openai"
+display_name = "GPT-6.3 Astra"
+context_limit = 1050000
+
+[model.pricing]
+input = 8.0
+output = 40.0
+cache_read = 0.4
+cache_write = 10.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 128000
+
+[[model]]
 id = "openai:gpt-6.2-astra"
 provider = "openai"
 display_name = "GPT-6.2 Astra"
@@ -267,6 +284,23 @@ context_limit = 400000
 input = 0.2
 output = 1.25
 cache_read = 0.02
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 128000
+
+[[model]]
+id = "gpt-6.3-astra"
+provider = "openai-codex"
+display_name = "GPT-6.3 Astra"
+context_limit = 872000
+
+[model.pricing]
+input = 0.0
+output = 0.0
+cache_read = 0.0
 cache_write = 0.0
 
 [model.capabilities]

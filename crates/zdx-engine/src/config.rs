@@ -2500,6 +2500,7 @@ fn default_openai_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
         models: vec![
+            "gpt-6.3-astra".to_string(),
             "gpt-6.2-astra".to_string(),
             "gpt-6.2-sol".to_string(),
             "gpt-6-astra".to_string(),
@@ -2517,6 +2518,7 @@ fn default_openai_codex_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
         models: vec![
+            "gpt-6.3-astra".to_string(),
             "gpt-6.2-astra".to_string(),
             "gpt-6.2-sol".to_string(),
             "gpt-6-astra".to_string(),

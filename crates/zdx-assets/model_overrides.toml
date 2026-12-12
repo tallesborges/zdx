@@ -380,7 +380,12 @@ input_images = true
 # openai/codex@177c406). Codex records have bare ids, so these entries match
 # only the Codex provider. Not confirmed with a request at the limit; the
 # largest accepted input seen in ZDX usage records is 830,597 tokens.
-# Checked 2026-11-23.
+# Checked 2026-11-23. `gpt-6.3-astra` has the same cap (Codex catalog, checked
+# 2026-12-11).
+[[override]]
+id = "gpt-6.3-astra"
+context_limit = 872000
+
 [[override]]
 id = "gpt-6.2-astra"
 context_limit = 872000
