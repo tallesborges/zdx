@@ -1713,7 +1713,7 @@ mod tests {
             !orchestrator.contains("openai:mini@low"),
             "alternatives stay in config, out of the prompt"
         );
-        assert!(orchestrator.contains("Workers inherit their project's model"));
+        assert!(orchestrator.contains("workers inherit their project's model: omit `model`"));
 
         // Ids come from the `list_models` tool, not from a registry dump in the
         // prompt: home-base turns have no shell, and the prompt stays small.
