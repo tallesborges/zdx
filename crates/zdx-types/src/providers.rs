@@ -59,6 +59,12 @@ pub struct ProviderError {
     /// can map the provider's own item index back to a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_index: Option<usize>,
+    /// Index, in `ChatMessage::image_positions` of message `message_index`,
+    /// of the image this error is about. Set only when the provider error
+    /// pins one image (for example `input[n].content[m]`) and the provider
+    /// code maps it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_index: Option<usize>,
 }
 
 /// Substrings used by `ProviderError::is_retryable` to classify transient failures.
@@ -153,6 +159,7 @@ impl ProviderError {
             message: message.into(),
             details: None,
             message_index: None,
+            image_index: None,
         }
     }
 
@@ -173,6 +180,7 @@ impl ProviderError {
             message,
             details,
             message_index: None,
+            image_index: None,
         }
     }
 
@@ -200,6 +208,7 @@ impl ProviderError {
             message: format!("{error_type}: {message}"),
             details: None,
             message_index: None,
+            image_index: None,
         }
     }
 

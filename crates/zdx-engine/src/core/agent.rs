@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
+use zdx_types::ImagePosition;
 
 use crate::config::{Config, CustomProviderApi, TextVerbosity, ThinkingLevel};
 use crate::core::events::{AgentEvent, ErrorKind, NoticeKind, ToolOutput, TurnStatus};
@@ -1067,56 +1068,83 @@ fn tool_result_image_path(result: &ToolResult) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Replaces every image in one message with omitted-image text, returning
-/// true when anything was replaced. Covers inline user images and images
-/// carried inside tool results (the `Read` path).
-fn strip_images_from_message(message: &mut ChatMessage) -> bool {
+/// Replaces the image at `position` in one message with omitted-image text,
+/// returning true when an image was replaced. Covers inline user images and
+/// images carried inside tool results (the `Read` path).
+fn strip_image_at(message: &mut ChatMessage, position: ImagePosition) -> bool {
     let MessageContent::Blocks(blocks) = &mut message.content else {
         return false;
     };
-    let mut stripped = false;
-    for block in blocks.iter_mut() {
-        match block {
-            ChatContentBlock::Image { .. } => {
+    match position {
+        ImagePosition::Block(index) => match blocks.get_mut(index) {
+            Some(block @ ChatContentBlock::Image { .. }) => {
                 *block = ChatContentBlock::text(omitted_invalid_image_text(None));
-                stripped = true;
+                true
             }
-            ChatContentBlock::ToolResult(result) => {
-                let path = tool_result_image_path(result);
-                let ToolResultContent::Blocks(inner) = &mut result.content else {
-                    continue;
-                };
-                for inner_block in inner.iter_mut() {
-                    if matches!(inner_block, ToolResultBlock::Image { .. }) {
-                        *inner_block = ToolResultBlock::Text {
-                            text: omitted_invalid_image_text(path.as_deref()),
-                        };
-                        stripped = true;
-                    }
+            _ => false,
+        },
+        ImagePosition::ToolResult { block, inner } => {
+            let Some(ChatContentBlock::ToolResult(result)) = blocks.get_mut(block) else {
+                return false;
+            };
+            let path = tool_result_image_path(result);
+            let ToolResultContent::Blocks(parts) = &mut result.content else {
+                return false;
+            };
+            match parts.get_mut(inner) {
+                Some(part @ ToolResultBlock::Image { .. }) => {
+                    *part = ToolResultBlock::Text {
+                        text: omitted_invalid_image_text(path.as_deref()),
+                    };
+                    true
                 }
+                _ => false,
             }
-            _ => {}
         }
     }
-    stripped
 }
 
 /// Strips the image a provider rejected as invalid from live history.
 ///
-/// Targets the message the error names (`ProviderError::message_index`, set
-/// by the provider code that can map its wire index to a message). Without
-/// one, or when that message holds no image, it strips the newest message
-/// that has an image: earlier images were accepted by the requests before
-/// this one. Other messages keep their images. Returns true when an image
+/// The message is the one the error names (`ProviderError::message_index`,
+/// set by the provider code that can map its wire index to a message). Without
+/// one, or when that message holds no image, it is the newest message that
+/// has an image: earlier images were accepted by the requests before this
+/// one. In that message it strips the image the error pins
+/// (`ProviderError::image_index`), or the only image. When the message holds
+/// several images and the error does not pin one, it strips nothing: a guess
+/// could drop a good image and keep the bad one. Returns true when an image
 /// was actually replaced.
 fn strip_invalid_images(messages: &mut [ChatMessage], err: &ProviderError) -> bool {
-    if let Some(index) = err.message_index
-        && let Some(message) = messages.get_mut(index)
-        && strip_images_from_message(message)
-    {
-        return true;
+    let named = err.message_index.filter(|&index| {
+        messages
+            .get(index)
+            .is_some_and(|m| !m.image_positions().is_empty())
+    });
+    let Some(index) = named.or_else(|| {
+        messages
+            .iter()
+            .rposition(|m| !m.image_positions().is_empty())
+    }) else {
+        return false;
+    };
+    let positions = messages[index].image_positions();
+    let pinned = named
+        .and(err.image_index)
+        .and_then(|image| positions.get(image));
+    let target = pinned.or(match positions.as_slice() {
+        [only] => Some(only),
+        _ => None,
+    });
+    if let Some(&position) = target {
+        return strip_image_at(&mut messages[index], position);
     }
-    messages.iter_mut().rev().any(strip_images_from_message)
+    tracing::warn!(
+        message_index = index,
+        images = positions.len(),
+        "provider rejected an image without naming which; keeping every image"
+    );
+    false
 }
 
 /// Tools whose successful result proves this turn started or reached work in
@@ -6054,6 +6082,113 @@ mod tests {
                 text: "[image omitted: invalid image data at /tmp/menu-crop.png]".to_string()
             }
         );
+    }
+
+    fn image_block(data: &str) -> ChatContentBlock {
+        ChatContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: data.to_string(),
+        }
+    }
+
+    /// A user message with two inline images and a tool result with one.
+    fn many_images_message() -> ChatMessage {
+        ChatMessage {
+            role: "user".to_string(),
+            phase: None,
+            context: None,
+            context_key: None,
+            content: MessageContent::Blocks(vec![
+                ChatContentBlock::text("compare"),
+                image_block("GOOD"),
+                image_block("BAD"),
+                ChatContentBlock::ToolResult(ToolResult {
+                    tool_use_id: "tool-1".to_string(),
+                    content: ToolResultContent::Blocks(vec![
+                        ToolResultBlock::Text {
+                            text: r#"{"ok":true,"data":{"file_path":"/tmp/shot.png"}}"#.to_string(),
+                        },
+                        ToolResultBlock::Image {
+                            mime_type: "image/png".to_string(),
+                            data: "TOOL".to_string(),
+                        },
+                    ]),
+                    is_error: false,
+                }),
+            ]),
+        }
+    }
+
+    fn rejection(message_index: Option<usize>, image_index: Option<usize>) -> ProviderError {
+        let mut err = ProviderError::http_status(
+            400,
+            r#"{"error":{"message":"invalid image data at input[1].content[2]"}}"#,
+        );
+        err.message_index = message_index;
+        err.image_index = image_index;
+        err
+    }
+
+    /// The image the provider pinned is the only one replaced; its siblings
+    /// in the same message, inline or inside a tool result, keep their bytes.
+    #[test]
+    fn strip_invalid_images_replaces_only_the_pinned_image() {
+        let mut messages = vec![many_images_message()];
+        assert!(strip_invalid_images(
+            &mut messages,
+            &rejection(Some(0), Some(1))
+        ));
+        let MessageContent::Blocks(blocks) = &messages[0].content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(blocks[1], image_block("GOOD"));
+        assert_eq!(
+            blocks[2],
+            ChatContentBlock::text("[image omitted: invalid image data]")
+        );
+        assert_eq!(messages[0].image_positions().len(), 2);
+
+        let mut messages = vec![many_images_message()];
+        assert!(strip_invalid_images(
+            &mut messages,
+            &rejection(Some(0), Some(2))
+        ));
+        let MessageContent::Blocks(blocks) = &messages[0].content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(blocks[1], image_block("GOOD"));
+        assert_eq!(blocks[2], image_block("BAD"));
+        let ChatContentBlock::ToolResult(result) = &blocks[3] else {
+            panic!("expected tool result");
+        };
+        let ToolResultContent::Blocks(inner) = &result.content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(
+            inner[1],
+            ToolResultBlock::Text {
+                text: "[image omitted: invalid image data at /tmp/shot.png]".to_string()
+            }
+        );
+    }
+
+    /// When the target message holds several images and the error does not
+    /// pin one, nothing is replaced: the error surfaces instead of a retry
+    /// that could drop a good image and resend the bad one. An image index
+    /// without a resolved message is not trusted either.
+    #[test]
+    fn strip_invalid_images_keeps_every_image_when_the_target_is_ambiguous() {
+        let original = vec![ChatMessage::user("earlier"), many_images_message()];
+        for err in [
+            rejection(Some(1), None),
+            rejection(None, None),
+            rejection(None, Some(1)),
+            rejection(Some(1), Some(7)),
+        ] {
+            let mut messages = original.clone();
+            assert!(!strip_invalid_images(&mut messages, &err), "{err:?}");
+            assert_eq!(messages, original);
+        }
     }
 
     #[tokio::test]
