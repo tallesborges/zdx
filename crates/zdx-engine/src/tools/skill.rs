@@ -1316,11 +1316,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_long_skill_md_loads_in_pages_that_continue() {
+        use std::fmt::Write as _;
         let fx = Fixture::new();
         let dir = fx.add_skill("long");
         let mut body = String::from("---\nname: long\ndescription: Long skill.\n---\n");
         for n in 0..428 {
-            body.push_str(&format!("line {n:04} {}\n", "x".repeat(125)));
+            writeln!(body, "line {n:04} {}", "x".repeat(125)).unwrap();
         }
         assert!(body.len() > 56 * 1024 && body.len() < 60 * 1024);
         fs::write(dir.join("SKILL.md"), &body).unwrap();
