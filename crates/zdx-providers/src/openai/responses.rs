@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use reqwest::header::HeaderMap;
-use zdx_types::{ImagePosition, ToolDefinition};
+use zdx_types::{ImagePosition, RequestPointer, ToolDefinition};
 
 pub use super::responses_sse::ResponsesSseParser;
 pub use super::responses_types::{
@@ -124,7 +124,7 @@ pub async fn send_responses_stream_named(
 
     let response = crate::shared::check_response_status(provider, response)
         .await
-        .map_err(|err| with_rejected_message_index(err, &sources))?;
+        .map_err(|err| with_request_pointer(err, &sources))?;
 
     let byte_stream = wrap_stream(trace, response.bytes_stream());
     let event_stream = ResponsesSseParser::new(byte_stream, config.model.clone())
@@ -302,25 +302,30 @@ fn build_input_with_sources(
     (input, sources)
 }
 
-/// Adds, to a rejection that names an input item (`input[<n>]`), the index of
-/// the message that item was built from, and, when the rejection pins one
-/// image (`input[<n>].content[<m>]`, or an item that carries only one image),
-/// the index of that image in the message. The engine strips a rejected image
-/// from history, so it needs the message and image, not wire positions.
-fn with_rejected_message_index(err: anyhow::Error, sources: &InputSources) -> anyhow::Error {
+/// Adds, to a rejection that names an input position (`input[<n>]` or
+/// `input[<n>].content[<m>]`), that position mapped back to history: the
+/// message and image it names, or `RequestPointer::Other` when it does not
+/// name exactly one image. The engine strips a rejected image from history,
+/// so it needs the message and image, not wire positions.
+fn with_request_pointer(err: anyhow::Error, sources: &InputSources) -> anyhow::Error {
     match err.downcast::<ProviderError>() {
         Ok(mut err) => {
-            let named = named_input_position(&err);
-            err.message_index = named
-                .and_then(|(item, _)| sources.messages.get(item).copied())
-                .flatten();
-            err.image_index = named
-                .filter(|_| err.message_index.is_some())
-                .and_then(|(item, part)| rejected_image(sources, item, part));
+            err.request_pointer =
+                named_input_position(&err).map(|(item, part)| resolve_pointer(sources, item, part));
             err.into()
         }
         Err(err) => err,
     }
+}
+
+/// Maps a wire position to the one image it names.
+fn resolve_pointer(sources: &InputSources, item: usize, part: Option<usize>) -> RequestPointer {
+    let Some(Some(message)) = sources.messages.get(item).copied() else {
+        return RequestPointer::Other;
+    };
+    rejected_image(sources, item, part).map_or(RequestPointer::Other, |image| {
+        RequestPointer::Image { message, image }
+    })
 }
 
 /// The image of item `item` a rejection names: the one at content part
@@ -869,6 +874,10 @@ mod tests {
         );
     }
 
+    fn image(message: usize, image: usize) -> RequestPointer {
+        RequestPointer::Image { message, image }
+    }
+
     fn image_block() -> zdx_types::ToolResultBlock {
         zdx_types::ToolResultBlock::Image {
             mime_type: "image/png".to_string(),
@@ -922,28 +931,30 @@ mod tests {
 
         let reject = |body: &str| {
             let err: anyhow::Error = ProviderError::http_status(400, body).into();
-            let err = with_rejected_message_index(err, &sources)
+            let err = with_request_pointer(err, &sources)
                 .downcast::<ProviderError>()
                 .unwrap();
-            (err.message_index, err.image_index)
+            err.request_pointer
         };
         let named = r#"{"error":{"message":"invalid image data at input[5].content[0]"}}"#;
-        assert_eq!(reject(named), (Some(2), Some(0)));
+        assert_eq!(reject(named), Some(image(2, 0)));
         let system = r#"{"error":{"message":"Invalid value at input[0]"}}"#;
-        assert_eq!(reject(system), (None, None));
+        assert_eq!(reject(system), Some(RequestPointer::Other));
         let out_of_range = r#"{"error":{"message":"invalid image data at input[9]"}}"#;
-        assert_eq!(reject(out_of_range), (None, None));
-        assert_eq!(reject("invalid image data"), (None, None));
+        assert_eq!(reject(out_of_range), Some(RequestPointer::Other));
+        let call = r#"{"error":{"message":"invalid image data at input[3]"}}"#;
+        assert_eq!(reject(call), Some(RequestPointer::Other));
+        assert_eq!(reject("invalid image data"), None);
     }
 
     /// `input[n].content[m]` is a wire position: the system prompt shifts
     /// items, a tool result splits a user message into several items, and a
     /// part index counts text parts too. Each wire image maps back to its
     /// index in the message's image list, so only the rejected one is named.
-    /// An item with several images and no part named stays ambiguous.
+    /// A position that is not exactly one image is `Other`, never a guess.
     #[test]
     fn rejected_image_part_is_mapped_through_wire_offsets() {
-        let image = |data: &str| ChatContentBlock::Image {
+        let inline = |data: &str| ChatContentBlock::Image {
             mime_type: "image/png".to_string(),
             data: data.to_string(),
         };
@@ -956,8 +967,8 @@ mod tests {
                 context_key: None,
                 content: MessageContent::Blocks(vec![
                     ChatContentBlock::text("compare"),
-                    image("A"),
-                    image("B"),
+                    inline("A"),
+                    inline("B"),
                     ChatContentBlock::ToolResult(zdx_types::ToolResult {
                         tool_use_id: "call_1|fc_1".to_string(),
                         content: zdx_types::ToolResultContent::Blocks(vec![
@@ -969,7 +980,7 @@ mod tests {
                         is_error: false,
                     }),
                     ChatContentBlock::text("and"),
-                    image("C"),
+                    inline("C"),
                 ]),
             },
         ];
@@ -981,58 +992,52 @@ mod tests {
             "developer, user, user[text, A, B], output, user[tool image], user[text, C]"
         );
         assert_eq!(input.len(), sources.messages.len());
-        assert_eq!(
-            sources.images,
-            [
-                WireImage {
-                    item: 2,
-                    part: 1,
-                    image: 0
-                },
-                WireImage {
-                    item: 2,
-                    part: 2,
-                    image: 1
-                },
-                WireImage {
-                    item: 4,
-                    part: 0,
-                    image: 2
-                },
-                WireImage {
-                    item: 5,
-                    part: 1,
-                    image: 3
-                },
-            ]
-        );
+        let wire: Vec<_> = sources
+            .images
+            .iter()
+            .map(|wire| (wire.item, wire.part, wire.image))
+            .collect();
+        assert_eq!(wire, [(2, 1, 0), (2, 2, 1), (4, 0, 2), (5, 1, 3)]);
 
         let reject = |message: &str| {
             let body = serde_json::json!({ "error": { "message": message } }).to_string();
             let err: anyhow::Error = ProviderError::http_status(400, &body).into();
-            let err = with_rejected_message_index(err, &sources)
+            let err = with_request_pointer(err, &sources)
                 .downcast::<ProviderError>()
                 .unwrap();
-            (err.message_index, err.image_index)
+            err.request_pointer
         };
         assert_eq!(
             reject("Invalid 'input[2].content[2].image_url'. invalid image data"),
-            (Some(1), Some(1))
+            Some(image(1, 1))
         );
         assert_eq!(
             reject("invalid image data at input[4].content[0]"),
-            (Some(1), Some(2))
+            Some(image(1, 2))
         );
         assert_eq!(
             reject("invalid image data at input[5].content[1]"),
-            (Some(1), Some(3))
+            Some(image(1, 3))
         );
-        assert_eq!(reject("invalid image data at input[4]"), (Some(1), Some(2)));
-        assert_eq!(reject("invalid image data at input[2]"), (Some(1), None));
+        assert_eq!(reject("invalid image data at input[4]"), Some(image(1, 2)));
+        let other = Some(RequestPointer::Other);
+        assert_eq!(
+            reject("invalid image data at input[2]"),
+            other,
+            "two images"
+        );
         assert_eq!(
             reject("invalid image data at input[2].content[0]"),
-            (Some(1), None)
+            other,
+            "text"
         );
+        assert_eq!(reject("invalid image data at input[2].content[9]"), other);
+        assert_eq!(
+            reject("invalid image data at input[3]"),
+            other,
+            "call output"
+        );
+        assert_eq!(reject("invalid image data at input[0]"), other, "system");
     }
 
     #[test]

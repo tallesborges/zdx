@@ -54,17 +54,25 @@ pub struct ProviderError {
     pub message: String,
     /// Optional additional details (e.g., raw error body)
     pub details: Option<String>,
-    /// Index, in the request's message list, of the message this error is
-    /// about. Set only by the provider code that built the wire request and
-    /// can map the provider's own item index back to a message.
+    /// The request position this error names, mapped back to history. Set
+    /// only by provider code that built the wire request and can read the
+    /// provider's own position (for example `input[n].content[m]`). `None`
+    /// when the error names no position, or the provider code does not
+    /// read one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_index: Option<usize>,
-    /// Index, in `ChatMessage::image_positions` of message `message_index`,
-    /// of the image this error is about. Set only when the provider error
-    /// pins one image (for example `input[n].content[m]`) and the provider
-    /// code maps it back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_index: Option<usize>,
+    pub request_pointer: Option<RequestPointer>,
+}
+
+/// A request position a provider error names ([`ProviderError::request_pointer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RequestPointer {
+    /// Exactly one image: image `image` (an index into
+    /// `ChatMessage::image_positions`) of message `message`.
+    Image { message: usize, image: usize },
+    /// Anything else: a position out of range, in the system prompt, on a
+    /// part that is not an image, or on an item with several images.
+    Other,
 }
 
 /// Substrings used by `ProviderError::is_retryable` to classify transient failures.
@@ -158,8 +166,7 @@ impl ProviderError {
             code: None,
             message: message.into(),
             details: None,
-            message_index: None,
-            image_index: None,
+            request_pointer: None,
         }
     }
 
@@ -179,8 +186,7 @@ impl ProviderError {
             code,
             message,
             details,
-            message_index: None,
-            image_index: None,
+            request_pointer: None,
         }
     }
 
@@ -207,8 +213,7 @@ impl ProviderError {
             code: Some(error_type.to_string()),
             message: format!("{error_type}: {message}"),
             details: None,
-            message_index: None,
-            image_index: None,
+            request_pointer: None,
         }
     }
 

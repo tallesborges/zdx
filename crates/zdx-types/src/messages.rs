@@ -357,8 +357,8 @@ impl ChatMessage {
     }
 
     /// Every image in this message, in block order: top-level image blocks
-    /// and the images inside tool-result blocks. `ProviderError::image_index`
-    /// is an index into this list.
+    /// and the images inside tool-result blocks. `RequestPointer::Image`
+    /// indexes this list.
     #[must_use]
     pub fn image_positions(&self) -> Vec<ImagePosition> {
         let MessageContent::Blocks(blocks) = &self.content else {

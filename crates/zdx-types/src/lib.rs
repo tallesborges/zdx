@@ -24,7 +24,7 @@ pub use messages::{
 };
 pub use providers::{
     InputTransformations, ProviderError, ProviderErrorKind, ProviderResult, ProviderStream,
-    ReasoningRemovals, StreamEvent, Usage,
+    ReasoningRemovals, RequestPointer, StreamEvent, Usage,
 };
 pub use tool_view::{ToolView, ViewLimits, tool_output_view, tool_view};
 pub use tools::{

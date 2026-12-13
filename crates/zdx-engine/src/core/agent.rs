@@ -17,7 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
-use zdx_types::ImagePosition;
+use zdx_types::{ImagePosition, RequestPointer};
 
 use crate::config::{Config, CustomProviderApi, TextVerbosity, ThinkingLevel};
 use crate::core::events::{AgentEvent, ErrorKind, NoticeKind, ToolOutput, TurnStatus};
@@ -1106,43 +1106,38 @@ fn strip_image_at(message: &mut ChatMessage, position: ImagePosition) -> bool {
 
 /// Strips the image a provider rejected as invalid from live history.
 ///
-/// The message is the one the error names (`ProviderError::message_index`,
-/// set by the provider code that can map its wire index to a message). Without
-/// one, or when that message holds no image, it is the newest message that
-/// has an image: earlier images were accepted by the requests before this
-/// one. In that message it strips the image the error pins
-/// (`ProviderError::image_index`), or the only image. When the message holds
-/// several images and the error does not pin one, it strips nothing: a guess
-/// could drop a good image and keep the bad one. Returns true when an image
-/// was actually replaced.
+/// When the error names a request position (`ProviderError::request_pointer`,
+/// set by the provider code that can map its wire position to history), it
+/// strips that image only, and nothing when the position is not exactly one
+/// image in history. When the error names no position, it strips the image
+/// only when the request carries exactly one. Otherwise it strips nothing: a
+/// guess could drop a good image and resend the bad one. Returns true when an
+/// image was actually replaced.
 fn strip_invalid_images(messages: &mut [ChatMessage], err: &ProviderError) -> bool {
-    let named = err.message_index.filter(|&index| {
-        messages
-            .get(index)
-            .is_some_and(|m| !m.image_positions().is_empty())
-    });
-    let Some(index) = named.or_else(|| {
-        messages
-            .iter()
-            .rposition(|m| !m.image_positions().is_empty())
-    }) else {
-        return false;
+    let target = match err.request_pointer {
+        Some(RequestPointer::Image { message, image }) => messages
+            .get(message)
+            .and_then(|m| m.image_positions().get(image).copied())
+            .map(|position| (message, position)),
+        Some(RequestPointer::Other) => None,
+        None => {
+            let mut images = messages.iter().enumerate().flat_map(|(index, m)| {
+                m.image_positions()
+                    .into_iter()
+                    .map(move |position| (index, position))
+            });
+            match (images.next(), images.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        }
     };
-    let positions = messages[index].image_positions();
-    let pinned = named
-        .and(err.image_index)
-        .and_then(|image| positions.get(image));
-    let target = pinned.or(match positions.as_slice() {
-        [only] => Some(only),
-        _ => None,
-    });
-    if let Some(&position) = target {
+    if let Some((index, position)) = target {
         return strip_image_at(&mut messages[index], position);
     }
     tracing::warn!(
-        message_index = index,
-        images = positions.len(),
-        "provider rejected an image without naming which; keeping every image"
+        pointer = ?err.request_pointer,
+        "provider rejected an image that cannot be told apart; keeping every image"
     );
     false
 }
@@ -5833,7 +5828,10 @@ mod tests {
             400,
             r#"{"error":{"message":"invalid image data at input[4].content[1]"}}"#,
         );
-        err.message_index = Some(1);
+        err.request_pointer = Some(RequestPointer::Image {
+            message: 1,
+            image: 0,
+        });
         assert!(err.is_invalid_image());
         assert!(strip_invalid_images(&mut messages, &err));
         let MessageContent::Blocks(blocks) = &messages[1].content else {
@@ -5846,12 +5844,14 @@ mod tests {
         assert!(has_image(&messages[0]) && has_image(&messages[2]));
     }
 
-    /// Without a resolved message, the wire index in the error text is not
-    /// used as a message index: only the newest message with an image is
-    /// stripped, and a pass with nothing left to strip does not claim success.
+    /// Without a pointer, the wire index in the error text is not used as a
+    /// message index, and no message is preferred over another: with one
+    /// image in each of two messages, nothing is stripped. A request with one
+    /// image left is stripped, and a pass with nothing left does not claim
+    /// success.
     #[test]
-    fn strip_invalid_images_without_a_resolved_message_takes_the_newest_image() {
-        let mut messages = vec![
+    fn strip_invalid_images_without_a_pointer_needs_a_single_image() {
+        let original = vec![
             image_message("AAAA"),
             image_message("BBBB"),
             ChatMessage::user("other"),
@@ -5860,12 +5860,14 @@ mod tests {
             400,
             r#"{"error":{"message":"invalid image data at input[0].content[1]"}}"#,
         );
-        assert_eq!(err.message_index, None);
-        assert!(strip_invalid_images(&mut messages, &err));
-        assert!(has_image(&messages[0]));
-        assert!(!has_image(&messages[1]));
+        assert_eq!(err.request_pointer, None);
+        let mut messages = original.clone();
+        assert!(!strip_invalid_images(&mut messages, &err));
+        assert_eq!(messages, original);
 
+        let mut messages = vec![ChatMessage::user("earlier"), image_message("BBBB")];
         assert!(strip_invalid_images(&mut messages, &err));
+        assert!(!has_image(&messages[1]));
         assert!(!strip_invalid_images(&mut messages, &err));
     }
 
@@ -6119,14 +6121,17 @@ mod tests {
         }
     }
 
-    fn rejection(message_index: Option<usize>, image_index: Option<usize>) -> ProviderError {
+    fn rejection(pointer: Option<RequestPointer>) -> ProviderError {
         let mut err = ProviderError::http_status(
             400,
             r#"{"error":{"message":"invalid image data at input[1].content[2]"}}"#,
         );
-        err.message_index = message_index;
-        err.image_index = image_index;
+        err.request_pointer = pointer;
         err
+    }
+
+    fn pointer(message: usize, image: usize) -> RequestPointer {
+        RequestPointer::Image { message, image }
     }
 
     /// The image the provider pinned is the only one replaced; its siblings
@@ -6136,7 +6141,7 @@ mod tests {
         let mut messages = vec![many_images_message()];
         assert!(strip_invalid_images(
             &mut messages,
-            &rejection(Some(0), Some(1))
+            &rejection(Some(pointer(0, 1)))
         ));
         let MessageContent::Blocks(blocks) = &messages[0].content else {
             panic!("expected blocks");
@@ -6151,7 +6156,7 @@ mod tests {
         let mut messages = vec![many_images_message()];
         assert!(strip_invalid_images(
             &mut messages,
-            &rejection(Some(0), Some(2))
+            &rejection(Some(pointer(0, 2)))
         ));
         let MessageContent::Blocks(blocks) = &messages[0].content else {
             panic!("expected blocks");
@@ -6172,18 +6177,33 @@ mod tests {
         );
     }
 
-    /// When the target message holds several images and the error does not
-    /// pin one, nothing is replaced: the error surfaces instead of a retry
-    /// that could drop a good image and resend the bad one. An image index
-    /// without a resolved message is not trusted either.
+    /// When the error names no single image and the request holds several,
+    /// nothing is replaced: the error surfaces instead of a retry that could
+    /// drop a good image and resend the bad one. A pointer that names
+    /// something other than one image in history (`Other`, an image or
+    /// message out of range, a message without images) never falls back to a
+    /// different image, even when the request holds only one.
     #[test]
     fn strip_invalid_images_keeps_every_image_when_the_target_is_ambiguous() {
         let original = vec![ChatMessage::user("earlier"), many_images_message()];
         for err in [
-            rejection(Some(1), None),
-            rejection(None, None),
-            rejection(None, Some(1)),
-            rejection(Some(1), Some(7)),
+            rejection(None),
+            rejection(Some(RequestPointer::Other)),
+            rejection(Some(pointer(1, 7))),
+            rejection(Some(pointer(5, 0))),
+            rejection(Some(pointer(0, 0))),
+        ] {
+            let mut messages = original.clone();
+            assert!(!strip_invalid_images(&mut messages, &err), "{err:?}");
+            assert_eq!(messages, original);
+        }
+
+        let original = vec![ChatMessage::user("earlier"), image_message("ONLY")];
+        for err in [
+            rejection(Some(RequestPointer::Other)),
+            rejection(Some(pointer(1, 1))),
+            rejection(Some(pointer(0, 0))),
+            rejection(Some(pointer(2, 0))),
         ] {
             let mut messages = original.clone();
             assert!(!strip_invalid_images(&mut messages, &err), "{err:?}");
