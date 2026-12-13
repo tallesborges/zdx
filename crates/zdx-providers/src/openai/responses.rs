@@ -249,11 +249,12 @@ fn build_input_with_sources(
 
     // By default only the in-flight turn's reasoning is replayed; see
     // `ReasoningReplay`. That is all a model using `current_turn` reasoning
-    // reads. Models that render `all_turns` (GPT-6.2 on the first-party
-    // routes) also read earlier turns' items, and dropping them changes the
-    // prefix of the next request, so its prompt cache misses from the first
-    // dropped item on. Those routes set `reasoning_origin` and get every
-    // earlier item stamped with that same origin back, in its original place.
+    // reads. Models that render `all_turns` (the first-party routes and
+    // models of `openai::replays_earlier_turns`) also read earlier turns'
+    // items, and dropping them changes the prefix of the next request, so
+    // its prompt cache misses from the first dropped item on. Those routes
+    // set `reasoning_origin` and get every earlier item stamped with that
+    // same origin back, in its original place.
     let replay = zdx_types::ReasoningReplay::for_messages(messages);
     for (index, msg) in messages.iter().enumerate() {
         let scope = if replay.allows(index, msg) {

@@ -63,11 +63,25 @@ pub fn responses_reasoning_effort(level: ThinkingLevel, model: &str) -> Option<&
     }
 }
 
+/// Whether `model` on `route` replays earlier turns' reasoning. GPT-6.2 Sol
+/// and Astra do on both first-party routes. GPT-6.3 Astra does on the Codex
+/// route only: that is where live requests showed the backend accepts the
+/// replayed items and keeps the next turn's prefix. The API-key route stays
+/// on current-turn replay until it is checked the same way.
+fn replays_earlier_turns(route: &str, model: &str) -> bool {
+    match model {
+        "gpt-6.2-sol" | "gpt-6.2-astra" => true,
+        "gpt-6.3-astra" => route == crate::ProviderKind::OpenAICodex.id(),
+        _ => false,
+    }
+}
+
 /// Responses reasoning-replay origin for a first-party `OpenAI` route, or
 /// `None` when the model keeps the shared current-turn replay.
 ///
-/// Only GPT-6.2 Sol and Astra opt in: on these, ZDX asks for `all_turns`
-/// reasoning and replays every earlier turn's item with this same origin.
+/// Only the routes and models of `replays_earlier_turns` opt in: on these,
+/// ZDX asks for `all_turns` reasoning and replays every earlier turn's item
+/// with this same origin.
 /// The origin names the route, a fingerprint of the credential that decides
 /// which organization or account can decrypt the item, and the exact model.
 /// Any change of route, credential, or model gives a new origin, so items
@@ -81,7 +95,7 @@ pub(crate) fn all_turns_reasoning_origin(
     use sha2::{Digest, Sha256};
 
     let model = bare_model_id(model);
-    if !matches!(model, "gpt-6.2-sol" | "gpt-6.2-astra") {
+    if !replays_earlier_turns(route, model) {
         return None;
     }
     let digest = Sha256::digest(format!("zdx-reasoning-origin\0{route}\0{credential}"));
@@ -99,17 +113,38 @@ mod tests {
     };
 
     #[test]
-    fn all_turns_origin_is_limited_to_gpt_6_2_sol_and_astra() {
+    fn all_turns_origin_is_limited_to_the_opted_in_routes_and_models() {
         for model in ["gpt-6.2-sol", "gpt-6.2-astra", "openai:gpt-6.2-sol"] {
             assert!(all_turns_reasoning_origin("openai", "key-a", model).is_some());
+            assert!(all_turns_reasoning_origin("openai-codex", "key-a", model).is_some());
         }
         for model in [
             "gpt-6.1-sol",
             "gpt-6-astra",
             "gpt-6.2-sol-mini",
+            "gpt-6.3-astra-mini",
             "gpt-5.6-sol",
         ] {
             assert_eq!(all_turns_reasoning_origin("openai", "key-a", model), None);
+            assert_eq!(
+                all_turns_reasoning_origin("openai-codex", "key-a", model),
+                None
+            );
+        }
+    }
+
+    /// GPT-6.3 Astra replays earlier turns on the Codex route only, the one
+    /// route where the replay was checked with live requests.
+    #[test]
+    fn gpt_6_3_astra_replays_earlier_turns_on_codex_only() {
+        let codex = all_turns_reasoning_origin("openai-codex", "account-a", "gpt-6.3-astra");
+        assert!(codex.unwrap().ends_with("/gpt-6.3-astra"));
+        for route in ["openai", "github-copilot", "opencode-go"] {
+            assert_eq!(
+                all_turns_reasoning_origin(route, "account-a", "gpt-6.3-astra"),
+                None,
+                "{route}"
+            );
         }
     }
 
