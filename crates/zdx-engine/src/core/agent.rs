@@ -2336,6 +2336,17 @@ fn resolve_tools(
         tools.retain(|tool| !tool.name.eq_ignore_ascii_case("Invoke_Subagent"));
     }
 
+    let reaches_no_skill = match &options.tool_config.skill_scope {
+        crate::skills::SkillScope::Discovered => !config.skills.enabled,
+        crate::skills::SkillScope::Named(names) => names.is_empty(),
+    };
+    if reaches_no_skill {
+        tools.retain(|tool| {
+            !tool.name.eq_ignore_ascii_case("Skill")
+                && !tool.name.eq_ignore_ascii_case("Skill_Exec")
+        });
+    }
+
     apply_background_execution(
         &mut tools,
         background_execution(config, options),
@@ -4247,6 +4258,58 @@ mod tests {
                 .is_none()
         );
         assert!(!invoke.description.contains("background_output"));
+    }
+
+    /// Ordinary runs get the read-only `skill` tool by default, never
+    /// `skill_exec`. A run that can reach no skill gets neither, even when its
+    /// tool list names them.
+    #[test]
+    fn skill_tools_follow_the_default_sets_and_the_skill_scope() {
+        use crate::skills::SkillScope;
+        let home = crate::test_support::temp_zdx_home();
+        let mut config = Config::default();
+        config.subagents.enabled = false;
+        let has = |tools: &[ToolDefinition], name: &str| names(tools).contains(&name.to_string());
+
+        let mut auto = bash_policy_options(home.path(), &[], true, None);
+        auto.tool_config.selection = ToolSelection::default();
+        for provider in [ProviderKind::Anthropic, ProviderKind::OpenAICodex] {
+            let tools = resolve_active_tools(&config, &auto, provider);
+            assert!(has(&tools, "skill"), "{provider:?}");
+            assert!(!has(&tools, "skill_exec"), "{provider:?}");
+        }
+
+        let explicit = bash_policy_options(home.path(), &["read"], true, None);
+        let tools = resolve_active_tools(&config, &explicit, ProviderKind::Anthropic);
+        assert_eq!(names(&tools), vec!["read"]);
+
+        let both = bash_policy_options(home.path(), &["read", "skill", "skill_exec"], true, None);
+        let tools = resolve_active_tools(&config, &both, ProviderKind::Anthropic);
+        assert_eq!(names(&tools), vec!["read", "skill", "skill_exec"]);
+
+        let unscoped = both
+            .clone()
+            .tool_config
+            .with_skill_scope(SkillScope::Named(Vec::new()));
+        let options = AgentOptions {
+            tool_config: unscoped,
+            ..both.clone()
+        };
+        let tools = resolve_active_tools(&config, &options, ProviderKind::Anthropic);
+        assert_eq!(names(&tools), vec!["read"]);
+
+        config.skills.enabled = false;
+        let tools = resolve_active_tools(&config, &auto, ProviderKind::Anthropic);
+        assert!(!has(&tools, "skill"));
+        let declared = AgentOptions {
+            tool_config: both
+                .tool_config
+                .clone()
+                .with_skill_scope(SkillScope::Named(vec!["demo".to_string()])),
+            ..both.clone()
+        };
+        let tools = resolve_active_tools(&config, &declared, ProviderKind::Anthropic);
+        assert!(has(&tools, "skill"), "declared skills stay reachable");
     }
 
     /// The turn owns a task set from its first tool call, and keeps the same

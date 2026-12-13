@@ -1315,6 +1315,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_skill_md_loads_in_pages_that_continue() {
+        let fx = Fixture::new();
+        let dir = fx.add_skill("long");
+        let mut body = String::from("---\nname: long\ndescription: Long skill.\n---\n");
+        for n in 0..428 {
+            body.push_str(&format!("line {n:04} {}\n", "x".repeat(125)));
+        }
+        assert!(body.len() > 56 * 1024 && body.len() < 60 * 1024);
+        fs::write(dir.join("SKILL.md"), &body).unwrap();
+
+        let first = execute_skill(&json!({"name": "long"}), &fx.ctx(None)).await;
+        let first = first.data().expect("load succeeds").clone();
+        assert_eq!(first["truncated"], true);
+        let shown = first["content"].as_str().unwrap();
+        assert!(shown.len() <= READ_PAGE_BYTES);
+        let next = first["offset"].as_u64().unwrap() + first["lines_shown"].as_u64().unwrap();
+        assert_eq!(
+            first["warning"],
+            format!(
+                "Showing lines 1-{} of {}. Continue with offset={next}.",
+                next - 1,
+                first["total_lines"]
+            )
+        );
+        assert_eq!(first["files"], json!(["references/guide.md"]));
+
+        let second = execute_skill(&json!({"name": "long", "offset": next}), &fx.ctx(None)).await;
+        let second = second.data().expect("next page").clone();
+        assert_eq!(second["truncated"], false);
+        assert_eq!(
+            format!("{shown}{}", second["content"].as_str().unwrap()),
+            body
+        );
+    }
+
+    #[tokio::test]
     async fn read_returns_images_as_images() {
         if !zdx_tools::media::helper_for_tests() {
             return;

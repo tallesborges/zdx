@@ -284,7 +284,10 @@ fn read_text_from_reader<R: BufRead>(
 
             let line = format_line(&buffer);
             let remaining_bytes = MAX_PAGE_BYTES.saturating_sub(accumulated_bytes);
-            if remaining_bytes == 0 {
+            if remaining_bytes == 0 || (line.len() > remaining_bytes && !collected_lines.is_empty())
+            {
+                // A line that does not fit starts the next page; only a line
+                // longer than a whole page is cut.
                 page_full = true;
                 byte_limited = true;
             } else {
@@ -696,10 +699,22 @@ mod tests {
         assert_eq!(data["truncated"], true);
         assert_eq!(data["byte_limited"], true);
         assert_eq!(data["total_lines"], 300);
-        // 40KB / 200 bytes = 204 lines (last one puts us over)
-        let lines_shown = data["lines_shown"].as_u64().unwrap();
-        assert!((200..=210).contains(&lines_shown));
-        assert!(data["warning"].as_str().unwrap().contains("~40KB"));
+        // 40KB / 200 bytes = 204.8: line 205 does not fit, so it starts the
+        // next page instead of being cut.
+        assert_eq!(data["lines_shown"], 204);
+        let first = data["content"].as_str().unwrap().to_string();
+        assert_eq!(first, content[..204 * 200]);
+        let warning = data["warning"].as_str().unwrap();
+        assert!(warning.contains("~40KB"), "{warning}");
+        assert!(warning.contains("Use offset=205"), "{warning}");
+
+        let rest = execute(&json!({"file_path": "long_lines.txt", "offset": 205}), &ctx);
+        let rest = rest.data().expect("second page");
+        assert_eq!(rest["truncated"], false);
+        assert_eq!(
+            format!("{first}{}", rest["content"].as_str().unwrap()),
+            content
+        );
     }
 
     #[test]

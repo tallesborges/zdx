@@ -336,6 +336,7 @@ impl ToolSet {
                 "memory_search",
                 "read",
                 "read_thread",
+                "skill",
                 "telegram",
                 "todo_write",
                 "thread_search",
@@ -357,6 +358,7 @@ impl ToolSet {
                 "memory_search",
                 "read",
                 "read_thread",
+                "skill",
                 "telegram",
                 "todo_write",
                 "thread_search",
@@ -1372,6 +1374,15 @@ mod tests {
         assert!(names.contains(&"thread_search".to_string()));
         assert!(names.contains(&"web_search".to_string()));
         assert!(names.contains(&"write".to_string()));
+    }
+
+    #[test]
+    fn default_tool_sets_include_skill_but_not_skill_exec() {
+        for set in [ToolSet::Default, ToolSet::OpenAICodex] {
+            let names = set.tool_names();
+            assert!(names.contains(&"skill"), "{set:?} lacks skill");
+            assert!(!names.contains(&"skill_exec"), "{set:?} has skill_exec");
+        }
     }
 
     #[test]

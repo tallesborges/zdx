@@ -1260,6 +1260,7 @@ mod tests {
             "memory_search",
             "web_search",
             "fetch_webpage",
+            "skill",
         ] {
             assert!(tools.contains(&required.to_string()), "missing {required}");
         }
@@ -1271,6 +1272,7 @@ mod tests {
             "invoke_subagent",
             "background_output",
             "background_kill",
+            "skill_exec",
         ] {
             assert!(
                 !tools.contains(&excluded.to_string()),
