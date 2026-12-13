@@ -13,7 +13,12 @@ Simplify the presentation without changing the task. Reduce the effort it takes 
 
 - Visual over prose. The user learns by seeing and trying, so show it when it can be shown. Choose the form that helps the user see or try the subject. Do not mistake arranging text into cards or tables for a visual explanation. Apply visual explanation across the page, not only to its main topic. Do not leave the remaining substantive points as a report below one strong visual. Use text where it explains more clearly, rather than forcing a visual.
 - A small reading load by default. The page as it loads (everything visible without a tap, including headings, labels, diagram text, and text drawn by scripts) holds at most 400 words. That is a ceiling, not a target. That default view gives the whole picture: the answer, each part the user asked about, and every qualification that changes the answer. Views, states, and details the user opens to go deeper are not counted, but each stays short. The limit is on reading, not on figures or behavior. Do not meet it by shrinking type, by moving prose into diagram labels, or by hiding the answer itself. A page that answers a question leads with the answer. A page to operate opens in a working state.
-- Plain language, per the global Writing Style rule, in the user's language.
+- Text a reader can follow without the chat. The global Writing Style rule applies to every word on the page, in the user's language; for English, ASD-STE100 is the guide. On a page that means:
+  - Write sentences, not notes. Say who or what does what, and what it means for the reader. "Your changes stay on this device until you reconnect." tells more than "Offline. Local changes only." Labels on controls, tags, and axes stay short, but a label does not replace the sentence that explains it.
+  - Make the connections clear. Say why a fact matters and what it changes for the user (because, so, but, then), in prose and in what a figure, a state, or a detail shows.
+  - Use one term for one thing in prose, labels, legends, and details. Use the common word, or define a term once. Do not carry over shorthand from the chat or the code.
+  - Keep identifiers, code, and quotes exact, inside a plain sentence that says what they are.
+  - Stay inside the reading budget by cutting repetition and side points, not subjects, verbs, or connecting words. Say a caveat once, where it applies.
 - A page that works well on a phone and on a desktop.
 - The user's explicit requests win over anything here. When they ask for a format, a library, a layout, or Mermaid, use it.
 
@@ -61,6 +66,7 @@ This section is the one place these facts live.
 ## Save and return
 
 - Save to `$ZDX_ARTIFACT_DIR/<short-name>.html`.
+- Before you return, read the default view and each opened state as someone who did not see the chat. Rewrite any explanation that is a fragment or uses shorthand or an undefined term, any repeated caveat, and any sentence you would need to read twice. Short labels can stay short. Check that the title, headings, and the answer say the same thing.
 - Run a browser or take screenshots only when the user asks, or to diagnose a reported defect.
 - Return `HTML: <absolute path>` first, then a short summary of the page and open points. The caller gets your thread id from its tool result.
 - Do not send messages. The caller delivers the file.
