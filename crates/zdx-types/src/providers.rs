@@ -54,6 +54,11 @@ pub struct ProviderError {
     pub message: String,
     /// Optional additional details (e.g., raw error body)
     pub details: Option<String>,
+    /// Index, in the request's message list, of the message this error is
+    /// about. Set only by the provider code that built the wire request and
+    /// can map the provider's own item index back to a message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_index: Option<usize>,
 }
 
 /// Substrings used by `ProviderError::is_retryable` to classify transient failures.
@@ -114,6 +119,12 @@ const TERMINAL_CODES: &[&str] = &[
     "permission_error",
     "invalid_request",
     "invalid_request_error",
+    "context_length_exceeded",
+    "credit_balance_exhausted",
+    "usage_not_included",
+    "invalid_prompt",
+    "cyber_policy",
+    "bio_policy",
 ];
 
 const TRANSIENT_CODES: &[&str] = &[
@@ -126,6 +137,10 @@ const TRANSIENT_CODES: &[&str] = &[
     "server_error",
     "internal_error",
     "temporarily_unavailable",
+    "server_is_overloaded",
+    "service_unavailable_error",
+    "rate_limit_exceeded",
+    "slow_down",
 ];
 
 impl ProviderError {
@@ -137,6 +152,7 @@ impl ProviderError {
             code: None,
             message: message.into(),
             details: None,
+            message_index: None,
         }
     }
 
@@ -156,6 +172,7 @@ impl ProviderError {
             code,
             message,
             details,
+            message_index: None,
         }
     }
 
@@ -182,6 +199,7 @@ impl ProviderError {
             code: Some(error_type.to_string()),
             message: format!("{error_type}: {message}"),
             details: None,
+            message_index: None,
         }
     }
 
@@ -660,6 +678,38 @@ mod tests {
 
         let invalid = ProviderError::api_error("invalid_request_error", "internal error");
         assert!(!invalid.is_retryable());
+    }
+
+    /// `OpenAI` Responses codes a stream can carry (`response.failed` and the
+    /// `error` event) are classified by code, never by digits or words that
+    /// happen to be in the message.
+    #[test]
+    fn test_responses_stream_codes_are_classified_by_code() {
+        for code in [
+            "server_is_overloaded",
+            "service_unavailable_error",
+            "rate_limit_exceeded",
+            "slow_down",
+            "server_error",
+        ] {
+            let err = ProviderError::api_error(code, "The model failed to generate a response.");
+            assert!(err.is_retryable(), "expected retryable {code}");
+        }
+        for (code, message) in [
+            (
+                "context_length_exceeded",
+                "Your input of 1050000 tokens exceeds the context window; timeout 429 503",
+            ),
+            ("cyber_policy", "This request was flagged; server error"),
+            ("bio_policy", "This request was flagged."),
+            ("credit_balance_exhausted", "No credits left."),
+            ("usage_not_included", "Not included in your plan."),
+            ("invalid_prompt", "Invalid prompt: internal error"),
+            ("usage_limit_reached", "The usage limit has been reached"),
+        ] {
+            let err = ProviderError::api_error(code, message);
+            assert!(!err.is_retryable(), "expected terminal {code}");
+        }
     }
 
     #[test]

@@ -142,7 +142,7 @@ pub fn error_message_from_payload(error: &Value, message_keys: &[&str]) -> Strin
 
     let raw = serde_json::to_string(error).unwrap_or_else(|_| format!("{error:?}"));
     let compact = if raw.len() > 1200 {
-        format!("{}…", &raw[..1200])
+        format!("{}…", &raw[..raw.floor_char_boundary(1200)])
     } else {
         raw
     };

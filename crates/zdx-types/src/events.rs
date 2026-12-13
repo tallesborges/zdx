@@ -250,13 +250,16 @@ pub enum ErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
-    /// The model declined to respond (Anthropic `stop_reason=refusal`).
+    /// The model declined to respond (Anthropic `stop_reason=refusal`), or
+    /// the provider's content filter stopped the response
+    /// (`stop_reason=content_filter`).
     Refusal,
     /// Generation stopped due to context window exhaustion
     /// (Anthropic `stop_reason=model_context_window_exceeded`).
     ContextWindowExceeded,
-    /// Generation stopped at the output token limit, so the response is
-    /// incomplete (`stop_reason=max_tokens`).
+    /// Generation stopped before the response was complete: at the output
+    /// token limit (`stop_reason=max_tokens`), or for another reason the
+    /// provider reported (`stop_reason=incomplete`).
     OutputLimit,
     /// The engine aborted a turn whose model kept repeating itself — in
     /// reasoning, in the answer, or by re-issuing the same tool call — instead

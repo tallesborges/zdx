@@ -13,8 +13,8 @@ use crate::debug_metrics::maybe_wrap_with_metrics;
 use crate::shared::classify_reqwest_error;
 use crate::tool_names::ToolNames;
 use crate::{
-    ChatContentBlock, ChatMessage, DebugTrace, ProviderStream, ReasoningBlock, ReplayToken,
-    wrap_stream,
+    ChatContentBlock, ChatMessage, DebugTrace, ProviderError, ProviderStream, ReasoningBlock,
+    ReplayToken, wrap_stream,
 };
 
 /// Shared configuration for Responses API requests.
@@ -92,7 +92,12 @@ pub async fn send_responses_stream_named(
 ) -> Result<ProviderStream> {
     use futures_util::StreamExt as _;
 
-    let request = build_request_body_named(config, messages, tools, system, &names)?;
+    let (input, sources) =
+        build_input_with_sources(messages, system, config.reasoning_origin.as_deref(), &names);
+    if input.is_empty() {
+        bail!("No input messages provided for OpenAI request");
+    }
+    let request = request_body(config, input, tools, &names);
 
     let url = format!("{}{}", config.base_url, config.path);
 
@@ -117,7 +122,9 @@ pub async fn send_responses_stream_named(
             .map_err(|e| classify_reqwest_error(&e))?
     };
 
-    let response = crate::shared::check_response_status(provider, response).await?;
+    let response = crate::shared::check_response_status(provider, response)
+        .await
+        .map_err(|err| with_rejected_message_index(err, &sources))?;
 
     let byte_stream = wrap_stream(trace, response.bytes_stream());
     let event_stream = ResponsesSseParser::new(byte_stream, config.model.clone())
@@ -214,7 +221,21 @@ fn build_input_named(
     reasoning_origin: Option<&str>,
     names: &ToolNames,
 ) -> Vec<InputItem> {
+    build_input_with_sources(messages, system, reasoning_origin, names).0
+}
+
+/// The request's input items and, for each one, the index of the message it
+/// was built from (`None` for the system prompt item). An item index is not a
+/// message index: the system prompt is an item, and one message can become
+/// several items or none.
+fn build_input_with_sources(
+    messages: &[ChatMessage],
+    system: Option<&str>,
+    reasoning_origin: Option<&str>,
+    names: &ToolNames,
+) -> (Vec<InputItem>, Vec<Option<usize>>) {
     let mut input = Vec::new();
+    let mut sources = Vec::new();
     if let Some(prompt) = system {
         input.push(message_item(
             "developer",
@@ -223,6 +244,7 @@ fn build_input_named(
                 text: prompt.to_string(),
             }],
         ));
+        sources.push(None);
     }
 
     // By default only the in-flight turn's reasoning is replayed; see
@@ -240,9 +262,35 @@ fn build_input_named(
             reasoning_origin.map_or(ReplayScope::None, ReplayScope::Origin)
         };
         append_input_for_message(msg, scope, names, &mut input);
+        sources.resize(input.len(), Some(index));
     }
 
-    input
+    (input, sources)
+}
+
+/// Adds, to a rejection that names an input item (`input[<n>]`), the index of
+/// the message that item was built from. The engine strips a rejected image
+/// by message, so it needs the message, not the item.
+fn with_rejected_message_index(err: anyhow::Error, sources: &[Option<usize>]) -> anyhow::Error {
+    match err.downcast::<ProviderError>() {
+        Ok(mut err) => {
+            err.message_index = named_input_item(&err)
+                .and_then(|item| sources.get(item).copied())
+                .flatten();
+            err.into()
+        }
+        Err(err) => err,
+    }
+}
+
+/// The input item index a provider error names (`input[<n>]`), when it
+/// names one.
+fn named_input_item(err: &ProviderError) -> Option<usize> {
+    let haystack = format!("{} {}", err.message, err.details.as_deref().unwrap_or(""));
+    let start = haystack.find("input[")? + "input[".len();
+    let rest = &haystack[start..];
+    let end = rest.find(']')?;
+    rest[..end].trim().parse().ok()
 }
 
 /// Which reasoning items of one message go back on the wire.
@@ -718,6 +766,73 @@ mod tests {
                 .any(|item| item.item_type == "reasoning" && item.id.as_deref() == Some("rs_step")),
             "the in-flight turn's reasoning item must survive its tool round trip"
         );
+    }
+
+    fn image_block() -> zdx_types::ToolResultBlock {
+        zdx_types::ToolResultBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "AAAA".to_string(),
+        }
+    }
+
+    /// A rejection names an input item. The system prompt item and messages
+    /// that become several items shift item indexes away from message
+    /// indexes, so the error gets the index of the message the item came
+    /// from: here the tool-result message, not the user image before it.
+    #[test]
+    fn rejected_input_item_is_mapped_to_its_message() {
+        let messages = vec![
+            ChatMessage {
+                role: "user".to_string(),
+                phase: None,
+                context: None,
+                context_key: None,
+                content: MessageContent::Blocks(vec![
+                    ChatContentBlock::text("compare"),
+                    ChatContentBlock::Image {
+                        mime_type: "image/png".to_string(),
+                        data: "BBBB".to_string(),
+                    },
+                ]),
+            },
+            ChatMessage::assistant_blocks(vec![
+                ChatContentBlock::text("Reading."),
+                ChatContentBlock::tool_use("call_1|fc_1", "read", serde_json::json!({})),
+            ]),
+            ChatMessage::tool_results(vec![zdx_types::ToolResult {
+                tool_use_id: "call_1|fc_1".to_string(),
+                content: zdx_types::ToolResultContent::Blocks(vec![
+                    zdx_types::ToolResultBlock::Text {
+                        text: "{}".to_string(),
+                    },
+                    image_block(),
+                ]),
+                is_error: false,
+            }]),
+        ];
+        let (input, sources) =
+            build_input_with_sources(&messages, Some("system"), None, &ToolNames::default());
+        assert_eq!(
+            sources,
+            [None, Some(0), Some(1), Some(1), Some(2), Some(2)],
+            "developer, user, assistant text, call, output, image"
+        );
+        assert_eq!(input.len(), sources.len());
+
+        let reject = |body: &str| {
+            let err: anyhow::Error = ProviderError::http_status(400, body).into();
+            with_rejected_message_index(err, &sources)
+                .downcast::<ProviderError>()
+                .unwrap()
+                .message_index
+        };
+        let named = r#"{"error":{"message":"invalid image data at input[5].content[0]"}}"#;
+        assert_eq!(reject(named), Some(2));
+        let system = r#"{"error":{"message":"Invalid value at input[0]"}}"#;
+        assert_eq!(reject(system), None);
+        let out_of_range = r#"{"error":{"message":"invalid image data at input[9]"}}"#;
+        assert_eq!(reject(out_of_range), None);
+        assert_eq!(reject("invalid image data"), None);
     }
 
     #[test]
