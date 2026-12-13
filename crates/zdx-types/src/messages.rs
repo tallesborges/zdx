@@ -204,6 +204,15 @@ pub enum MessageContent {
     Blocks(Vec<ChatContentBlock>),
 }
 
+/// Where one image sits in a message ([`ChatMessage::image_positions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImagePosition {
+    /// A top-level `ChatContentBlock::Image` at this block index.
+    Block(usize),
+    /// Image `inner` of the tool-result block at index `block`.
+    ToolResult { block: usize, inner: usize },
+}
+
 /// `ChatMessage::phase` of a steer: user text added to a running turn.
 pub const STEER_PHASE: &str = "steer";
 
@@ -345,6 +354,34 @@ impl ChatMessage {
                     .iter()
                     .any(|block| matches!(block, ChatContentBlock::ToolResult(_)))
         )
+    }
+
+    /// Every image in this message, in block order: top-level image blocks
+    /// and the images inside tool-result blocks. `RequestPointer::Image`
+    /// indexes this list.
+    #[must_use]
+    pub fn image_positions(&self) -> Vec<ImagePosition> {
+        let MessageContent::Blocks(blocks) = &self.content else {
+            return Vec::new();
+        };
+        let mut positions = Vec::new();
+        for (block, content) in blocks.iter().enumerate() {
+            match content {
+                ChatContentBlock::Image { .. } => positions.push(ImagePosition::Block(block)),
+                ChatContentBlock::ToolResult(ToolResult {
+                    content: ToolResultContent::Blocks(inner),
+                    ..
+                }) => positions.extend(
+                    inner
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, part)| matches!(part, ToolResultBlock::Image { .. }))
+                        .map(|(inner, _)| ImagePosition::ToolResult { block, inner }),
+                ),
+                _ => {}
+            }
+        }
+        positions
     }
 
     /// Rough input-token estimate for this message (~4 characters per token).

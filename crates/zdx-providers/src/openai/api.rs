@@ -96,9 +96,10 @@ impl OpenAIClient {
 
 /// Replay origin for first-party API requests: GPT-6.2 Sol/Astra on
 /// `api.openai.com` replay earlier turns' reasoning made with the same API key
-/// and model. Any other base URL (a proxy, `OpenCode` Go, a custom endpoint)
-/// may reuse the model ids without the same reasoning contract, so it keeps
-/// the shared current-turn replay.
+/// and model. GPT-6.3 Astra does not on this route (see
+/// `replays_earlier_turns`). Any other base URL (a proxy, `OpenCode` Go, a
+/// custom endpoint) may reuse the model ids without the same reasoning
+/// contract, so it keeps the shared current-turn replay.
 fn reasoning_origin(config: &OpenAIConfig) -> Option<String> {
     if config.base_url.trim_end_matches('/') != ProviderKind::OpenAI.default_base_url() {
         return None;
@@ -273,6 +274,8 @@ mod tests {
             ("http://api.openai.com/v1", "gpt-6.2-sol"),
             (FIRST_PARTY, "gpt-6.1-sol"),
             (FIRST_PARTY, "gpt-5.6-sol"),
+            // Checked live on the Codex route only.
+            (FIRST_PARTY, "gpt-6.3-astra"),
         ] {
             let config = responses_config(&api_config(base_url, "key-a", model));
             assert_eq!(config.reasoning_origin, None, "{base_url} {model}");

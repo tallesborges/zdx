@@ -137,8 +137,9 @@ fn codex_system_prompt(system: Option<&str>, fallback: &str) -> String {
         .to_string()
 }
 
-/// Request config for one signed-in account. GPT-6.2 Sol/Astra replay earlier
-/// turns' reasoning made under the same `ChatGPT` account and model.
+/// Request config for one signed-in account. GPT-6.2 Sol/Astra and GPT-6.3
+/// Astra replay earlier turns' reasoning made under the same `ChatGPT`
+/// account and model.
 fn codex_request_config(config: &OpenAICodexConfig, account_id: &str) -> ResponsesConfig {
     ResponsesConfig {
         reasoning_origin: super::all_turns_reasoning_origin(
@@ -393,12 +394,12 @@ mod tests {
             .count()
     }
 
-    /// GPT-6.2 Sol and Astra on Codex ask for `all_turns` and replay the
-    /// earlier turn's encrypted reasoning made under the same `ChatGPT`
-    /// account, in a stateless request that returns encrypted items.
+    /// GPT-6.2 Sol and Astra and GPT-6.3 Astra on Codex ask for `all_turns`
+    /// and replay the earlier turn's encrypted reasoning made under the same
+    /// `ChatGPT` account, in a stateless request that returns encrypted items.
     #[test]
-    fn codex_gpt_6_2_replays_earlier_turns_reasoning_of_the_same_account() {
-        for model in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+    fn codex_replays_earlier_turns_reasoning_of_the_same_account() {
+        for model in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"] {
             let config = codex_request_config(&codex_config(model), "account-a");
             let history = next_turn_history(config.reasoning_origin.clone());
             let body =
@@ -421,11 +422,26 @@ mod tests {
         for config in [
             codex_request_config(&codex_config("gpt-6.2-sol"), "account-b"),
             codex_request_config(&codex_config("gpt-6.2-astra"), "account-a"),
+            codex_request_config(&codex_config("gpt-6.3-astra"), "account-a"),
         ] {
             let body = build_request_body(&config, &next_turn_history(made.clone()), &[], None);
             let body = serde_json::to_value(body.unwrap()).unwrap();
             assert_eq!(body["reasoning"]["context"], "all_turns");
             assert_eq!(reasoning_items(&body), 0);
+        }
+        // An item made by GPT-6.3 Astra stays out of another account's
+        // request and of a GPT-6.2 Astra request.
+        let made_6_3 =
+            codex_request_config(&codex_config("gpt-6.3-astra"), "account-a").reasoning_origin;
+        for config in [
+            codex_request_config(&codex_config("gpt-6.3-astra"), "account-b"),
+            codex_request_config(&codex_config("gpt-6.2-astra"), "account-a"),
+        ] {
+            let body = build_request_body(&config, &next_turn_history(made_6_3.clone()), &[], None);
+            assert_eq!(
+                reasoning_items(&serde_json::to_value(body.unwrap()).unwrap()),
+                0
+            );
         }
         for model in ["gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-terra"] {
             let config = codex_request_config(&codex_config(model), "account-a");

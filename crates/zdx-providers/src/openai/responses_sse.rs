@@ -239,6 +239,40 @@ fn extract_function_call_arguments(item: &Value) -> Option<String> {
     })
 }
 
+/// The code of a Responses error object: its `code`, else its `type` (the
+/// Codex backend sends `code: null` with a `type` for some overloads), else
+/// `fallback`. The `type: "error"` of a stream event is not a code.
+fn error_code(error: &Value, fallback: &str) -> String {
+    ["code", "type"]
+        .iter()
+        .filter_map(|key| error.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|code| !code.is_empty() && *code != "error")
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+/// The engine stop reason for a response that ended incomplete, from its
+/// `incomplete_details.reason`: `max_tokens` for the output limit (the name
+/// every route uses), `content_filter`, and `incomplete` for any other or
+/// missing reason. None of them is `tool_use`.
+fn incomplete_stop_reason(response: &Value) -> &'static str {
+    let reason = response
+        .get("incomplete_details")
+        .map_or("", |details| details.get_str("reason"));
+    match reason {
+        "max_output_tokens" => "max_tokens",
+        "content_filter" => "content_filter",
+        other => {
+            tracing::warn!(
+                reason = %zdx_types::log_field(other, 60),
+                "Responses stream ended incomplete"
+            );
+            "incomplete"
+        }
+    }
+}
+
 fn usage_from_response(response: &Value) -> Usage {
     let usage = response.get("usage").unwrap_or(&Value::Null);
     let input_details = usage.get("input_tokens_details").unwrap_or(&Value::Null);
@@ -682,24 +716,15 @@ impl ResponsesEventMapper {
                         self.state.current_index = None;
                         self.state.current_kind = None;
 
-                        // If summary wasn't streamed but is present in done event,
-                        // emit ReasoningDelta first so downstream can avoid duplicating text.
-                        if !had_streamed_summary && let Some(ref text) = summary {
-                            let reasoning_text = text.clone();
-                            self.pending.push_back(StreamEvent::ReasoningCompleted {
+                        // A summary that was not streamed arrives only here.
+                        // Its delta is queued, not returned: `push_json`
+                        // appends the returned event after the queued ones,
+                        // and a delta after the completion is added to the
+                        // stored text a second time.
+                        if !had_streamed_summary && let Some(text) = &summary {
+                            self.pending.push_back(StreamEvent::ReasoningDelta {
                                 index,
-                                id,
-                                encrypted_content,
-                                summary,
-                                origin: self.reasoning_origin.clone(),
-                            });
-                            self.pending.push_back(StreamEvent::ContentBlockCompleted {
-                                index,
-                                signature: None,
-                            });
-                            return Ok(StreamEvent::ReasoningDelta {
-                                index,
-                                reasoning: reasoning_text,
+                                reasoning: text.clone(),
                             });
                         }
 
@@ -739,14 +764,13 @@ impl ResponsesEventMapper {
                 self.terminal_outcome = Some(TerminalOutcome::Completed);
                 let usage = usage_from_response(response);
 
-                let stop_reason = if self.state.saw_tool {
-                    "tool_use"
-                } else {
-                    match response.get_str("status") {
-                        "incomplete" => "max_tokens",
-                        "failed" | "cancelled" => "error",
-                        _ => "stop",
-                    }
+                // A response that did not complete never asks for tool
+                // execution, whatever calls it had started.
+                let stop_reason = match response.get_str("status") {
+                    "incomplete" => incomplete_stop_reason(response),
+                    "failed" | "cancelled" => "error",
+                    _ if self.state.saw_tool => "tool_use",
+                    _ => "stop",
                 };
 
                 Ok(self.queue_terminal_events(response, usage, stop_reason))
@@ -755,32 +779,26 @@ impl ResponsesEventMapper {
                 let response = value.get("response").unwrap_or(&Value::Null);
                 self.terminal_outcome = Some(TerminalOutcome::Incomplete);
                 let usage = usage_from_response(response);
-                let stop_reason = response
-                    .get("incomplete_details")
-                    .and_then(|details| details.get("reason"))
-                    .and_then(Value::as_str)
-                    .filter(|reason| !reason.is_empty())
-                    .unwrap_or("incomplete");
+                let stop_reason = incomplete_stop_reason(response);
 
                 Ok(self.queue_terminal_events(response, usage, stop_reason))
             }
             "response.failed" => {
                 let response = value.get("response").unwrap_or(&Value::Null);
                 let error = response.get("error").unwrap_or(&Value::Null);
-                let error_type = error
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .unwrap_or("response_failed");
+                let error_type = error_code(error, "response_failed");
                 let message = error_message_from_payload(error, &["message"]);
-                Err(ProviderError::api_error(error_type, &message))
+                Err(ProviderError::api_error(&error_type, &message))
             }
             "error" => {
-                let error_type = value
-                    .get("code")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("error")
-                    .to_string();
-                let message = error_message_from_payload(&value, &["message"]);
+                // The public API puts `code` and `message` on the event; the
+                // ChatGPT (Codex) backend nests them under `error`.
+                let error = value
+                    .get("error")
+                    .filter(|error| error.is_object())
+                    .unwrap_or(&value);
+                let error_type = error_code(error, "error");
+                let message = error_message_from_payload(error, &["message"]);
                 Ok(StreamEvent::Error {
                     error_type,
                     message,
@@ -1024,7 +1042,7 @@ mod tests {
                 "type": "response.incomplete",
                 "response": {
                     "status": "incomplete",
-                    "incomplete_details": { "reason": "max_tokens" },
+                    "incomplete_details": { "reason": "max_output_tokens" },
                     "usage": {
                         "input_tokens": 20,
                         "output_tokens": 7,
@@ -1046,6 +1064,186 @@ mod tests {
         };
         assert_eq!(events, terminal_events(&usage, "max_tokens"));
         assert_eq!(mapper.terminal_outcome(), Some(TerminalOutcome::Incomplete));
+    }
+
+    fn stop_reasons(events: &[StreamEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::MessageDelta { stop_reason, .. } => stop_reason.as_deref(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The reasons the API sends map to the engine's stop reasons: the output
+    /// limit to `max_tokens`, the content filter to itself, and any other or
+    /// missing reason to `incomplete`.
+    #[test]
+    fn incomplete_reasons_map_to_engine_stop_reasons() {
+        for (details, expected) in [
+            (json!({ "reason": "max_output_tokens" }), "max_tokens"),
+            (json!({ "reason": "content_filter" }), "content_filter"),
+            (json!({ "reason": "max_messages" }), "incomplete"),
+            (json!({}), "incomplete"),
+            (Value::Null, "incomplete"),
+        ] {
+            let events = push_and_drain(
+                &mut mapper(),
+                &json!({
+                    "type": "response.incomplete",
+                    "response": { "status": "incomplete", "incomplete_details": details }
+                }),
+            );
+            assert_eq!(stop_reasons(&events), [expected], "{details}");
+        }
+    }
+
+    /// A response that ends incomplete, failed, or cancelled never reports
+    /// `tool_use`, even after it started a function call: the engine must not
+    /// run a call the model did not finish.
+    #[test]
+    fn unfinished_response_with_a_started_call_never_reports_tool_use() {
+        let incomplete = json!({
+            "type": "response.incomplete",
+            "response": {
+                "status": "incomplete",
+                "incomplete_details": { "reason": "max_output_tokens" }
+            }
+        });
+        let terminal = |status: &str| json!({ "type": "response.completed", "response": { "status": status } });
+        for (terminal, expected) in [
+            (incomplete, "max_tokens"),
+            (terminal("incomplete"), "incomplete"),
+            (terminal("failed"), "error"),
+            (terminal("cancelled"), "error"),
+            (terminal("completed"), "tool_use"),
+        ] {
+            let mut mapper = mapper();
+            push_and_drain(&mut mapper, &added(0, "fc_1", "read"));
+            push_and_drain(&mut mapper, &delta(0, "fc_1", "{\"file_pa"));
+            let events = push_and_drain(&mut mapper, &terminal);
+            assert_eq!(stop_reasons(&events), [expected], "{terminal}");
+        }
+    }
+
+    fn error_event(events: &[StreamEvent]) -> (&str, &str) {
+        match events {
+            [
+                StreamEvent::Error {
+                    error_type,
+                    message,
+                },
+            ] => (error_type, message),
+            other => panic!("expected one error event, got {other:?}"),
+        }
+    }
+
+    /// The `error` event keeps its code and message in both shapes: fields on
+    /// the event (public API) and under `error` (`ChatGPT` backend). A null
+    /// `code` falls back to the error `type`.
+    #[test]
+    fn error_event_reads_top_level_and_nested_fields() {
+        let top_level = push_and_drain(
+            &mut mapper(),
+            &json!({"type": "error", "code": "server_error", "message": "Failed.",
+                    "param": null, "sequence_number": 1}),
+        );
+        assert_eq!(error_event(&top_level), ("server_error", "Failed."));
+
+        let nested = push_and_drain(
+            &mut mapper(),
+            &json!({"type": "error", "sequence_number": 2,
+                    "error": {"type": "invalid_request_error", "code": "context_length_exceeded",
+                              "message": "Your input exceeds the context window.", "param": null}}),
+        );
+        assert_eq!(
+            error_event(&nested),
+            (
+                "context_length_exceeded",
+                "Your input exceeds the context window."
+            )
+        );
+
+        let type_only = push_and_drain(
+            &mut mapper(),
+            &json!({"type": "error",
+                    "error": {"type": "service_unavailable_error", "code": null,
+                              "message": "Overloaded."}}),
+        );
+        assert_eq!(
+            error_event(&type_only),
+            ("service_unavailable_error", "Overloaded.")
+        );
+
+        let bare = push_and_drain(&mut mapper(), &json!({"type": "error", "message": "Oops."}));
+        assert_eq!(error_event(&bare), ("error", "Oops."));
+    }
+
+    /// The same code decides the retry in both shapes: a transient code is
+    /// retried and a terminal one is not, whatever the message holds.
+    #[test]
+    fn error_event_shapes_classify_the_same() {
+        for (code, retryable) in [
+            ("server_error", true),
+            ("server_is_overloaded", true),
+            ("rate_limit_exceeded", true),
+            ("context_length_exceeded", false),
+            ("usage_limit_reached", false),
+        ] {
+            let message = "Request 500 of 1050000 tokens timed out; try again.";
+            for payload in [
+                json!({"type": "error", "code": code, "message": message}),
+                json!({"type": "error", "error": {"code": code, "message": message}}),
+            ] {
+                let events = push_and_drain(&mut mapper(), &payload);
+                let (error_type, message) = error_event(&events);
+                let err = ProviderError::api_error(error_type, message);
+                assert_eq!(err.is_retryable(), retryable, "{payload}");
+            }
+        }
+    }
+
+    /// A long error payload with multi-byte text is cut on a character
+    /// boundary instead of panicking.
+    #[test]
+    fn long_non_ascii_error_payload_is_cut_on_a_char_boundary() {
+        let payload = json!({"type": "error", "error": {"detail": "é".repeat(2000)}});
+        let events = push_and_drain(&mut mapper(), &payload);
+        let (_, message) = error_event(&events);
+        assert!(message.starts_with("Upstream error payload: "));
+        assert!(message.ends_with('…'));
+    }
+
+    /// A reasoning summary that arrives only on `output_item.done` reaches
+    /// the engine as a delta before the item's completion, so its text is
+    /// stored once.
+    #[test]
+    fn done_only_reasoning_summary_is_delivered_before_completion() {
+        let mut mapper = mapper();
+        push_and_drain(
+            &mut mapper,
+            &json!({"type": "response.output_item.added", "output_index": 0,
+                    "item": {"type": "reasoning", "id": "rs_1", "summary": []}}),
+        );
+        let events = push_and_drain(
+            &mut mapper,
+            &json!({"type": "response.output_item.done", "output_index": 0,
+                    "item": {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc",
+                             "summary": [{"type": "summary_text", "text": "Only here."}]}}),
+        );
+
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    StreamEvent::ReasoningDelta { index: 0, reasoning },
+                    StreamEvent::ContentBlockCompleted { index: 0, .. },
+                    StreamEvent::ReasoningCompleted { index: 0, summary: Some(summary), .. },
+                ] if reasoning == "Only here." && summary == "Only here."
+            ),
+            "{events:?}"
+        );
     }
 
     fn transformation_events(events: &[StreamEvent]) -> Vec<InputTransformations> {

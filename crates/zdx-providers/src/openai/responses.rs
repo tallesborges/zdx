@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use reqwest::header::HeaderMap;
-use zdx_types::ToolDefinition;
+use zdx_types::{ImagePosition, RequestPointer, ToolDefinition};
 
 pub use super::responses_sse::ResponsesSseParser;
 pub use super::responses_types::{
@@ -13,8 +13,8 @@ use crate::debug_metrics::maybe_wrap_with_metrics;
 use crate::shared::classify_reqwest_error;
 use crate::tool_names::ToolNames;
 use crate::{
-    ChatContentBlock, ChatMessage, DebugTrace, ProviderStream, ReasoningBlock, ReplayToken,
-    wrap_stream,
+    ChatContentBlock, ChatMessage, DebugTrace, ProviderError, ProviderStream, ReasoningBlock,
+    ReplayToken, wrap_stream,
 };
 
 /// Shared configuration for Responses API requests.
@@ -92,7 +92,12 @@ pub async fn send_responses_stream_named(
 ) -> Result<ProviderStream> {
     use futures_util::StreamExt as _;
 
-    let request = build_request_body_named(config, messages, tools, system, &names)?;
+    let (input, sources) =
+        build_input_with_sources(messages, system, config.reasoning_origin.as_deref(), &names);
+    if input.is_empty() {
+        bail!("No input messages provided for OpenAI request");
+    }
+    let request = request_body(config, input, tools, &names);
 
     let url = format!("{}{}", config.base_url, config.path);
 
@@ -117,7 +122,9 @@ pub async fn send_responses_stream_named(
             .map_err(|e| classify_reqwest_error(&e))?
     };
 
-    let response = crate::shared::check_response_status(provider, response).await?;
+    let response = crate::shared::check_response_status(provider, response)
+        .await
+        .map_err(|err| with_request_pointer(err, &sources))?;
 
     let byte_stream = wrap_stream(trace, response.bytes_stream());
     let event_stream = ResponsesSseParser::new(byte_stream, config.model.clone())
@@ -214,7 +221,44 @@ fn build_input_named(
     reasoning_origin: Option<&str>,
     names: &ToolNames,
 ) -> Vec<InputItem> {
+    build_input_with_sources(messages, system, reasoning_origin, names).0
+}
+
+/// Where each input item came from, so a rejection that names a wire
+/// position can be mapped back to history.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct InputSources {
+    /// For each input item, the index of the message it was built from
+    /// (`None` for the system prompt item). An item index is not a message
+    /// index: the system prompt is an item, and one message can become
+    /// several items or none.
+    messages: Vec<Option<usize>>,
+    /// Every image part on the wire.
+    images: Vec<WireImage>,
+}
+
+/// One image part on the wire: `input[item].content[part]`, and the index of
+/// that image in its message's `ChatMessage::image_positions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WireImage {
+    item: usize,
+    part: usize,
+    image: usize,
+}
+
+/// An image part as the builder emits it, before it is tied to its message's
+/// image list.
+type EmittedImage = (usize, usize, ImagePosition);
+
+/// The request's input items and where each one came from.
+fn build_input_with_sources(
+    messages: &[ChatMessage],
+    system: Option<&str>,
+    reasoning_origin: Option<&str>,
+    names: &ToolNames,
+) -> (Vec<InputItem>, InputSources) {
     let mut input = Vec::new();
+    let mut sources = InputSources::default();
     if let Some(prompt) = system {
         input.push(message_item(
             "developer",
@@ -223,15 +267,17 @@ fn build_input_named(
                 text: prompt.to_string(),
             }],
         ));
+        sources.messages.push(None);
     }
 
     // By default only the in-flight turn's reasoning is replayed; see
     // `ReasoningReplay`. That is all a model using `current_turn` reasoning
-    // reads. Models that render `all_turns` (GPT-6.2 on the first-party
-    // routes) also read earlier turns' items, and dropping them changes the
-    // prefix of the next request, so its prompt cache misses from the first
-    // dropped item on. Those routes set `reasoning_origin` and get every
-    // earlier item stamped with that same origin back, in its original place.
+    // reads. Models that render `all_turns` (the first-party routes and
+    // models of `openai::replays_earlier_turns`) also read earlier turns'
+    // items, and dropping them changes the prefix of the next request, so
+    // its prompt cache misses from the first dropped item on. Those routes
+    // set `reasoning_origin` and get every earlier item stamped with that
+    // same origin back, in its original place.
     let replay = zdx_types::ReasoningReplay::for_messages(messages);
     for (index, msg) in messages.iter().enumerate() {
         let scope = if replay.allows(index, msg) {
@@ -239,10 +285,83 @@ fn build_input_named(
         } else {
             reasoning_origin.map_or(ReplayScope::None, ReplayScope::Origin)
         };
-        append_input_for_message(msg, scope, names, &mut input);
+        let mut emitted = Vec::new();
+        append_input_for_message(msg, scope, names, &mut input, &mut emitted);
+        sources.messages.resize(input.len(), Some(index));
+        if !emitted.is_empty() {
+            let positions = msg.image_positions();
+            sources
+                .images
+                .extend(emitted.into_iter().filter_map(|(item, part, position)| {
+                    let image = positions.iter().position(|known| *known == position)?;
+                    Some(WireImage { item, part, image })
+                }));
+        }
     }
 
-    input
+    (input, sources)
+}
+
+/// Adds, to a rejection that names an input position (`input[<n>]` or
+/// `input[<n>].content[<m>]`), that position mapped back to history: the
+/// message and image it names, or `RequestPointer::Other` when it does not
+/// name exactly one image. The engine strips a rejected image from history,
+/// so it needs the message and image, not wire positions.
+fn with_request_pointer(err: anyhow::Error, sources: &InputSources) -> anyhow::Error {
+    match err.downcast::<ProviderError>() {
+        Ok(mut err) => {
+            err.request_pointer =
+                named_input_position(&err).map(|(item, part)| resolve_pointer(sources, item, part));
+            err.into()
+        }
+        Err(err) => err,
+    }
+}
+
+/// Maps a wire position to the one image it names.
+fn resolve_pointer(sources: &InputSources, item: usize, part: Option<usize>) -> RequestPointer {
+    let Some(Some(message)) = sources.messages.get(item).copied() else {
+        return RequestPointer::Other;
+    };
+    rejected_image(sources, item, part).map_or(RequestPointer::Other, |image| {
+        RequestPointer::Image { message, image }
+    })
+}
+
+/// The image of item `item` a rejection names: the one at content part
+/// `part` when the rejection names a part, otherwise the item's only image.
+fn rejected_image(sources: &InputSources, item: usize, part: Option<usize>) -> Option<usize> {
+    let mut images = sources.images.iter().filter(|wire| wire.item == item);
+    match part {
+        Some(part) => images.find(|wire| wire.part == part).map(|wire| wire.image),
+        None => match (images.next(), images.next()) {
+            (Some(only), None) => Some(only.image),
+            _ => None,
+        },
+    }
+}
+
+/// The input item index a provider error names (`input[<n>]`), and the
+/// content part index right after it (`input[<n>].content[<m>]`) when it
+/// names one.
+fn named_input_position(err: &ProviderError) -> Option<(usize, Option<usize>)> {
+    let haystack = format!("{} {}", err.message, err.details.as_deref().unwrap_or(""));
+    let (item, rest) = bracketed_index(&haystack, "input[")?;
+    let part = rest
+        .strip_prefix(".content[")
+        .and_then(|rest| bracketed_index(rest, ""))
+        .map(|(part, _)| part);
+    Some((item, part))
+}
+
+/// Parses `<prefix><n>]` at the first `prefix` in `text`, returning `n` and
+/// the text after the `]`.
+fn bracketed_index<'a>(text: &'a str, prefix: &str) -> Option<(usize, &'a str)> {
+    let start = text.find(prefix)? + prefix.len();
+    let rest = &text[start..];
+    let end = rest.find(']')?;
+    let index = rest[..end].trim().parse().ok()?;
+    Some((index, &rest[end + 1..]))
 }
 
 /// Which reasoning items of one message go back on the wire.
@@ -275,6 +394,7 @@ fn append_input_for_message(
     replay_reasoning: ReplayScope<'_>,
     names: &ToolNames,
     input: &mut Vec<InputItem>,
+    images: &mut Vec<EmittedImage>,
 ) {
     use crate::MessageContent;
 
@@ -294,9 +414,16 @@ fn append_input_for_message(
             ));
         }
         ("assistant", MessageContent::Blocks(blocks)) => {
-            append_assistant_blocks(blocks, msg.phase.as_deref(), replay_reasoning, names, input);
+            append_assistant_blocks(
+                blocks,
+                msg.phase.as_deref(),
+                replay_reasoning,
+                names,
+                input,
+                images,
+            );
         }
-        ("user", MessageContent::Blocks(blocks)) => append_user_blocks(blocks, input),
+        ("user", MessageContent::Blocks(blocks)) => append_user_blocks(blocks, input, images),
         _ => {}
     }
 }
@@ -307,9 +434,10 @@ fn append_assistant_blocks(
     replay_reasoning: ReplayScope<'_>,
     names: &ToolNames,
     input: &mut Vec<InputItem>,
+    images: &mut Vec<EmittedImage>,
 ) {
     let phase = explicit_phase.unwrap_or_else(|| assistant_phase_for_blocks(blocks));
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         match block {
             ChatContentBlock::Text { text, .. } => {
                 input.push(message_item(
@@ -332,25 +460,36 @@ fn append_assistant_blocks(
                 input: arguments,
                 ..
             } => input.push(function_call_item(id, &names.to_wire(name), arguments)),
-            ChatContentBlock::ToolResult(result) => append_tool_result(result, input),
+            ChatContentBlock::ToolResult(result) => {
+                append_tool_result(result, index, input, images);
+            }
             ChatContentBlock::Image { .. } => {}
         }
     }
 }
 
-fn append_user_blocks(blocks: &[ChatContentBlock], input: &mut Vec<InputItem>) {
+fn append_user_blocks(
+    blocks: &[ChatContentBlock],
+    input: &mut Vec<InputItem>,
+    images: &mut Vec<EmittedImage>,
+) {
     let mut content_parts = Vec::new();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         match block {
             ChatContentBlock::Text { text, .. } => {
                 content_parts.push(InputContent::InputText { text: text.clone() });
             }
             ChatContentBlock::Image { mime_type, data } => {
+                images.push((
+                    input.len(),
+                    content_parts.len(),
+                    ImagePosition::Block(index),
+                ));
                 content_parts.push(input_image_content(mime_type, data));
             }
             ChatContentBlock::ToolResult(result) => {
                 flush_user_content_parts(input, &mut content_parts);
-                append_tool_result(result, input);
+                append_tool_result(result, index, input, images);
             }
             _ => {}
         }
@@ -365,7 +504,15 @@ fn flush_user_content_parts(input: &mut Vec<InputItem>, content_parts: &mut Vec<
     input.push(message_item("user", None, std::mem::take(content_parts)));
 }
 
-fn append_tool_result(result: &zdx_types::ToolResult, input: &mut Vec<InputItem>) {
+/// Appends a tool result: a `function_call_output` item and, when the result
+/// carries an image, a `user` item with its first image. `block` is the
+/// result's block index in its message.
+fn append_tool_result(
+    result: &zdx_types::ToolResult,
+    block: usize,
+    input: &mut Vec<InputItem>,
+    images: &mut Vec<EmittedImage>,
+) {
     let (output, has_image) = crate::shared::extract_tool_result_with_image(&result.content);
     let call_id = result
         .tool_use_id
@@ -379,6 +526,13 @@ fn append_tool_result(result: &zdx_types::ToolResult, input: &mut Vec<InputItem>
 
     input.push(function_call_output_item(call_id, output));
     if let Some((mime_type, data)) = has_image {
+        if let zdx_types::ToolResultContent::Blocks(inner) = &result.content
+            && let Some(inner) = inner
+                .iter()
+                .position(|part| matches!(part, zdx_types::ToolResultBlock::Image { .. }))
+        {
+            images.push((input.len(), 0, ImagePosition::ToolResult { block, inner }));
+        }
         input.push(message_item(
             "user",
             None,
@@ -718,6 +872,172 @@ mod tests {
                 .any(|item| item.item_type == "reasoning" && item.id.as_deref() == Some("rs_step")),
             "the in-flight turn's reasoning item must survive its tool round trip"
         );
+    }
+
+    fn image(message: usize, image: usize) -> RequestPointer {
+        RequestPointer::Image { message, image }
+    }
+
+    fn image_block() -> zdx_types::ToolResultBlock {
+        zdx_types::ToolResultBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: "AAAA".to_string(),
+        }
+    }
+
+    /// A rejection names an input item. The system prompt item and messages
+    /// that become several items shift item indexes away from message
+    /// indexes, so the error gets the index of the message the item came
+    /// from: here the tool-result message, not the user image before it.
+    #[test]
+    fn rejected_input_item_is_mapped_to_its_message() {
+        let messages = vec![
+            ChatMessage {
+                role: "user".to_string(),
+                phase: None,
+                context: None,
+                context_key: None,
+                content: MessageContent::Blocks(vec![
+                    ChatContentBlock::text("compare"),
+                    ChatContentBlock::Image {
+                        mime_type: "image/png".to_string(),
+                        data: "BBBB".to_string(),
+                    },
+                ]),
+            },
+            ChatMessage::assistant_blocks(vec![
+                ChatContentBlock::text("Reading."),
+                ChatContentBlock::tool_use("call_1|fc_1", "read", serde_json::json!({})),
+            ]),
+            ChatMessage::tool_results(vec![zdx_types::ToolResult {
+                tool_use_id: "call_1|fc_1".to_string(),
+                content: zdx_types::ToolResultContent::Blocks(vec![
+                    zdx_types::ToolResultBlock::Text {
+                        text: "{}".to_string(),
+                    },
+                    image_block(),
+                ]),
+                is_error: false,
+            }]),
+        ];
+        let (input, sources) =
+            build_input_with_sources(&messages, Some("system"), None, &ToolNames::default());
+        assert_eq!(
+            sources.messages,
+            [None, Some(0), Some(1), Some(1), Some(2), Some(2)],
+            "developer, user, assistant text, call, output, image"
+        );
+        assert_eq!(input.len(), sources.messages.len());
+
+        let reject = |body: &str| {
+            let err: anyhow::Error = ProviderError::http_status(400, body).into();
+            let err = with_request_pointer(err, &sources)
+                .downcast::<ProviderError>()
+                .unwrap();
+            err.request_pointer
+        };
+        let named = r#"{"error":{"message":"invalid image data at input[5].content[0]"}}"#;
+        assert_eq!(reject(named), Some(image(2, 0)));
+        let system = r#"{"error":{"message":"Invalid value at input[0]"}}"#;
+        assert_eq!(reject(system), Some(RequestPointer::Other));
+        let out_of_range = r#"{"error":{"message":"invalid image data at input[9]"}}"#;
+        assert_eq!(reject(out_of_range), Some(RequestPointer::Other));
+        let call = r#"{"error":{"message":"invalid image data at input[3]"}}"#;
+        assert_eq!(reject(call), Some(RequestPointer::Other));
+        assert_eq!(reject("invalid image data"), None);
+    }
+
+    /// `input[n].content[m]` is a wire position: the system prompt shifts
+    /// items, a tool result splits a user message into several items, and a
+    /// part index counts text parts too. Each wire image maps back to its
+    /// index in the message's image list, so only the rejected one is named.
+    /// A position that is not exactly one image is `Other`, never a guess.
+    #[test]
+    fn rejected_image_part_is_mapped_through_wire_offsets() {
+        let inline = |data: &str| ChatContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: data.to_string(),
+        };
+        let messages = vec![
+            ChatMessage::user("hi"),
+            ChatMessage {
+                role: "user".to_string(),
+                phase: None,
+                context: None,
+                context_key: None,
+                content: MessageContent::Blocks(vec![
+                    ChatContentBlock::text("compare"),
+                    inline("A"),
+                    inline("B"),
+                    ChatContentBlock::ToolResult(zdx_types::ToolResult {
+                        tool_use_id: "call_1|fc_1".to_string(),
+                        content: zdx_types::ToolResultContent::Blocks(vec![
+                            zdx_types::ToolResultBlock::Text {
+                                text: "{}".to_string(),
+                            },
+                            image_block(),
+                        ]),
+                        is_error: false,
+                    }),
+                    ChatContentBlock::text("and"),
+                    inline("C"),
+                ]),
+            },
+        ];
+        let (input, sources) =
+            build_input_with_sources(&messages, Some("system"), None, &ToolNames::default());
+        assert_eq!(
+            sources.messages,
+            [None, Some(0), Some(1), Some(1), Some(1), Some(1)],
+            "developer, user, user[text, A, B], output, user[tool image], user[text, C]"
+        );
+        assert_eq!(input.len(), sources.messages.len());
+        let wire: Vec<_> = sources
+            .images
+            .iter()
+            .map(|wire| (wire.item, wire.part, wire.image))
+            .collect();
+        assert_eq!(wire, [(2, 1, 0), (2, 2, 1), (4, 0, 2), (5, 1, 3)]);
+
+        let reject = |message: &str| {
+            let body = serde_json::json!({ "error": { "message": message } }).to_string();
+            let err: anyhow::Error = ProviderError::http_status(400, &body).into();
+            let err = with_request_pointer(err, &sources)
+                .downcast::<ProviderError>()
+                .unwrap();
+            err.request_pointer
+        };
+        assert_eq!(
+            reject("Invalid 'input[2].content[2].image_url'. invalid image data"),
+            Some(image(1, 1))
+        );
+        assert_eq!(
+            reject("invalid image data at input[4].content[0]"),
+            Some(image(1, 2))
+        );
+        assert_eq!(
+            reject("invalid image data at input[5].content[1]"),
+            Some(image(1, 3))
+        );
+        assert_eq!(reject("invalid image data at input[4]"), Some(image(1, 2)));
+        let other = Some(RequestPointer::Other);
+        assert_eq!(
+            reject("invalid image data at input[2]"),
+            other,
+            "two images"
+        );
+        assert_eq!(
+            reject("invalid image data at input[2].content[0]"),
+            other,
+            "text"
+        );
+        assert_eq!(reject("invalid image data at input[2].content[9]"), other);
+        assert_eq!(
+            reject("invalid image data at input[3]"),
+            other,
+            "call output"
+        );
+        assert_eq!(reject("invalid image data at input[0]"), other, "system");
     }
 
     #[test]

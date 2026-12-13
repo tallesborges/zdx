@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
+use zdx_types::{ImagePosition, RequestPointer};
 
 use crate::config::{Config, CustomProviderApi, TextVerbosity, ThinkingLevel};
 use crate::core::events::{AgentEvent, ErrorKind, NoticeKind, ToolOutput, TurnStatus};
@@ -819,7 +820,11 @@ fn truncate_for_error(s: &str, max_len: usize) -> String {
     if s.len() <= max_len {
         s.to_string()
     } else {
-        format!("{}... (truncated, {} total bytes)", &s[..max_len], s.len())
+        format!(
+            "{}... (truncated, {} total bytes)",
+            &s[..floor_char_boundary(s, max_len)],
+            s.len()
+        )
     }
 }
 
@@ -1052,17 +1057,6 @@ fn omitted_invalid_image_text(path: Option<&str>) -> String {
     }
 }
 
-/// The wire-message index a provider error names (`input[<n>]`), when it
-/// carries one. Wire messages are a 1:1 projection of the live history, so
-/// the index addresses the same message here.
-fn invalid_image_input_index(err: &ProviderError) -> Option<usize> {
-    let haystack = format!("{} {}", err.message, err.details.as_deref().unwrap_or(""));
-    let start = haystack.find("input[")? + "input[".len();
-    let rest = &haystack[start..];
-    let end = rest.find(']')?;
-    rest[..end].trim().parse().ok()
-}
-
 /// The file a tool-result image came from, from the JSON envelope in its
 /// text block, when the result carries one.
 fn tool_result_image_path(result: &ToolResult) -> Option<String> {
@@ -1074,53 +1068,78 @@ fn tool_result_image_path(result: &ToolResult) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Replaces every image in one message with omitted-image text, returning
-/// true when anything was replaced. Covers inline user images and images
-/// carried inside tool results (the `Read` path).
-fn strip_images_from_message(message: &mut ChatMessage) -> bool {
+/// Replaces the image at `position` in one message with omitted-image text,
+/// returning true when an image was replaced. Covers inline user images and
+/// images carried inside tool results (the `Read` path).
+fn strip_image_at(message: &mut ChatMessage, position: ImagePosition) -> bool {
     let MessageContent::Blocks(blocks) = &mut message.content else {
         return false;
     };
-    let mut stripped = false;
-    for block in blocks.iter_mut() {
-        match block {
-            ChatContentBlock::Image { .. } => {
+    match position {
+        ImagePosition::Block(index) => match blocks.get_mut(index) {
+            Some(block @ ChatContentBlock::Image { .. }) => {
                 *block = ChatContentBlock::text(omitted_invalid_image_text(None));
-                stripped = true;
+                true
             }
-            ChatContentBlock::ToolResult(result) => {
-                let path = tool_result_image_path(result);
-                let ToolResultContent::Blocks(inner) = &mut result.content else {
-                    continue;
-                };
-                for inner_block in inner.iter_mut() {
-                    if matches!(inner_block, ToolResultBlock::Image { .. }) {
-                        *inner_block = ToolResultBlock::Text {
-                            text: omitted_invalid_image_text(path.as_deref()),
-                        };
-                        stripped = true;
-                    }
+            _ => false,
+        },
+        ImagePosition::ToolResult { block, inner } => {
+            let Some(ChatContentBlock::ToolResult(result)) = blocks.get_mut(block) else {
+                return false;
+            };
+            let path = tool_result_image_path(result);
+            let ToolResultContent::Blocks(parts) = &mut result.content else {
+                return false;
+            };
+            match parts.get_mut(inner) {
+                Some(part @ ToolResultBlock::Image { .. }) => {
+                    *part = ToolResultBlock::Text {
+                        text: omitted_invalid_image_text(path.as_deref()),
+                    };
+                    true
                 }
+                _ => false,
             }
-            _ => {}
         }
     }
-    stripped
 }
 
 /// Strips the image a provider rejected as invalid from live history.
 ///
-/// Targets the message the error names when it names one, and falls back to
-/// every image in history when it does not (or when that message holds no
-/// image). Returns true when an image was actually replaced.
+/// When the error names a request position (`ProviderError::request_pointer`,
+/// set by the provider code that can map its wire position to history), it
+/// strips that image only, and nothing when the position is not exactly one
+/// image in history. When the error names no position, it strips the image
+/// only when the request carries exactly one. Otherwise it strips nothing: a
+/// guess could drop a good image and resend the bad one. Returns true when an
+/// image was actually replaced.
 fn strip_invalid_images(messages: &mut [ChatMessage], err: &ProviderError) -> bool {
-    if let Some(index) = invalid_image_input_index(err)
-        && let Some(message) = messages.get_mut(index)
-        && strip_images_from_message(message)
-    {
-        return true;
+    let target = match err.request_pointer {
+        Some(RequestPointer::Image { message, image }) => messages
+            .get(message)
+            .and_then(|m| m.image_positions().get(image).copied())
+            .map(|position| (message, position)),
+        Some(RequestPointer::Other) => None,
+        None => {
+            let mut images = messages.iter().enumerate().flat_map(|(index, m)| {
+                m.image_positions()
+                    .into_iter()
+                    .map(move |position| (index, position))
+            });
+            match (images.next(), images.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        }
+    };
+    if let Some((index, position)) = target {
+        return strip_image_at(&mut messages[index], position);
     }
-    messages.iter_mut().any(strip_images_from_message)
+    tracing::warn!(
+        pointer = ?err.request_pointer,
+        "provider rejected an image that cannot be told apart; keeping every image"
+    );
+    false
 }
 
 /// Tools whose successful result proves this turn started or reached work in
@@ -3481,6 +3500,20 @@ fn finalize_non_tool_turn(
     offers_dispatch: bool,
 ) -> (String, Vec<ChatMessage>) {
     let mut finalized = turn.finalize();
+    // This turn did not end in `tool_use`, so no tool ran. A call the model
+    // had started (a response cut at the output limit, or stopped by a
+    // filter) has no result and never gets one: saving it would unbalance
+    // the next request, so it is dropped like on a provider failure.
+    let before = finalized.blocks.len();
+    finalized
+        .blocks
+        .retain(|block| !matches!(block, ChatContentBlock::ToolUse { .. }));
+    if finalized.blocks.len() < before {
+        tracing::warn!(
+            dropped = before - finalized.blocks.len(),
+            "Dropped tool calls of a response that did not ask for tool execution"
+        );
+    }
     // Phantom-dispatch guard: in a turn that can start workers, an answer
     // that says work started while this turn made no dispatch call gets a
     // correction appended. The model's text is kept as written.
@@ -3670,6 +3703,16 @@ fn emit_stop_reason_notice(stop_reason: Option<&str>, sender: &EventSender) {
             NoticeKind::OutputLimit,
             "Generation stopped at the output token limit. The response is incomplete; continue or retry for the rest.",
             "stop_reason=max_tokens",
+        ),
+        Some("content_filter") => (
+            NoticeKind::Refusal,
+            "Generation was stopped by the provider's content filter. The response is incomplete.",
+            "stop_reason=content_filter",
+        ),
+        Some("incomplete") => (
+            NoticeKind::OutputLimit,
+            "Generation stopped before the response was complete. Continue or retry for the rest.",
+            "stop_reason=incomplete",
         ),
         _ => return,
     };
@@ -4385,6 +4428,12 @@ mod tests {
                 "context window exceeded",
             ),
             ("max_tokens", NoticeKind::OutputLimit, "output token limit"),
+            ("content_filter", NoticeKind::Refusal, "content filter"),
+            (
+                "incomplete",
+                NoticeKind::OutputLimit,
+                "before the response was complete",
+            ),
         ] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             emit_stop_reason_notice(Some(reason), &EventSender::new(tx));
@@ -5805,31 +5854,47 @@ mod tests {
         assert!(!can_transparently_retry_stream(&state));
     }
 
-    /// Verifies mid-stream retryable errors (e.g. Anthropic `overloaded_error`
-    /// before any stream events are emitted remain transparently retryable.
+    fn image_message(data: &str) -> ChatMessage {
+        ChatMessage {
+            role: "user".to_string(),
+            phase: None,
+            context: None,
+            context_key: None,
+            content: MessageContent::Blocks(vec![
+                ChatContentBlock::text("see"),
+                ChatContentBlock::Image {
+                    mime_type: "image/png".to_string(),
+                    data: data.to_string(),
+                },
+            ]),
+        }
+    }
+
+    fn has_image(message: &ChatMessage) -> bool {
+        matches!(
+            &message.content,
+            MessageContent::Blocks(blocks)
+                if blocks.iter().any(|b| matches!(b, ChatContentBlock::Image { .. }))
+        )
+    }
+
+    /// The message the provider resolved is the only one stripped, wherever
+    /// it sits; other messages keep their images.
     #[test]
     fn strip_invalid_images_replaces_only_the_named_message() {
         let mut messages = vec![
-            ChatMessage::user("look"),
-            ChatMessage {
-                role: "user".to_string(),
-                phase: None,
-                context: None,
-                context_key: None,
-                content: MessageContent::Blocks(vec![
-                    ChatContentBlock::text("see"),
-                    ChatContentBlock::Image {
-                        mime_type: "image/png".to_string(),
-                        data: "AAAA".to_string(),
-                    },
-                ]),
-            },
-            ChatMessage::user("other"),
+            image_message("AAAA"),
+            image_message("BBBB"),
+            image_message("CCCC"),
         ];
-        let err = ProviderError::http_status(
+        let mut err = ProviderError::http_status(
             400,
-            r#"{"error":{"message":"invalid image data at input[1].content[0]"}}"#,
+            r#"{"error":{"message":"invalid image data at input[4].content[1]"}}"#,
         );
+        err.request_pointer = Some(RequestPointer::Image {
+            message: 1,
+            image: 0,
+        });
         assert!(err.is_invalid_image());
         assert!(strip_invalid_images(&mut messages, &err));
         let MessageContent::Blocks(blocks) = &messages[1].content else {
@@ -5839,7 +5904,33 @@ mod tests {
             blocks[1],
             ChatContentBlock::text("[image omitted: invalid image data]")
         );
-        // Nothing left to strip: a second pass must not claim success.
+        assert!(has_image(&messages[0]) && has_image(&messages[2]));
+    }
+
+    /// Without a pointer, the wire index in the error text is not used as a
+    /// message index, and no message is preferred over another: with one
+    /// image in each of two messages, nothing is stripped. A request with one
+    /// image left is stripped, and a pass with nothing left does not claim
+    /// success.
+    #[test]
+    fn strip_invalid_images_without_a_pointer_needs_a_single_image() {
+        let original = vec![
+            image_message("AAAA"),
+            image_message("BBBB"),
+            ChatMessage::user("other"),
+        ];
+        let err = ProviderError::http_status(
+            400,
+            r#"{"error":{"message":"invalid image data at input[0].content[1]"}}"#,
+        );
+        assert_eq!(err.request_pointer, None);
+        let mut messages = original.clone();
+        assert!(!strip_invalid_images(&mut messages, &err));
+        assert_eq!(messages, original);
+
+        let mut messages = vec![ChatMessage::user("earlier"), image_message("BBBB")];
+        assert!(strip_invalid_images(&mut messages, &err));
+        assert!(!has_image(&messages[1]));
         assert!(!strip_invalid_images(&mut messages, &err));
     }
 
@@ -6056,6 +6147,131 @@ mod tests {
                 text: "[image omitted: invalid image data at /tmp/menu-crop.png]".to_string()
             }
         );
+    }
+
+    fn image_block(data: &str) -> ChatContentBlock {
+        ChatContentBlock::Image {
+            mime_type: "image/png".to_string(),
+            data: data.to_string(),
+        }
+    }
+
+    /// A user message with two inline images and a tool result with one.
+    fn many_images_message() -> ChatMessage {
+        ChatMessage {
+            role: "user".to_string(),
+            phase: None,
+            context: None,
+            context_key: None,
+            content: MessageContent::Blocks(vec![
+                ChatContentBlock::text("compare"),
+                image_block("GOOD"),
+                image_block("BAD"),
+                ChatContentBlock::ToolResult(ToolResult {
+                    tool_use_id: "tool-1".to_string(),
+                    content: ToolResultContent::Blocks(vec![
+                        ToolResultBlock::Text {
+                            text: r#"{"ok":true,"data":{"file_path":"/tmp/shot.png"}}"#.to_string(),
+                        },
+                        ToolResultBlock::Image {
+                            mime_type: "image/png".to_string(),
+                            data: "TOOL".to_string(),
+                        },
+                    ]),
+                    is_error: false,
+                }),
+            ]),
+        }
+    }
+
+    fn rejection(pointer: Option<RequestPointer>) -> ProviderError {
+        let mut err = ProviderError::http_status(
+            400,
+            r#"{"error":{"message":"invalid image data at input[1].content[2]"}}"#,
+        );
+        err.request_pointer = pointer;
+        err
+    }
+
+    fn pointer(message: usize, image: usize) -> RequestPointer {
+        RequestPointer::Image { message, image }
+    }
+
+    /// The image the provider pinned is the only one replaced; its siblings
+    /// in the same message, inline or inside a tool result, keep their bytes.
+    #[test]
+    fn strip_invalid_images_replaces_only_the_pinned_image() {
+        let mut messages = vec![many_images_message()];
+        assert!(strip_invalid_images(
+            &mut messages,
+            &rejection(Some(pointer(0, 1)))
+        ));
+        let MessageContent::Blocks(blocks) = &messages[0].content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(blocks[1], image_block("GOOD"));
+        assert_eq!(
+            blocks[2],
+            ChatContentBlock::text("[image omitted: invalid image data]")
+        );
+        assert_eq!(messages[0].image_positions().len(), 2);
+
+        let mut messages = vec![many_images_message()];
+        assert!(strip_invalid_images(
+            &mut messages,
+            &rejection(Some(pointer(0, 2)))
+        ));
+        let MessageContent::Blocks(blocks) = &messages[0].content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(blocks[1], image_block("GOOD"));
+        assert_eq!(blocks[2], image_block("BAD"));
+        let ChatContentBlock::ToolResult(result) = &blocks[3] else {
+            panic!("expected tool result");
+        };
+        let ToolResultContent::Blocks(inner) = &result.content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(
+            inner[1],
+            ToolResultBlock::Text {
+                text: "[image omitted: invalid image data at /tmp/shot.png]".to_string()
+            }
+        );
+    }
+
+    /// When the error names no single image and the request holds several,
+    /// nothing is replaced: the error surfaces instead of a retry that could
+    /// drop a good image and resend the bad one. A pointer that names
+    /// something other than one image in history (`Other`, an image or
+    /// message out of range, a message without images) never falls back to a
+    /// different image, even when the request holds only one.
+    #[test]
+    fn strip_invalid_images_keeps_every_image_when_the_target_is_ambiguous() {
+        let original = vec![ChatMessage::user("earlier"), many_images_message()];
+        for err in [
+            rejection(None),
+            rejection(Some(RequestPointer::Other)),
+            rejection(Some(pointer(1, 7))),
+            rejection(Some(pointer(5, 0))),
+            rejection(Some(pointer(0, 0))),
+        ] {
+            let mut messages = original.clone();
+            assert!(!strip_invalid_images(&mut messages, &err), "{err:?}");
+            assert_eq!(messages, original);
+        }
+
+        let original = vec![ChatMessage::user("earlier"), image_message("ONLY")];
+        for err in [
+            rejection(Some(RequestPointer::Other)),
+            rejection(Some(pointer(1, 1))),
+            rejection(Some(pointer(0, 0))),
+            rejection(Some(pointer(2, 0))),
+        ] {
+            let mut messages = original.clone();
+            assert!(!strip_invalid_images(&mut messages, &err), "{err:?}");
+            assert_eq!(messages, original);
+        }
     }
 
     #[tokio::test]
@@ -6885,6 +7101,191 @@ mod tests {
                 origin: "route-a/fp/model-a".to_string(),
             })
         );
+    }
+
+    /// Runs synthetic Responses SSE events through the real parser and the
+    /// engine's stream consumer.
+    async fn consume_responses_events(
+        events: &[serde_json::Value],
+    ) -> (StreamState, Vec<Arc<AgentEvent>>) {
+        use futures_util::stream;
+
+        use crate::providers::openai::responses::ResponsesSseParser;
+
+        let body = events.iter().fold(String::new(), |mut body, event| {
+            body.push_str("data: ");
+            body.push_str(&event.to_string());
+            body.push_str("\n\n");
+            body
+        });
+        let bytes = stream::iter([Ok::<_, std::io::Error>(bytes::Bytes::from(body))]);
+        let parser = ResponsesSseParser::new(bytes, "model-a".to_string());
+        let provider_stream: ProviderStream = Box::pin(parser);
+
+        let (tx, mut rx) = create_event_channel();
+        let sender = EventSender::new(tx);
+        let state = consume_stream(
+            provider_stream,
+            &[],
+            &sender,
+            None,
+            "model-a",
+            "openai-codex",
+            std::time::Instant::now(),
+        )
+        .await
+        .unwrap_or_else(|(err, _)| panic!("stream failed: {err:?}"));
+        let mut emitted = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            emitted.push(event);
+        }
+        (state, emitted)
+    }
+
+    /// A reasoning summary that arrives only when the item is done is stored
+    /// once, with its replay token.
+    #[tokio::test]
+    async fn responses_done_only_reasoning_summary_is_stored_once() {
+        let (state, _) = consume_responses_events(&[
+            serde_json::json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"type": "reasoning", "id": "rs_1", "summary": []}}),
+            serde_json::json!({"type": "response.output_item.done", "output_index": 0,
+                "item": {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc",
+                         "summary": [{"type": "summary_text", "text": "Only here."}]}}),
+            serde_json::json!({"type": "response.completed",
+                "response": {"status": "completed", "usage": {}}}),
+        ])
+        .await;
+
+        let blocks = state.turn.finalize().blocks;
+        let [ChatContentBlock::Reasoning(block)] = &blocks[..] else {
+            panic!("expected one reasoning block, got {blocks:?}");
+        };
+        assert_eq!(block.text.as_deref(), Some("Only here."));
+        assert!(matches!(
+            &block.replay,
+            Some(ReplayToken::OpenAI { id, .. }) if id == "rs_1"
+        ));
+    }
+
+    /// A Responses answer cut at the output limit after it started a tool
+    /// call: the partial text and the usage are kept, the user gets the
+    /// output-limit notice, and the unfinished call is neither run nor saved.
+    #[tokio::test]
+    async fn responses_incomplete_turn_keeps_text_and_usage_and_drops_the_call() {
+        let (state, emitted) = consume_responses_events(&[
+            serde_json::json!({"type": "response.output_item.added", "output_index": 0,
+                "item": {"type": "message", "id": "msg_1", "role": "assistant"}}),
+            serde_json::json!({"type": "response.output_text.delta", "output_index": 0,
+                "delta": "Partial answer"}),
+            serde_json::json!({"type": "response.output_item.done", "output_index": 0,
+                "item": {"type": "message", "id": "msg_1", "role": "assistant"}}),
+            serde_json::json!({"type": "response.output_item.added", "output_index": 1,
+                "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1",
+                         "name": "read", "arguments": ""}}),
+            serde_json::json!({"type": "response.function_call_arguments.delta",
+                "output_index": 1, "item_id": "fc_1", "delta": "{\"file_pa"}),
+            serde_json::json!({"type": "response.incomplete", "response": {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 20, "output_tokens": 7}}}),
+        ])
+        .await;
+
+        assert_eq!(state.stop_reason.as_deref(), Some("max_tokens"));
+        assert!(state.turn.has_tool_uses());
+        assert!(!state.needs_tool_execution());
+        let usage: Vec<(u64, u64)> = emitted
+            .iter()
+            .filter_map(|event| match &**event {
+                AgentEvent::UsageUpdate {
+                    input_tokens,
+                    output_tokens,
+                    ..
+                } => Some((*input_tokens, *output_tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(usage.iter().map(|u| u.0).sum::<u64>(), 20);
+        assert_eq!(usage.iter().map(|u| u.1).sum::<u64>(), 7);
+
+        let (tx, mut rx) = create_event_channel();
+        let sender = EventSender::new(tx);
+        emit_stop_reason_notice(state.stop_reason.as_deref(), &sender);
+        let mut messages = vec![ChatMessage::user("go")];
+        let (final_text, saved) =
+            finalize_non_tool_turn(&mut messages, state.turn, &sender, 1, false);
+
+        assert_eq!(final_text, "Partial answer");
+        assert_eq!(saved.len(), 2);
+        let MessageContent::Blocks(blocks) = &saved[1].content else {
+            panic!("expected blocks, got {:?}", saved[1].content);
+        };
+        assert_eq!(blocks, &[ChatContentBlock::text("Partial answer")]);
+        let first = rx.try_recv().expect("expected a notice");
+        assert!(
+            matches!(
+                &*first,
+                AgentEvent::Notice {
+                    kind: NoticeKind::OutputLimit,
+                    ..
+                }
+            ),
+            "{first:?}"
+        );
+    }
+
+    /// A call whose arguments did complete is dropped too when the response
+    /// ended without asking for tool execution: nothing ran it.
+    #[test]
+    fn non_tool_turn_drops_complete_and_malformed_calls() {
+        let mut turn = AssistantTurnBuilder::new(String::new());
+        turn.ensure_text_part_mut(0).text = "Text".to_string();
+        for (index, input_json) in [(1, r#"{"file_path":"a"}"#), (2, r#"{"file_pa"#)] {
+            turn.push_tool_use(ToolUseBuilder {
+                index,
+                id: format!("call_{index}"),
+                name: "read".to_string(),
+                input_json: input_json.to_string(),
+                input_preview_len: 0,
+                id_origin: zdx_types::IdOrigin::Real,
+                replay: None,
+            });
+        }
+        let (tx, _rx) = create_event_channel();
+        let mut messages = Vec::new();
+        let (_, saved) =
+            finalize_non_tool_turn(&mut messages, turn, &EventSender::new(tx), 0, false);
+
+        let MessageContent::Blocks(blocks) = &saved[0].content else {
+            panic!("expected blocks");
+        };
+        assert_eq!(blocks, &[ChatContentBlock::text("Text")]);
+    }
+
+    /// Truncating a non-ASCII string for an error cuts on a character
+    /// boundary instead of panicking.
+    #[test]
+    fn truncate_for_error_cuts_on_a_char_boundary() {
+        let text = "é".repeat(400);
+        let cut = truncate_for_error(&text, 501);
+        assert!(cut.starts_with(&"é".repeat(250)));
+        assert!(cut.contains("truncated, 800 total bytes"));
+        // The 13-byte prefix puts byte 500 inside a two-byte character.
+        let finalized = {
+            let mut turn = AssistantTurnBuilder::new(String::new());
+            turn.push_tool_use(ToolUseBuilder {
+                index: 0,
+                id: "call_1".to_string(),
+                name: "write".to_string(),
+                input_json: format!("{{\"content\": \"{text}"),
+                input_preview_len: 0,
+                id_origin: zdx_types::IdOrigin::Real,
+                replay: None,
+            });
+            turn.finalize()
+        };
+        assert_eq!(finalized.malformed_results.len(), 1);
     }
 
     /// An empty `ReasoningDelta` MUST NOT flush buffered usage and MUST
