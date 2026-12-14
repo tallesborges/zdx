@@ -272,7 +272,7 @@ echo '{"reply":"thread_updated","thread_id":"x"}'; exit 0;; esac;; esac
 	if reply := raw(t, f.home, `{"op":"update_thread","thread_id":"thread-2","persistent_profile":"orchestrator"}`); reply["reply"] != "thread_updated" {
 		t.Fatalf("%v", reply)
 	}
-	if got := f.read("ops"); !strings.Contains(got, "thread-op --protocol 2 --worker-exec 1 |") || !strings.Contains(got, `"thread_id":"thread-2"`) {
+	if got := f.read("ops"); !strings.Contains(got, "thread-op --protocol 2 --worker-exec 2 |") || !strings.Contains(got, `"thread_id":"thread-2"`) {
 		t.Fatalf("the runner got %q", got)
 	}
 	if reply := raw(t, f.home, `{"op":"update_thread","thread_id":"thread-1","title":"x"}`); reply["reply"] != "thread_updated" {

@@ -289,7 +289,7 @@ loop:
 	}
 	// The events are closed, so the turn has ended.
 	end := t.Turn.Wait()
-	plan, err := p.Planner.PlanReply(ctx, final.FinalText, target, t.ThreadID, end.TouchedWorkers)
+	plan, err := p.Planner.PlanReply(ctx, final.FinalText, target, t.ThreadID, TurnLinks{Workers: end.TouchedWorkers, Peers: end.PeerMessages})
 	if err != nil {
 		p.log().Error("failed to plan the reply", "thread", t.ThreadID, "err", err)
 		if statusID != nil {
@@ -341,7 +341,7 @@ func (p *Presenter) renderReplay(ctx context.Context, t RoutedTurn, target Reply
 		plan = render.PlanReply(render.Reply{HTML: text}, render.Options{})
 	} else {
 		var err error
-		if plan, err = p.Planner.PlanReply(ctx, final.FinalText, target, t.ThreadID, nil); err != nil {
+		if plan, err = p.Planner.PlanReply(ctx, final.FinalText, target, t.ThreadID, TurnLinks{}); err != nil {
 			p.log().Error("failed to plan a replayed reply; it is lost", "thread", t.ThreadID, "err", err)
 			return
 		}

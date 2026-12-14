@@ -53,6 +53,8 @@ type Options struct {
 	// Workers are the workers an orchestrator turn created or messaged, with
 	// their URLs resolved (WorkerURL).
 	Workers []WorkerLink
+	// Peers are the orchestrators the turn queued a message for.
+	Peers []PeerLink
 }
 
 // ItemKind is the kind of one delivery item.
@@ -157,6 +159,7 @@ func PlanReply(r Reply, o Options) Plan {
 	var fullText string
 	if hasText {
 		fullText = AppendWorkerLinks(o.Workers, r.HTML)
+		fullText = AppendPeerLinks(o.Peers, fullText)
 		fullText = AppendThreadLink(o.MiniAppBase, o.ThreadID, fullText)
 		parts = SplitHTML(fullText, MaxMessageLen)
 	}

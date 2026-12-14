@@ -380,6 +380,34 @@ pub enum TurnKind {
     User,
     /// One or more worker results, batched in arrival order.
     WorkerUpdate,
+    /// A message another orchestrator queued (`Send_Orchestrator_Message`).
+    PeerMessage,
+}
+
+/// One message a turn queued for another orchestrator
+/// (`turn_ended.peer_messages`): queued, not delivered or read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSend {
+    pub thread_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// A `peer_message` event's message: its sender and the text it wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerNotice {
+    pub source_thread_id: String,
+    #[serde(default)]
+    pub source_title: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,6 +444,16 @@ pub enum Event {
         /// and `Send_Thread_Message` calls), first touch first.
         #[serde(default)]
         touched_workers: Vec<String>,
+        /// Messages the turn queued for other orchestrators, in call order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        peer_messages: Vec<PeerSend>,
+    },
+    /// Another orchestrator queued a message for `thread_id`; its turn
+    /// follows.
+    PeerMessage {
+        thread_id: String,
+        route: Option<Route>,
+        peer: PeerNotice,
     },
     /// Inputs removed without running: waiting inputs dropped by a cancel,
     /// and steers a cancelled turn never read.
@@ -466,10 +504,59 @@ impl Event {
             | Self::TurnEnded { thread_id, .. }
             | Self::TurnReplay { thread_id, .. }
             | Self::InputsDropped { thread_id, .. }
+            | Self::PeerMessage { thread_id, .. }
             | Self::Settled { thread_id } => Some(thread_id),
             Self::Worker {
                 owner_thread_id, ..
             } => owner_thread_id.as_deref(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The coordinator's peer lines decode (a `zdx engine send --wait`
+    /// follower reads them) and keep their receipts when printed again.
+    #[test]
+    fn peer_message_lines_round_trip() {
+        let lines = [
+            r#"{"reply":"event","event":{"type":"peer_message","thread_id":"orc-2","route":{"chat":-100,"topic":9},"peer":{"source_thread_id":"orc-1","source_title":"Implement","source_url":"https://t.me/c/1/5","title":"Next","url":"https://t.me/c/1/9","message":"hello"}}}"#,
+            r#"{"reply":"event","event":{"type":"turn_started","thread_id":"orc-2","turn_id":3,"kind":"peer_message","inputs":[{"input_id":4}],"route":{"chat":-100,"topic":9},"followed":false}}"#,
+            r#"{"reply":"event","event":{"type":"turn_ended","thread_id":"orc-1","turn_id":2,"held":false,"touched_workers":[],"peer_messages":[{"thread_id":"orc-2","title":"Next","url":"https://t.me/c/1/9"}]}}"#,
+        ];
+        for line in lines {
+            let reply: Reply =
+                serde_json::from_str(line).unwrap_or_else(|err| panic!("{line}: {err}"));
+            let again = serde_json::to_value(&reply).unwrap();
+            assert_eq!(
+                again,
+                serde_json::from_str::<serde_json::Value>(line).unwrap(),
+                "{line}"
+            );
+        }
+        let Reply::Event {
+            event: Event::PeerMessage {
+                thread_id, peer, ..
+            },
+        } = serde_json::from_str(lines[0]).unwrap()
+        else {
+            panic!("a peer_message event");
+        };
+        assert_eq!(
+            (thread_id.as_str(), peer.message.as_str()),
+            ("orc-2", "hello")
+        );
+        // A turn without receipts prints none, as before.
+        let plain: Reply = serde_json::from_str(
+            r#"{"reply":"event","event":{"type":"turn_ended","thread_id":"t","turn_id":1,"held":false,"touched_workers":[]}}"#,
+        )
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("peer_messages")
+        );
     }
 }

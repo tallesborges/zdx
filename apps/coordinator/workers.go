@@ -21,7 +21,7 @@ import (
 // ServedThreadControls are the orchestrator tools this coordinator runs
 // for a persistent-profile turn; the model is offered no other thread
 // control (child input thread_controls).
-var ServedThreadControls = []string{"Create_Thread", "Send_Thread_Message", "Get_Thread_Status", "Update_Thread", "Remove_Thread_Prompt", "Cancel_Thread"}
+var ServedThreadControls = []string{"Create_Thread", "Send_Thread_Message", "Get_Thread_Status", "Update_Thread", "Remove_Thread_Prompt", "Cancel_Thread", "Send_Orchestrator_Message"}
 
 func servedControl(tool string) bool {
 	for _, name := range ServedThreadControls {
@@ -246,7 +246,20 @@ type workerState struct {
 	// updating counts results whose update text is still being written,
 	// per owner: the owner is not settled meanwhile.
 	updating map[string]int
-	wg       sync.WaitGroup
+	// peerPrompts and peerSteers are the prompt and steer ids a peer-caused
+	// turn queued or steered: their results are peer caused too
+	// (queued.peer), so a loop through workers is refused as well.
+	peerPrompts map[uint64]bool
+	peerSteers  map[uint64]bool
+	wg          sync.WaitGroup
+}
+
+// markPeer records a peer-caused prompt or steer id (s.mu held).
+func markPeer(set *map[uint64]bool, id uint64) {
+	if *set == nil {
+		*set = map[uint64]bool{}
+	}
+	(*set)[id] = true
 }
 
 // ownerWorkers are owner's workers as Rust snapshots (s.mu held).
@@ -407,9 +420,11 @@ func (s *Server) threadControl(threadID, configRoot, tool string, input json.Raw
 		}
 	}
 	next := s.workers.nextPromptID + 1
+	origin := s.turnOrigin(threadID)
 	s.mu.Unlock()
 	line, _ := json.Marshal(map[string]any{"op": "coordinator_thread_control", "owner_thread_id": threadID, "config_root": configRoot,
-		"tool": tool, "input": input, "workers": workers, "cancelling": cancelling, "steer_files": steerFiles, "mirrors": mirrors, "next_prompt_id": next})
+		"tool": tool, "input": input, "workers": workers, "cancelling": cancelling, "steer_files": steerFiles, "mirrors": mirrors, "next_prompt_id": next,
+		"turn_origin": origin})
 	reply, err := s.runWorkerOp(context.Background(), line)
 	if err != nil {
 		// The call may have written (a worker thread, a title): never run
@@ -422,6 +437,9 @@ func (s *Server) threadControl(threadID, configRoot, tool string, input json.Raw
 	}
 	s.mu.Lock()
 	s.applyWorkerAnswer(answer)
+	if peer, _ := origin["peer"].(bool); peer {
+		s.markPeerWork(threadID, next, answer)
+	}
 	// The workers the turn created or prompted (Rust's touched_worker_id).
 	var out struct {
 		OK   bool `json:"ok"`
@@ -446,7 +464,133 @@ func (s *Server) threadControl(threadID, configRoot, tool string, input json.Raw
 	for _, ev := range answer.Events {
 		s.workerEvent(ev)
 	}
-	return answer.Output
+	output := answer.Output
+	for _, e := range answer.Effects {
+		if e.Effect != "peer_message" {
+			continue
+		}
+		if err := s.queuePeerMessage(threadID, e.peer()); err != nil {
+			log.Printf("zdx-go coordinator: thread %s: message for orchestrator %s not queued: %v", threadID, e.ThreadID, err)
+			output = refuse("send_orchestrator_message_failed", "The message was not queued: "+err.Error())
+		}
+	}
+	return output
+}
+
+// markPeerWork marks the prompts and steers a peer-caused turn of owner
+// queued in this call (ids from next on) as peer caused (s.mu held).
+func (s *Server) markPeerWork(owner string, next uint64, answer workerAnswer) {
+	for _, c := range answer.Workers {
+		for _, p := range c.Queue {
+			if p.ID >= next && p.Requester == owner {
+				markPeer(&s.workers.peerPrompts, p.ID)
+			}
+		}
+	}
+	for _, e := range answer.Effects {
+		if e.Effect == "steer_pending" && e.Requester == owner {
+			markPeer(&s.workers.peerSteers, e.SteerID)
+		}
+	}
+}
+
+// peerMessage is a peer_message effect: a message another orchestrator's
+// turn queued (Rust tools::orchestrator::PeerMessage).
+type peerMessage struct {
+	ThreadID     string  `json:"thread_id"`
+	Title        *string `json:"title"`
+	URL          *string `json:"url"`
+	Route        *Route  `json:"route"`
+	Root         *string `json:"root"`
+	Text         string  `json:"text"`
+	Message      string  `json:"message"`
+	SourceThread string  `json:"source_thread_id"`
+	SourceTitle  *string `json:"source_title"`
+	SourceURL    *string `json:"source_url"`
+}
+
+// queuePeerMessage queues m as a turn of its orchestrator thread, as a
+// worker update is queued: never steered, after what waits there, routed
+// to the thread's topic and held for the renderer. Its `peer_message`
+// event goes first, so the topic shows the message before the turn's
+// status. The sender's running turn records it for its reply's links.
+func (s *Server) queuePeerMessage(sender string, m peerMessage) error {
+	if s.ctx.Err() != nil {
+		return fmt.Errorf("the coordinator is stopping")
+	}
+	// check refuses what would send the message anywhere but the route and
+	// workspace it was authorized for (s.mu held): a thread that answers in
+	// another topic now (an alias or a resumed topic), or one without a
+	// known workspace.
+	check := func(th *threadState) (string, error) {
+		root := ""
+		if m.Root != nil {
+			root = *m.Root
+		}
+		if th != nil {
+			if th.route != nil && !sameRoute(th.route, m.Route) {
+				return "", fmt.Errorf("thread %s now answers in another conversation than the one named; name the topic it answers in", m.ThreadID)
+			}
+			if th.root != "" {
+				root = th.root
+			}
+			if len(th.queue) >= MaxQueued {
+				return "", fmt.Errorf("thread %s has %d inputs waiting", m.ThreadID, MaxQueued)
+			}
+		}
+		if root == "" {
+			return "", fmt.Errorf("thread %s has no known workspace yet", m.ThreadID)
+		}
+		return root, nil
+	}
+	s.mu.Lock()
+	root, err := check(s.threads[m.ThreadID])
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	t := Turn{Home: s.Home, Root: root, ThreadID: m.ThreadID, Text: m.Text, Client: "service", Route: m.Route, Profile: true,
+		Runner: s.Runner, Env: s.Env, HelloTimeout: s.HelloTimeout, CancelGrace: s.CancelGrace}
+	t, in, err := Accept(t)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	th := s.threads[m.ThreadID]
+	if _, err := check(th); err != nil {
+		// The thread moved meanwhile: nothing was posted or queued.
+		s.mu.Unlock()
+		_ = remove(s.Home, in.ID)
+		return err
+	}
+	if th == nil {
+		th = &threadState{}
+		s.threads[m.ThreadID] = th
+	}
+	if th.route == nil {
+		th.route = m.Route
+	}
+	if th.root == "" {
+		th.root = root
+	}
+	s.nextID++
+	th.queue = append(th.queue, &queued{id: s.nextID, turn: t, input: in, kind: "peer_message", peer: true})
+	start := th.running == nil && th.held == nil
+	if from := s.threads[sender]; from != nil && from.running != nil {
+		from.running.peerSends = append(from.running.peerSends, peerSend{ThreadID: m.ThreadID, Title: m.Title, URL: m.URL})
+	}
+	// Under the same lock as the queueing: no drain can start its turn
+	// before the topic is told about the message.
+	s.emitLocked(m.ThreadID, 0, 0, map[string]any{"type": "peer_message", "thread_id": m.ThreadID, "route": m.Route, "peer": map[string]any{
+		"source_thread_id": m.SourceThread, "source_title": m.SourceTitle, "source_url": m.SourceURL,
+		"title": m.Title, "url": m.URL, "message": m.Message,
+	}})
+	s.mu.Unlock()
+	log.Printf("zdx-go coordinator: thread %s: queued a message from orchestrator %s", m.ThreadID, sender)
+	if start {
+		go s.drainThread(s.ctx, m.ThreadID)
+	}
+	return nil
 }
 
 // workerAnswer is the runner's answer to a thread control or a worker
@@ -471,17 +615,40 @@ type workerAnswer struct {
 		Queue    []queuedPrompt    `json:"queue"`
 		Steers   []json.RawMessage `json:"steers"`
 	} `json:"workers"`
-	Effects []struct {
-		Effect    string  `json:"effect"`
-		ThreadID  string  `json:"thread_id"`
-		Root      string  `json:"root"`
-		ExecModel *string `json:"exec_model"`
-		SteerID   uint64  `json:"steer_id"`
-		Text      string  `json:"text"`
-		Requester string  `json:"requester_thread_id"`
-	} `json:"effects"`
+	Effects []workerEffect    `json:"effects"`
 	Events  []json.RawMessage `json:"events"`
 	Touched []string          `json:"touched"`
+}
+
+// workerEffect is one effect of a runner's answer (Rust Effect): its
+// `effect` names which fields are set.
+type workerEffect struct {
+	Effect    string  `json:"effect"`
+	ThreadID  string  `json:"thread_id"`
+	Root      string  `json:"root"`
+	ExecModel *string `json:"exec_model"`
+	SteerID   uint64  `json:"steer_id"`
+	Text      string  `json:"text"`
+	Requester string  `json:"requester_thread_id"`
+	// peer_message
+	Title        *string `json:"title"`
+	URL          *string `json:"url"`
+	Route        *Route  `json:"route"`
+	Message      string  `json:"message"`
+	SourceThread string  `json:"source_thread_id"`
+	SourceTitle  *string `json:"source_title"`
+	SourceURL    *string `json:"source_url"`
+}
+
+// peer is a peer_message effect's message.
+func (e workerEffect) peer() peerMessage {
+	m := peerMessage{ThreadID: e.ThreadID, Title: e.Title, URL: e.URL, Route: e.Route, Text: e.Text, Message: e.Message,
+		SourceThread: e.SourceThread, SourceTitle: e.SourceTitle, SourceURL: e.SourceURL}
+	if e.Root != "" {
+		root := e.Root
+		m.Root = &root
+	}
+	return m
 }
 
 // applyWorkerAnswer takes each worker the runner changed as it describes
@@ -666,6 +833,15 @@ func (s *Server) runWorker(w *worker) {
 		text, err := res.text, res.err
 		s.workers.ctl.Lock()
 		s.mu.Lock()
+		peer := s.workers.peerPrompts[p.ID]
+		delete(s.workers.peerPrompts, p.ID)
+		if w.run != nil {
+			for _, st := range w.run.pending {
+				if res.injected[strconv.FormatUint(st.id, 10)] && s.workers.peerSteers[st.id] {
+					peer = true
+				}
+			}
+		}
 		steers := s.settleWorkerSteers(w, res, w.cancelling)
 		status := "completed"
 		switch {
@@ -699,7 +875,7 @@ func (s *Server) runWorker(w *worker) {
 		s.workerEvent(completion)
 		s.workers.ctl.Unlock()
 		if review {
-			s.queueWorkerUpdate(w, p.Requester, completion)
+			s.queueWorkerUpdate(w, p.Requester, completion, peer)
 		} else {
 			s.mu.Lock()
 			s.workers.updating[p.Requester]--
@@ -928,12 +1104,16 @@ func (s *Server) settleWorkerSteers(w *worker, res execResult, cancelled bool) [
 			id := s.workers.nextPromptID
 			steerID := st.id
 			w.queue = append(w.queue, queuedPrompt{ID: id, Text: st.text, Requester: st.requester, SteerID: &steerID})
+			if s.workers.peerSteers[st.id] {
+				markPeer(&s.workers.peerPrompts, id)
+			}
 			r = receipt(st.id, "queued", &id, "turn_ended")
 		default:
 			r = receipt(st.id, "uncertain", nil, "")
 		}
 		w.recordReceipt(r)
 		out = append(out, r)
+		delete(s.workers.peerSteers, st.id)
 	}
 	if len(out) > 0 {
 		log.Printf("zdx-go coordinator: worker %s: settled %d steers (closed %t, cancelled %t)", w.id, len(out), res.closed, cancelled)
@@ -948,7 +1128,7 @@ func (s *Server) settleWorkerSteers(w *worker, res execResult, cancelled bool) [
 // takes steers (source worker_update); otherwise queued, routed to the
 // owner's route and held for the renderer, and batched with the results
 // waiting beside it.
-func (s *Server) queueWorkerUpdate(w *worker, owner string, completion json.RawMessage) {
+func (s *Server) queueWorkerUpdate(w *worker, owner string, completion json.RawMessage, peer bool) {
 	defer func() {
 		s.mu.Lock()
 		s.workers.updating[owner]--
@@ -997,7 +1177,7 @@ func (s *Server) queueWorkerUpdate(w *worker, owner string, completion json.RawM
 		s.threads[owner] = th
 	}
 	s.nextID++
-	q := &queued{id: s.nextID, turn: t, input: in, kind: "worker_update"}
+	q := &queued{id: s.nextID, turn: t, input: in, kind: "worker_update", peer: peer}
 	if s.updateDelivery == "steer" && s.admitSteer(th, q) {
 		s.mu.Unlock()
 		log.Printf("zdx-go coordinator: thread %s: worker %s's update %d steered into the running turn", owner, w.id, q.id)

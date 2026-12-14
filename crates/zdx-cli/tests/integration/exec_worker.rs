@@ -95,7 +95,8 @@ async fn test_exec_runs_only_its_own_worker_exec_contract() {
     );
     std::fs::remove_file(home.path().join("config.toml")).unwrap();
 
-    let ran = exec(&home, &root, &mock, "1");
+    let ours = zdx_engine::orchestration::coordinator_ops::WORKER_EXEC.to_string();
+    let ran = exec(&home, &root, &mock, &ours);
     assert!(
         ran.status.success(),
         "{}",

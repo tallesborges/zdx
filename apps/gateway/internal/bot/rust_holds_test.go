@@ -290,7 +290,7 @@ func TestRealRustHoldsRefusedRecordsAndReleases(t *testing.T) {
 	}
 	topic := int64(5)
 	target := ReplyTarget{Chat: -100, Topic: &topic}
-	plan, err := ServicePlanner{Engine: r.eng}.PlanReply(ctx, "REFUSED", target, realThread, nil)
+	plan, err := ServicePlanner{Engine: r.eng}.PlanReply(ctx, "REFUSED", target, realThread, TurnLinks{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ pub mod coordinator_ops;
 pub mod feedback;
 pub mod helpers;
 pub mod media;
+pub mod peers;
 pub mod prompt;
 pub mod protocol;
 pub mod thread_ops;

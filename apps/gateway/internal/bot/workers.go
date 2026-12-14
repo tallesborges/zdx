@@ -36,6 +36,12 @@ type WorkerNotices struct {
 // Before ahead of rendering a turn of the owner so the completion notice
 // still precedes the review turn's status.
 func (w *WorkerNotices) Dispatch(ctx context.Context, ev engine.Event) {
+	if ev.Type == engine.EventPeerMessage {
+		// On the receiving thread's queue: Before(thread) waits for it, so
+		// the message shows before the turn that answers it.
+		w.queues.enqueue(ev.ThreadID, func() { w.Observe(ctx, ev) })
+		return
+	}
 	if ev.Type != engine.EventWorker {
 		return
 	}
@@ -130,6 +136,10 @@ const WorkerNoticeTimeout = 30 * time.Second
 // completion before the review turn it starts, and the notice must precede
 // that turn's status: production calls it through Dispatch and Before.
 func (w *WorkerNotices) Observe(ctx context.Context, ev engine.Event) {
+	if ev.Type == engine.EventPeerMessage {
+		w.peerNotice(ctx, ev)
+		return
+	}
 	if ev.Type != engine.EventWorker {
 		return
 	}
@@ -256,4 +266,47 @@ func WorkerUpdateNotice(title, link, status string) string {
 		glyph, verb = "🚫", "was cancelled"
 	}
 	return glyph + " Worker 🛠 " + worker + " " + verb + " · reviewing…"
+}
+
+// peerNotice posts another orchestrator's message in the receiving topic:
+// who sent it, linked to its topic, then the text quoted.
+func (w *WorkerNotices) peerNotice(ctx context.Context, ev engine.Event) {
+	if ev.Peer == nil || ev.Route == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), WorkerNoticeTimeout)
+	defer cancel()
+	text := PeerMessageNotice(*ev.Peer)
+	if _, err := w.Telegram.SendText(ctx, telegram.TextSend{ChatID: ev.Route.Chat, Text: text, MessageThreadID: ev.Route.Topic, DisablePreview: true}); err != nil {
+		w.log().Warn("failed to post an orchestrator message notice", "thread", ev.ThreadID, "from", ev.Peer.SourceThreadID, "err", err)
+	}
+}
+
+// PeerMessageMaxChars bounds the quoted message in a notice: the whole
+// text stays in the thread, and a Telegram message holds 4096 characters.
+const PeerMessageMaxChars = 3000
+
+// PeerMessageNotice is the notice of a message from another orchestrator:
+// `📨 From 🎛 <source>` (its topic link when it has one), then the text in
+// an expandable quote, cut at PeerMessageMaxChars.
+func PeerMessageNotice(m engine.PeerMessage) string {
+	title := ""
+	if m.SourceTitle != nil {
+		title = *m.SourceTitle
+	}
+	if title == "" {
+		title = m.SourceThreadID
+		if r := []rune(title); len(r) > 8 {
+			title = string(r[:8])
+		}
+	}
+	source := EscapeHTML(title)
+	if m.SourceURL != nil && *m.SourceURL != "" {
+		source = `<a href="` + EscapeHTML(*m.SourceURL) + `">` + source + `</a>`
+	}
+	body := m.Message
+	if r := []rune(body); len(r) > PeerMessageMaxChars {
+		body = string(r[:PeerMessageMaxChars]) + "…"
+	}
+	return "📨 From 🎛 " + source + "\n<blockquote expandable>" + EscapeHTML(body) + "</blockquote>"
 }

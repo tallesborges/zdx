@@ -34,6 +34,7 @@ mod model_selection;
 mod monitor_go;
 mod observe_views;
 mod opencode_go_headers;
+mod peer_orchestrators;
 mod quota;
 mod responses_usage;
 mod service;

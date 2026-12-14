@@ -109,5 +109,5 @@ func (h *Handler) handleFollowup(ctx context.Context, q *telegram.CallbackQuery,
 		Text:     &text,
 		ThreadID: m.EffectiveThreadID(),
 	}
-	h.Dispatch(ctx, Incoming{Message: synthetic})
+	h.Dispatch(ctx, Incoming{Message: synthetic, Suggested: true})
 }

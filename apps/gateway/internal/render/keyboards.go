@@ -240,6 +240,39 @@ func AppendWorkerLinks(links []WorkerLink, text string) string {
 	return b.String()
 }
 
+// PeerLink is one orchestrator a turn queued a message for.
+type PeerLink struct {
+	// Title is the thread's title; empty uses the first 8 characters of ID.
+	Title string
+	ID    string
+	// URL is its Telegram topic; empty shows the title without a link.
+	URL string
+}
+
+// AppendPeerLinks adds one `📨 Queued for 🎛 <title>` line per message the
+// turn queued for another orchestrator, after a blank line; text is
+// unchanged without any. Queued, not delivered: the line says so.
+func AppendPeerLinks(links []PeerLink, text string) string {
+	if len(links) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.WriteString(text)
+	b.WriteString("\n")
+	for _, l := range links {
+		title := l.Title
+		if title == "" {
+			title = firstChars(l.ID, 8)
+		}
+		name := EscapeHTML(title)
+		if l.URL != "" {
+			name = `<a href="` + EscapeHTML(l.URL) + `">` + name + `</a>`
+		}
+		b.WriteString("\n📨 Queued for 🎛 " + name)
+	}
+	return b.String()
+}
+
 // stripMarkdownMarkers removes Markdown markers that would show literally
 // on a plain-text button. Underscores stay: identifiers use them.
 func stripMarkdownMarkers(s string) string {

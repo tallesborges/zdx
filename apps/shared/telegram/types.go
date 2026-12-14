@@ -45,6 +45,9 @@ type Message struct {
 	Quote          *TextQuote      `json:"quote,omitempty"`
 	ReplyMarkup    json.RawMessage `json:"reply_markup,omitempty"`
 	IsTopicMessage bool            `json:"is_topic_message,omitempty"`
+	// ForwardOrigin is set on a forwarded message: its text was written
+	// by someone else.
+	ForwardOrigin json.RawMessage `json:"forward_origin,omitempty"`
 
 	Raw json.RawMessage `json:"-"`
 }

@@ -638,3 +638,24 @@ func deref(s *string) string {
 	}
 	return *s
 }
+
+// Only a Telegram voice note's transcript is the user's own words
+// (Result.VoiceTranscripts); an audio message and an audio document are
+// transcribed for the turn but are not.
+func TestOnlyVoiceNotesGiveVoiceTranscripts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	r := collect(t, f, msg(t, 40, `"voice":{"file_id":"v1","mime_type":"audio/ogg"}`))
+	if len(r.Compose.Audios) != 1 || len(r.VoiceTranscripts) != 1 || r.VoiceTranscripts[0] != *r.Compose.Audios[0].Transcript {
+		t.Fatalf("voice note: %+v", r)
+	}
+	for i, body := range []string{
+		`"audio":{"file_id":"song","file_name":"talk.m4a","mime_type":"audio/mp4"}`,
+		`"document":{"file_id":"rec","file_name":"rec.mp3","mime_type":"audio/mpeg"}`,
+	} {
+		r := collect(t, newFixture(t, nil), msg(t, int64(41+i), body))
+		if len(r.Compose.Audios) != 1 || r.Compose.Audios[0].Transcript == nil || len(r.VoiceTranscripts) != 0 {
+			t.Fatalf("%s: %+v", body, r)
+		}
+	}
+}

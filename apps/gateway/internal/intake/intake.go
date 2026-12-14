@@ -113,6 +113,10 @@ type Result struct {
 	Images []engine.InputImage
 	// HadAttachments: the message carried media intake looked at.
 	HadAttachments bool
+	// VoiceTranscripts are the transcripts of the message's Telegram voice
+	// notes only, in order: what the user said. Uploaded recordings, audio
+	// messages, and audio documents are not among them.
+	VoiceTranscripts []string
 }
 
 // Empty reports a message with nothing to submit. With HadAttachments the
@@ -172,7 +176,7 @@ func (c *Collector) Collect(ctx context.Context, head *telegram.Message, grouped
 			case strings.HasPrefix(mime, "image/"):
 				err = c.push(ctx, &r, "image file", func() error { return c.loadImage(ctx, &r, chat, m.ID, refOf(d)) })
 			case strings.HasPrefix(mime, "audio/"):
-				err = c.push(ctx, &r, "audio file", func() error { return c.loadAudio(ctx, &r, chat, m.ID, d, d.FileName) })
+				err = c.push(ctx, &r, "audio file", func() error { return c.loadAudio(ctx, &r, chat, m.ID, d, d.FileName, false) })
 			default:
 				err = c.push(ctx, &r, "file", func() error { return c.loadDocument(ctx, &r, chat, m.ID, d) })
 			}
@@ -182,13 +186,13 @@ func (c *Collector) Collect(ctx context.Context, head *telegram.Message, grouped
 		}
 		if v := m.Voice; v != nil {
 			r.HadAttachments = true
-			if err := c.push(ctx, &r, "voice message", func() error { return c.loadAudio(ctx, &r, chat, m.ID, v, nil) }); err != nil {
+			if err := c.push(ctx, &r, "voice message", func() error { return c.loadAudio(ctx, &r, chat, m.ID, v, nil, true) }); err != nil {
 				return Result{}, err
 			}
 		}
 		if a := m.Audio; a != nil {
 			r.HadAttachments = true
-			if err := c.push(ctx, &r, "audio message", func() error { return c.loadAudio(ctx, &r, chat, m.ID, a, a.FileName) }); err != nil {
+			if err := c.push(ctx, &r, "audio message", func() error { return c.loadAudio(ctx, &r, chat, m.ID, a, a.FileName, false) }); err != nil {
 				return Result{}, err
 			}
 		}
@@ -415,8 +419,9 @@ func (c *Collector) loadVideo(ctx context.Context, r *Result, chat, message int6
 }
 
 // loadAudio loads a voice message, audio message or audio document. hint is
-// the sender's file name (none for voice messages).
-func (c *Collector) loadAudio(ctx context.Context, r *Result, chat, message int64, f *telegram.File, hint *string) error {
+// the sender's file name (none for voice messages); voice marks a Telegram
+// voice note, whose transcript is the user's own words.
+func (c *Collector) loadAudio(ctx context.Context, r *Result, chat, message int64, f *telegram.File, hint *string, voice bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -446,5 +451,8 @@ func (c *Collector) loadAudio(ctx context.Context, r *Result, chat, message int6
 		transcript = nil
 	}
 	r.Compose.Audios = append(r.Compose.Audios, engine.ComposeAudio{Path: path, Transcript: transcript})
+	if voice && transcript != nil {
+		r.VoiceTranscripts = append(r.VoiceTranscripts, *transcript)
+	}
 	return nil
 }

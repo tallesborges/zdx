@@ -19,6 +19,8 @@ type TurnEnd struct {
 	Ran    bool
 	// TouchedWorkers are turn_ended.touched_workers.
 	TouchedWorkers []string
+	// PeerMessages are turn_ended.peer_messages.
+	PeerMessages []PeerSend
 }
 
 // Messages for turns that never report a result, as in the Rust bot.
@@ -107,7 +109,7 @@ func PumpTurn(client *Client, threadID string, target CancelTarget, in <-chan Ev
 					}
 					out <- a
 				case EventTurnEnded:
-					end = TurnEnd{TurnID: ev.TurnID, Held: ev.Held, Ran: true, TouchedWorkers: ev.TouchedWorkers}
+					end = TurnEnd{TurnID: ev.TurnID, Held: ev.Held, Ran: true, TouchedWorkers: ev.TouchedWorkers, PeerMessages: ev.PeerMessages}
 					break loop
 				case EventInputsDropped:
 					failure = MsgInputDropped

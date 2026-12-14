@@ -321,8 +321,16 @@ type queued struct {
 	follow *subscriber
 	// holder delivers a routed turn's reply: the follower that submitted it.
 	holder *holderRef
-	// kind is the turn kind: user, or worker_update.
+	// kind is the turn kind: user, worker_update, or peer_message (another
+	// orchestrator's Send_Orchestrator_Message).
 	kind string
+	// peer: the input came from another orchestrator, or is the result of
+	// worker work such a turn caused. A turn with such input cannot message
+	// orchestrators (Rust peers::TurnOrigin), so no loop forms.
+	peer bool
+	// authored is what the user wrote or said in a user input (the
+	// submit's authored_text), never the composed text around it.
+	authored string
 }
 
 type running struct {
@@ -345,6 +353,34 @@ type running struct {
 	steerSeq      uint64
 	pendingSteers [][]byte
 	steers        []*steer
+	// peer: an input of the turn (first, batched, or steered) is peer
+	// caused (queued.peer). userTexts are the user's own messages in it,
+	// submitted or steered: the only text that can name an orchestrator
+	// for Send_Orchestrator_Message.
+	peer      bool
+	userTexts []string
+	// peerSends are the orchestrators the turn queued a message for
+	// (turn_ended.peer_messages), in call order.
+	peerSends []peerSend
+}
+
+// peerSend is one message a turn queued for another orchestrator, as the
+// sender's reply links it.
+type peerSend struct {
+	ThreadID string  `json:"thread_id"`
+	Title    *string `json:"title"`
+	URL      *string `json:"url"`
+}
+
+// turnOrigin is the running turn's origin for a thread control (Rust
+// peers::TurnOrigin; s.mu held): no running turn reports peer.
+func (s *Server) turnOrigin(threadID string) map[string]any {
+	th := s.threads[threadID]
+	if th == nil || th.running == nil {
+		return map[string]any{"peer": true, "user_texts": []string{}}
+	}
+	texts := append([]string{}, th.running.userTexts...)
+	return map[string]any{"peer": th.running.peer, "user_texts": texts, "route": th.route}
 }
 
 // subscriber gets the events of one thread (thread != ""), one turn
@@ -749,21 +785,25 @@ func (s *Server) threadStatus(id string, th *threadState) map[string]any {
 }
 
 type submitRequest struct {
-	ThreadID  *string           `json:"thread_id"`
-	Root      string            `json:"root"`
-	Ordinary  bool              `json:"ordinary"`
-	Chat      bool              `json:"chat"`
-	Zdit      bool              `json:"zdit"`
-	Rerun     bool              `json:"rerun"`
-	Profile   *string           `json:"profile"`
-	Model     *string           `json:"model"`
-	Route     *Route            `json:"route"`
-	Replay    bool              `json:"replay"`
-	Text      string            `json:"text"`
-	Images    []json.RawMessage `json:"images"`
-	Follow    string            `json:"follow"`
-	Delivery  string            `json:"delivery"`
-	Selection json.RawMessage   `json:"selections"`
+	ThreadID *string `json:"thread_id"`
+	Root     string  `json:"root"`
+	Ordinary bool    `json:"ordinary"`
+	Chat     bool    `json:"chat"`
+	Zdit     bool    `json:"zdit"`
+	Rerun    bool    `json:"rerun"`
+	Profile  *string `json:"profile"`
+	Model    *string `json:"model"`
+	Route    *Route  `json:"route"`
+	Replay   bool    `json:"replay"`
+	Text     string  `json:"text"`
+	// AuthoredText is the part of Text the user wrote or said (the
+	// gateway's; nil for every other client). Only it can name an
+	// orchestrator for Send_Orchestrator_Message.
+	AuthoredText *string           `json:"authored_text"`
+	Images       []json.RawMessage `json:"images"`
+	Follow       string            `json:"follow"`
+	Delivery     string            `json:"delivery"`
+	Selection    json.RawMessage   `json:"selections"`
 }
 
 // badImage says why an inline image is not one the runner takes (Rust
@@ -892,6 +932,9 @@ func (s *Server) submit(ctx context.Context, conn net.Conn, r *bufio.Reader, lin
 	}
 	s.nextID++
 	q := &queued{id: s.nextID, turn: t, input: in, kind: "user"}
+	if req.AuthoredText != nil {
+		q.authored = *req.AuthoredText
+	}
 	reply := map[string]any{"reply": "submitted", "thread_id": t.ThreadID, "input_id": q.id, "in_turn": false}
 	// The thread's route and root are the newest submit's, steered or not
 	// (Rust records them before admission).
@@ -1014,9 +1057,13 @@ func (s *Server) drainThread(ctx context.Context, threadID string) {
 		s.nextID++
 		turnID := s.nextID
 		turnCtx, cancel := context.WithCancel(ctx)
-		th.running = &running{turnID: turnID, inputID: q.id, cancel: cancel, steerOpen: true}
+		th.running = &running{turnID: turnID, inputID: q.id, cancel: cancel, steerOpen: true, peer: q.peer}
+		if q.kind == "user" && q.authored != "" {
+			th.running.userTexts = []string{q.authored}
+		}
 		for _, b := range batch {
 			th.running.batch = append(th.running.batch, b.id)
+			th.running.peer = th.running.peer || b.peer
 		}
 		run := th.running
 		if q.follow != nil {
@@ -1087,6 +1134,11 @@ func (s *Server) drainThread(ctx context.Context, threadID string) {
 				s.mu.Lock()
 				for _, st := range run.steers {
 					if strconv.FormatUint(st.q.id, 10) == injected.ID {
+						// The user's words name orchestrators only once the
+						// turn has read them.
+						if !st.injected && st.q.kind == "user" && st.q.authored != "" {
+							run.userTexts = append(run.userTexts, st.q.authored)
+						}
 						st.injected = true
 					}
 				}
@@ -1128,8 +1180,13 @@ func (s *Server) drainThread(ctx context.Context, threadID string) {
 		}
 		s.mu.Lock()
 		touchedWorkers := append([]string{}, touched...)
+		peerSends := append([]peerSend{}, run.peerSends...)
 		s.mu.Unlock()
-		s.emit(threadID, q.id, turnID, map[string]any{"type": "turn_ended", "thread_id": threadID, "turn_id": turnID, "held": h != nil, "touched_workers": touchedWorkers})
+		ended := map[string]any{"type": "turn_ended", "thread_id": threadID, "turn_id": turnID, "held": h != nil, "touched_workers": touchedWorkers}
+		if len(peerSends) > 0 {
+			ended["peer_messages"] = peerSends
+		}
+		s.emit(threadID, q.id, turnID, ended)
 		if h != nil {
 			s.waitForRelease(threadID, h)
 		}
@@ -1217,6 +1274,10 @@ func (s *Server) batchInputs(threadID string, head *queued, rest []*queued) (*qu
 	}
 	t := head.turn
 	t.Text = strings.Join(texts, "\n\n")
+	peer := head.peer
+	for _, b := range rest {
+		peer = peer || b.peer
+	}
 	t, in, err := Accept(t)
 	if err != nil {
 		log.Printf("zdx-go coordinator: thread %s: keep the batch of %d worker results: %v; the first runs alone", threadID, len(rest)+1, err)
@@ -1241,7 +1302,7 @@ func (s *Server) batchInputs(threadID string, head *queued, rest []*queued) (*qu
 	}
 	log.Printf("zdx-go coordinator: thread %s: batched %d pending worker updates into one turn", threadID, len(rest)+1)
 	batched := *head
-	batched.turn, batched.input = t, in
+	batched.turn, batched.input, batched.peer = t, in, peer
 	return &batched, true
 }
 
@@ -1257,12 +1318,17 @@ func outcomeMessage(out Outcome) string {
 // input. A subscriber that cannot keep up is dropped (its connection
 // closes), so one slow client never holds a turn.
 func (s *Server) emit(threadID string, inputID, turnID uint64, ev map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emitLocked(threadID, inputID, turnID, ev)
+}
+
+// emitLocked is emit with s.mu held.
+func (s *Server) emitLocked(threadID string, inputID, turnID uint64, ev map[string]any) {
 	data, err := json.Marshal(map[string]any{"reply": "event", "event": ev})
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for sub := range s.subs {
 		if !sub.renderer && (threadID == "" || sub.thread != threadID) && !(sub.input == inputID && sub.input != 0 && (sub.turn == turnID || sub.turn == 0)) {
 			continue

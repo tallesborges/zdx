@@ -50,12 +50,13 @@ type ServicePlanner struct {
 var _ ReplyPlanner = ServicePlanner{}
 
 // PlanReply implements ReplyPlanner.
-func (p ServicePlanner) PlanReply(ctx context.Context, finalText string, target ReplyTarget, threadID string, workers []string) (render.Plan, error) {
+func (p ServicePlanner) PlanReply(ctx context.Context, finalText string, target ReplyTarget, threadID string, links TurnLinks) (render.Plan, error) {
 	parts, err := p.Engine.ReplyParts(ctx, finalText)
 	if err != nil {
 		return render.Plan{}, err
 	}
-	return PlanFromParts(parts, p.MiniAppBase, target, threadID, p.workerLinks(ctx, threadID, workers)), nil
+	plan := PlanFromParts(parts, p.MiniAppBase, target, threadID, p.workerLinks(ctx, threadID, links.Workers), peerLinks(links.Peers)...)
+	return plan, nil
 }
 
 // workerLinks resolves touched workers as the Rust bot does: the legacy
@@ -87,7 +88,7 @@ func (p ServicePlanner) workerLinks(ctx context.Context, threadID string, worker
 // stays in the plan, in Rust's order; files that are not sendable fail
 // without a send, so the record and its summary name them. The send method
 // is Rust's send_as. A card shows the file's current size.
-func PlanFromParts(parts engine.ReplyParts, miniAppBase string, target ReplyTarget, threadID string, workers []render.WorkerLink) render.Plan {
+func PlanFromParts(parts engine.ReplyParts, miniAppBase string, target ReplyTarget, threadID string, workers []render.WorkerLink, peers ...render.PeerLink) render.Plan {
 	reply := render.Reply{HTML: render.ToTelegramHTML(parts.Text), Followups: parts.Followups}
 	for _, m := range parts.Media {
 		f := render.File{
@@ -109,5 +110,6 @@ func PlanFromParts(parts engine.ReplyParts, miniAppBase string, target ReplyTarg
 		ThreadID:      threadID,
 		TopicThreadID: conversation.ThreadID(target.Chat, target.Topic),
 		Workers:       workers,
+		Peers:         peers,
 	})
 }

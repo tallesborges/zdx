@@ -528,13 +528,14 @@ func (h *Handler) intake(ctx context.Context, in Incoming, btw bool) {
 		}
 	}
 	submit := engine.Submit{
-		ThreadID: &threadID,
-		Root:     h.RootForChat(chat),
-		Route:    &engine.Route{Chat: chat, Topic: topic},
-		Text:     text,
-		Images:   res.Images,
-		Delivery: h.delivery(in, threadID, composed),
-		Replay:   h.Replay,
+		ThreadID:     &threadID,
+		Root:         h.RootForChat(chat),
+		Route:        &engine.Route{Chat: chat, Topic: topic},
+		Text:         text,
+		AuthoredText: authoredText(in, res),
+		Images:       res.Images,
+		Delivery:     h.delivery(in, threadID, composed),
+		Replay:       h.Replay,
 	}
 	var sub *engine.Submission
 	err = h.untilSent(ctx, "submit", func() (err error) {
@@ -566,6 +567,37 @@ func (h *Handler) intake(ctx context.Context, in Incoming, btw bool) {
 		Holder:     sub.Holder,
 		Replayable: submit.Replay && sub.Holder != "",
 	})
+}
+
+// authoredText is what the user wrote or said in the message: its text or
+// caption and the transcripts of its Telegram voice notes. Replied-to and
+// quoted text, uploaded audio and audio documents, document and attachment
+// notes, a bot-made or tapped-suggestion message, and a forwarded message
+// (another author) give none.
+func authoredText(in Incoming, res intake.Result) *string {
+	c := res.Compose
+	if in.Synthetic || in.Suggested {
+		return nil
+	}
+	for _, m := range append([]*telegram.Message{in.Message}, in.Grouped...) {
+		if m != nil && len(m.ForwardOrigin) > 0 {
+			return nil
+		}
+	}
+	var parts []string
+	if c.Text != nil && strings.TrimSpace(*c.Text) != "" {
+		parts = append(parts, strings.TrimSpace(*c.Text))
+	}
+	for _, t := range res.VoiceTranscripts {
+		if strings.TrimSpace(t) != "" {
+			parts = append(parts, strings.TrimSpace(t))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	out := strings.Join(parts, "\n")
+	return &out
 }
 
 func (h *Handler) notifyHTML(ctx context.Context, chat int64, topic, reply *int64, html string) {

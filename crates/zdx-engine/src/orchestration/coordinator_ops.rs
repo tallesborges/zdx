@@ -79,6 +79,10 @@ enum CoordinatorOp {
         mirrors: std::collections::HashMap<String, WorkerMirror>,
         /// The first prompt (and steer) id this call may use.
         next_prompt_id: u64,
+        /// Where the calling turn's input came from
+        /// (`Send_Orchestrator_Message` decides with it).
+        #[serde(default)]
+        turn_origin: Option<super::peers::TurnOrigin>,
     },
     /// The `[worker update]` text of a finished worker prompt.
     #[serde(rename = "coordinator_worker_update")]
@@ -161,6 +165,9 @@ enum Effect {
     /// Appending to the running turn's steer file failed (it may hold a
     /// partial line): write nothing more to it, so later steers queue.
     CloseSteer { thread_id: String },
+    /// Queue a message as a turn of another orchestrator thread
+    /// (`thread_id`), never a steer; the coordinator says whether it did.
+    PeerMessage(crate::tools::orchestrator::PeerMessage),
 }
 
 /// The worker exec contract between a Go coordinator and this build: the
@@ -174,7 +181,7 @@ enum Effect {
 /// number refuses here. Bump it with any change a coordinator's workers
 /// depend on: the exec arguments or lines, or the worker operations'
 /// requests and answers.
-pub const WORKER_EXEC: u32 = 1;
+pub const WORKER_EXEC: u32 = 2;
 
 /// Refuses a worker exec contract that is not this build's
 /// ([`WORKER_EXEC`]), and none where one is required.
@@ -316,6 +323,7 @@ async fn run(op: CoordinatorOp) -> Result<Value> {
             steer_files,
             mirrors,
             next_prompt_id,
+            turn_origin,
         } => {
             let scope = super::turns::ThreadControlScope::load(&owner_thread_id, &config_root)?;
             let planned = Arc::new(PlannedWorkers {
@@ -329,6 +337,7 @@ async fn run(op: CoordinatorOp) -> Result<Value> {
                     effects: Vec::new(),
                     events: Vec::new(),
                     touched: Vec::new(),
+                    origin: turn_origin,
                 }),
             });
             let control: Arc<dyn WorkerControl> = Arc::<PlannedWorkers>::clone(&planned);
@@ -449,6 +458,8 @@ struct Planned {
     /// `queue_changed`
     /// (the coordinator emits `activity` and `completed` itself).
     events: Vec<WorkerEvent>,
+    /// The calling turn's origin (thread controls only).
+    origin: Option<super::peers::TurnOrigin>,
 }
 
 impl Planned {
@@ -468,6 +479,7 @@ impl Planned {
             effects: Vec::new(),
             events: Vec::new(),
             touched: Vec::new(),
+            origin: None,
         }
     }
 
@@ -657,11 +669,28 @@ impl PlannedWorkers {
         workers: Vec<WorkerSnapshot>,
         steer_files: std::collections::HashMap<String, PathBuf>,
     ) -> Arc<dyn WorkerControl> {
+        Self::for_test_with_origin(workers, steer_files, None)
+    }
+
+    /// [`Self::for_test`] for a turn of `origin`.
+    #[cfg(test)]
+    pub(crate) fn for_test_with_origin(
+        workers: Vec<WorkerSnapshot>,
+        steer_files: std::collections::HashMap<String, PathBuf>,
+        origin: Option<super::peers::TurnOrigin>,
+    ) -> Arc<Self> {
         let mut planned = Planned::new(workers, Vec::new(), std::collections::HashMap::new(), 1);
         planned.steer_files = steer_files;
+        planned.origin = origin;
         Arc::new(Self {
             state: Mutex::new(planned),
         })
+    }
+
+    /// The effects planned so far, for tests.
+    #[cfg(test)]
+    pub(crate) fn effects_json(&self) -> Value {
+        json!(self.lock().effects)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Planned> {
@@ -903,6 +932,19 @@ impl WorkerControl for PlannedWorkers {
         }
         planned.queue_changed(worker_thread_id);
         Ok(snapshot)
+    }
+
+    fn turn_origin(&self) -> Option<super::peers::TurnOrigin> {
+        self.lock().origin.clone()
+    }
+
+    fn queue_peer_message(&self, message: crate::tools::orchestrator::PeerMessage) -> Result<()> {
+        ensure!(
+            !message.message.trim().is_empty(),
+            "The message cannot be empty"
+        );
+        self.lock().effects.push(Effect::PeerMessage(message));
+        Ok(())
     }
 }
 

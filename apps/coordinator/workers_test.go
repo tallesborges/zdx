@@ -91,7 +91,7 @@ printf '%s\n' '` + finishedLine + `' '"persisted"'
 	if err := json.Unmarshal([]byte(f.read("input.json")), &input); err != nil || input["client"] != "service" {
 		t.Fatalf("a profile turn is a service turn: %v %v", input, err)
 	}
-	if controls, _ := json.Marshal(input["thread_controls"]); string(controls) != `["Create_Thread","Send_Thread_Message","Get_Thread_Status","Update_Thread","Remove_Thread_Prompt","Cancel_Thread"]` {
+	if controls, _ := json.Marshal(input["thread_controls"]); string(controls) != `["Create_Thread","Send_Thread_Message","Get_Thread_Status","Update_Thread","Remove_Thread_Prompt","Cancel_Thread","Send_Orchestrator_Message"]` {
 		t.Fatalf("the served thread controls are offered: %s", controls)
 	}
 	if profile, ok := input["profile"].([]any); !ok || len(profile) != 0 {
@@ -112,7 +112,7 @@ printf '%s\n' '` + finishedLine + `' '"persisted"'
 	// The thread control goes with --worker-exec; opening the thread does
 	// not decide on workers.
 	opargs := strings.Split(strings.TrimSpace(f.read("opargs")), "\n")
-	if len(opargs) != 2 || strings.Contains(opargs[0], "--worker-exec") || !strings.Contains(opargs[1], "--worker-exec 1") {
+	if len(opargs) != 2 || strings.Contains(opargs[0], "--worker-exec") || !strings.Contains(opargs[1], "--worker-exec 2") {
 		t.Fatalf("thread-op arguments: %q", opargs)
 	}
 	replies := strings.Split(strings.TrimSpace(f.read("replies")), "\n")

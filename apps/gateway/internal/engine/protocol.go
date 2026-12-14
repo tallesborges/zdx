@@ -69,15 +69,21 @@ type Submit struct {
 	// Rerun runs an ordinary thread again on its persisted history without
 	// a new user message (capability rerun). Text and Images must be empty;
 	// never steered. Use Client.SubmitRerun.
-	Rerun    bool         `json:"rerun,omitempty"`
-	Root     string       `json:"root"`
-	Profile  *string      `json:"profile,omitempty"`
-	Model    *string      `json:"model,omitempty"`
-	Route    *Route       `json:"route,omitempty"`
-	Text     string       `json:"text"`
-	Images   []InputImage `json:"images"`
-	Follow   Follow       `json:"follow"`
-	Delivery Delivery     `json:"delivery"`
+	Rerun   bool    `json:"rerun,omitempty"`
+	Root    string  `json:"root"`
+	Profile *string `json:"profile,omitempty"`
+	Model   *string `json:"model,omitempty"`
+	Route   *Route  `json:"route,omitempty"`
+	Text    string  `json:"text"`
+	// AuthoredText is what the user wrote or said in this message (its
+	// text or caption, and voice transcripts), without replied-to,
+	// forwarded, generated, or attachment text. Only it can name an
+	// orchestrator for Send_Orchestrator_Message; nil when the user wrote
+	// nothing of it.
+	AuthoredText *string      `json:"authored_text,omitempty"`
+	Images       []InputImage `json:"images"`
+	Follow       Follow       `json:"follow"`
+	Delivery     Delivery     `json:"delivery"`
 	// Replay opts this follower's held turn in to replay when the follower
 	// goes away before delivery started (capability hold_tokens). Set it
 	// only with the capability: SubmitFollow checks.
@@ -350,6 +356,10 @@ const (
 	EventInputsDropped = "inputs_dropped"
 	EventWorker        = "worker"
 	EventSettled       = "settled"
+	// EventPeerMessage: another orchestrator queued a message for ThreadID
+	// (Send_Orchestrator_Message); Peer holds it. It comes before the turn
+	// that answers it.
+	EventPeerMessage = "peer_message"
 	// EventTurnReplay hands this renderer (opted in with replay) a held turn
 	// whose holder went away before delivery started (capability
 	// hold_tokens). The hold now belongs to this renderer's subscription
@@ -367,7 +377,28 @@ const (
 const (
 	TurnKindUser         = "user"
 	TurnKindWorkerUpdate = "worker_update"
+	TurnKindPeerMessage  = "peer_message"
 )
+
+// PeerSend is one message a turn queued for another orchestrator
+// (turn_ended.peer_messages): queued, not delivered or read.
+type PeerSend struct {
+	ThreadID string  `json:"thread_id"`
+	Title    *string `json:"title"`
+	URL      *string `json:"url"`
+}
+
+// PeerMessage is a peer_message event's message: who sent it (thread,
+// title, topic link), the receiving thread's title and link, and the text
+// the sender wrote.
+type PeerMessage struct {
+	SourceThreadID string  `json:"source_thread_id"`
+	SourceTitle    *string `json:"source_title"`
+	SourceURL      *string `json:"source_url"`
+	Title          *string `json:"title"`
+	URL            *string `json:"url"`
+	Message        string  `json:"message"`
+}
 
 type InputRef struct {
 	InputID uint64 `json:"input_id"`
@@ -390,6 +421,12 @@ type Event struct {
 	// workers the turn created or prompted, first touch first.
 	Held           bool     `json:"held,omitempty"`
 	TouchedWorkers []string `json:"touched_workers,omitempty"`
+	// PeerMessages are the messages the turn queued for other
+	// orchestrators, in call order.
+	PeerMessages []PeerSend `json:"peer_messages,omitempty"`
+
+	// peer_message
+	Peer *PeerMessage `json:"peer,omitempty"`
 
 	// turn_replay: Route is set; Status is completed, failed or
 	// interrupted (ReplayStatus); Error is the failure message when failed. Events never

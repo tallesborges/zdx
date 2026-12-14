@@ -17,11 +17,35 @@ import (
 	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
-// ReplyPlanner turns a turn's final text into a delivery plan. workers are
-// the turn's touched workers (turn_ended.touched_workers), linked under the
-// reply text.
+// ReplyPlanner turns a turn's final text into a delivery plan. links are
+// the workers and orchestrators the turn touched, linked under the reply
+// text.
 type ReplyPlanner interface {
-	PlanReply(ctx context.Context, finalText string, target ReplyTarget, threadID string, workers []string) (render.Plan, error)
+	PlanReply(ctx context.Context, finalText string, target ReplyTarget, threadID string, links TurnLinks) (render.Plan, error)
+}
+
+// TurnLinks are what a turn touched that its reply links: its workers
+// (turn_ended.touched_workers) and the orchestrators it queued a message
+// for (turn_ended.peer_messages).
+type TurnLinks struct {
+	Workers []string
+	Peers   []engine.PeerSend
+}
+
+// peerLinks are the reply's `📨 Queued for` lines.
+func peerLinks(peers []engine.PeerSend) []render.PeerLink {
+	var out []render.PeerLink
+	for _, p := range peers {
+		l := render.PeerLink{ID: p.ThreadID}
+		if p.Title != nil {
+			l.Title = *p.Title
+		}
+		if p.URL != nil {
+			l.URL = *p.URL
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 // TextPlanner plans the reply text only. Until Rust reports reply parts
@@ -32,12 +56,13 @@ type TextPlanner struct {
 }
 
 // PlanReply implements ReplyPlanner.
-func (p TextPlanner) PlanReply(_ context.Context, finalText string, target ReplyTarget, threadID string, _ []string) (render.Plan, error) {
+func (p TextPlanner) PlanReply(_ context.Context, finalText string, target ReplyTarget, threadID string, links TurnLinks) (render.Plan, error) {
 	reply := render.Reply{HTML: render.ToTelegramHTML(finalText)}
 	return render.PlanReply(reply, render.Options{
 		MiniAppBase:   p.MiniAppBase,
 		ThreadID:      threadID,
 		TopicThreadID: conversation.ThreadID(target.Chat, target.Topic),
+		Peers:         peerLinks(links.Peers),
 	}), nil
 }
 

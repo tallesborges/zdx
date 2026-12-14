@@ -116,7 +116,9 @@ CREATE INDEX IF NOT EXISTS idx_thread_meta_project
 CREATE INDEX IF NOT EXISTS idx_thread_meta_parent
     ON thread_meta(parent_thread_id);
 CREATE INDEX IF NOT EXISTS idx_thread_meta_worker_mirror
-    ON thread_meta(alias_to) WHERE worker_topic = 1;";
+    ON thread_meta(alias_to) WHERE worker_topic = 1;
+CREATE INDEX IF NOT EXISTS idx_thread_meta_handoff
+    ON thread_meta(handoff_from) WHERE handoff_from IS NOT NULL;";
 
 /// Process-wide `threads.sqlite` handle, keyed by its path.
 ///
@@ -394,6 +396,55 @@ pub fn child_runs_cached(parent_id: &str) -> Result<Vec<ThreadSummary>> {
         let rows = stmt.query_map([parent_id], summary_from_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
+    })
+}
+
+/// Returns the threads handed off from `source_id` (their `handoff_from`),
+/// newest first, from the index as it is: no sync, so it costs one indexed
+/// lookup on a turn's path. The write that records a handoff indexes it
+/// ([`index_thread_meta_now`]); other changes arrive with the next sync.
+///
+/// # Errors
+/// Returns an error when the cache cannot be opened or read.
+pub fn handoff_children_indexed(source_id: &str) -> Result<Vec<ThreadSummary>> {
+    with_conn(|conn| {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM thread_meta WHERE handoff_from = ?1
+             ORDER BY mtime_ns DESC, thread_id ASC"
+        ))?;
+        let rows = stmt.query_map([source_id], summary_from_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    })
+}
+
+/// Indexes one thread's metadata now, from its file, without a sync: for a
+/// write that a later no-sync read relies on ([`handoff_children_indexed`]).
+/// Its content is indexed by the next full sync, as for any changed thread.
+/// Observe-only mode writes nothing.
+///
+/// # Errors
+/// Returns an error when the file or the cache cannot be read or written.
+pub fn index_thread_meta_now(id: &str) -> Result<()> {
+    if crate::observe::active() {
+        return Ok(());
+    }
+    let path = config::paths::threads_dir().join(format!("{id}.jsonl"));
+    let md = fs::metadata(&path).with_context(|| format!("stat {}", path.display()))?;
+    let file = thread_persistence::ThreadFileMeta {
+        id: id.to_string(),
+        modified: md.modified().ok(),
+        size: md.len(),
+        path,
+    };
+    with_conn(|conn| {
+        // An index that was never synced has no schema version yet and is
+        // rebuilt on its next open: build it now instead (once).
+        if read_meta(conn, "schema_version")?.is_none() {
+            return sync_scoped(conn, SyncScope::Meta).map(|_| ());
+        }
+        let size = i64::try_from(file.size).unwrap_or(i64::MAX);
+        index_thread_metadata(conn, &file, mtime_nanos(file.modified), size)
     })
 }
 

@@ -86,6 +86,10 @@ func (s *Server) admitSteer(th *threadState, q *queued) bool {
 		// end (never also queued now).
 	}
 	r.steers = append(r.steers, &steer{q: q})
+	// Admitted, a peer-caused steer marks the turn at once (conservative);
+	// a user's words count only once the runner reports them read
+	// (user_message_injected).
+	r.peer = r.peer || q.peer
 	return true
 }
 

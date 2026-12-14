@@ -262,7 +262,18 @@ pub fn update_thread(update: &UpdateThread) -> Result<ThreadUpdated> {
     if update.handoff_from.is_some() {
         thread.ensure_written()?;
     }
+    index_lineage(id, update);
     Ok(updated)
+}
+
+/// Handoff peers are read from the index without a sync (per-turn
+/// discovery), so a written lineage or role is indexed at once.
+fn index_lineage(id: &str, update: &UpdateThread) {
+    if (update.handoff_from.is_some() || update.persistent_profile.is_some())
+        && let Err(err) = crate::core::thread_index::index_thread_meta_now(id)
+    {
+        tracing::warn!(thread_id = id, err = %format!("{err:#}"), "Failed to index the thread's handoff lineage");
+    }
 }
 
 /// Appends one delivery record to a thread: write the pending record before
@@ -446,6 +457,38 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error_code(&err), Some(ErrorCode::Invalid), "{err:#}");
+    }
+
+    /// A handoff written through `update_thread` is in the index at once,
+    /// for the no-sync peer lookup of the next turn.
+    #[test]
+    fn a_handoff_is_indexed_when_it_is_written() {
+        let _home = crate::test_support::temp_zdx_home();
+        let root = tempfile::tempdir().unwrap();
+        update_thread(&UpdateThread {
+            thread_id: "source".to_string(),
+            root: Some(root.path().to_path_buf()),
+            persistent_profile: Some("orchestrator".to_string()),
+            ..UpdateThread::default()
+        })
+        .unwrap();
+        assert!(
+            crate::core::thread_index::handoff_children_indexed("source")
+                .unwrap()
+                .is_empty()
+        );
+        update_thread(&UpdateThread {
+            thread_id: "child".to_string(),
+            root: Some(root.path().to_path_buf()),
+            persistent_profile: Some("orchestrator".to_string()),
+            handoff_from: Some("source".to_string()),
+            ..UpdateThread::default()
+        })
+        .unwrap();
+        let children = crate::core::thread_index::handoff_children_indexed("source").unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id, "child");
+        assert_eq!(children[0].subagent_name.as_deref(), Some("orchestrator"));
     }
 
     #[test]

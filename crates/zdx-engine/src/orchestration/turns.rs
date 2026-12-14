@@ -694,6 +694,22 @@ pub(super) fn prepare_profile_turn(
                 &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             )
         });
+    // A turn that can message other orchestrators sees its /handoff peers
+    // next to the worker list, saved with the message the same way.
+    let peers = prepared
+        .as_ref()
+        .ok()
+        .filter(|prepared| {
+            prepared
+                .tools
+                .iter()
+                .any(|tool| tool.eq_ignore_ascii_case("send_orchestrator_message"))
+        })
+        .and_then(|_| super::peers::peers_note(&super::peers::handoff_peers(thread_id)));
+    let input_note = match (live_workers, peers) {
+        (Some(workers), Some(peers)) => Some(format!("{workers}\n\n{peers}")),
+        (workers, peers) => workers.or(peers),
+    };
     // The input is recorded even when preparation failed, so the message is
     // in the transcript next to the error.
     record_user_input(
@@ -706,7 +722,7 @@ pub(super) fn prepare_profile_turn(
             .ok()
             .and_then(|prepared| prepared.runtime_context.as_ref()),
         replay.trailing_note.as_deref(),
-        live_workers.as_deref(),
+        input_note.as_deref(),
     )?;
     if let Err(err) = &prepared {
         record_failure(&mut thread, err);
@@ -824,6 +840,51 @@ mod tests {
             format!("{:?}", saved.with_runtime_context_projected()),
             format!("{:?}", sent.with_runtime_context_projected()),
         );
+        assert!(!texts[1].contains("<orchestrator_peers>"), "{}", texts[1]);
+    }
+
+    /// An orchestrator with a /handoff peer in its chat sees it after the
+    /// worker list, in the same saved note; both directions list it.
+    #[test]
+    fn an_orchestrator_turn_lists_its_handoff_peers() {
+        let home = crate::test_support::temp_zdx_home();
+        let root = home.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let source = "telegram--1001234567890-topic-1";
+        let child = "telegram--1001234567890-topic-2";
+        Thread::with_id(source.to_string())
+            .unwrap()
+            .set_persistent_profile(ORCHESTRATOR_SUBAGENT_NAME)
+            .unwrap();
+        let mut handed = Thread::with_id(child.to_string()).unwrap();
+        handed.set_handoff_from(Some(source.to_string()));
+        handed
+            .set_persistent_profile(ORCHESTRATOR_SUBAGENT_NAME)
+            .unwrap();
+        crate::core::thread_index::index_thread_meta_now(child).unwrap();
+
+        for (thread_id, peer, relation) in [
+            (source, child, "handed off from this thread"),
+            (child, source, "this thread was handed off from it"),
+        ] {
+            prepare_profile_turn(thread_id, &root, None, "hi".into(), &[], &[], None)
+                .unwrap_or_else(|err| panic!("prepare: {err:#}"));
+            let note = Thread::with_id(thread_id.to_string())
+                .unwrap()
+                .read_events()
+                .unwrap()
+                .into_iter()
+                .find_map(|event| match event {
+                    thread_persistence::ThreadEvent::Message {
+                        role, input_note, ..
+                    } if role == "user" => input_note,
+                    _ => None,
+                })
+                .expect("a saved note");
+            let (workers, peers) = note.split_once("\n\n<orchestrator_peers>").expect(&note);
+            assert!(workers.starts_with("<live_workers>"), "{note}");
+            assert!(peers.contains(&format!("- `{peer}`: {relation}")), "{note}");
+        }
     }
 
     /// A turn that cannot start keeps the message and saves why, after it.

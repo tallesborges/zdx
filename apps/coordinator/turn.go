@@ -48,7 +48,7 @@ const Protocol = 2
 // profile turn's child input `worker_exec`). Every process started for
 // workers checks it before it does anything, so a runner that cannot run
 // them refuses there, whatever binary the path holds by then.
-const WorkerExec = 1
+const WorkerExec = 2
 
 // goLine starts the turn: the first line the runner reads on its stdin.
 var goLine = []byte("\"go\"\n")

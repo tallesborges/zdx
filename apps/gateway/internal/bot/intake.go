@@ -29,6 +29,9 @@ type Incoming struct {
 	// Synthetic marks a bot-made message (not typed by the user). It never
 	// starts or answers a staged command, and never steers.
 	Synthetic bool
+	// Suggested: the text is a suggestion the user tapped (a follow-up
+	// button), written by the model, not by the user.
+	Suggested bool
 	// ForceQueue: `/queue <text>` was typed; the text runs as a queued
 	// turn, never steered into the running one.
 	ForceQueue bool

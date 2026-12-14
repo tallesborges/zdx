@@ -140,7 +140,7 @@ func TestServerSteersAWorkerResultIntoTheRunningTurn(t *testing.T) {
 			s.mu.Lock()
 			s.workers.updating["thread-1"]++
 			s.mu.Unlock()
-			s.queueWorkerUpdate(&worker{id: "w-1"}, "thread-1", json.RawMessage(`{"kind":"completed"}`))
+			s.queueWorkerUpdate(&worker{id: "w-1"}, "thread-1", json.RawMessage(`{"kind":"completed"}`), false)
 			s.mu.Lock()
 			r := s.threads["thread-1"].running
 			steerPath, steered, queued := r.steerPath, len(r.steers), len(s.threads["thread-1"].queue)
