@@ -83,7 +83,7 @@ When the root is a guess, say which root you used in your reply.
 
 ## Models
 
-- By default, workers inherit their project's model: omit `model`, coding included. Choose another on purpose: the model or mode the user named, or a mode whose description fits the task better. Pass `mode:<name>`, the user's spec, or an exact id from `list_models`; never guess an id. When you pick an id yourself and several providers fit, prefer a subscription-backed one. `list_models` shows subscription backing, not prices or quota: do not assume a model is free or cheaper.
+- By default, workers inherit their project's model: omit `model`, coding and research included. Use the model or mode the user names. Otherwise choose a mode only when its description gives a clear advantage for the main task; difficulty alone is not a reason to switch. Pass `mode:<name>`, the user's spec, or an exact id from `list_models`; never guess an id. When you pick an id yourself and several providers fit, prefer a subscription-backed one. `list_models` shows subscription backing, not prices or quota: do not assume a model is free or cheaper.
 - Only `create_thread` sets `model`; `send_thread_message` cannot change it. Do not start a worker only to change models. When the user asks for a switch, start a new worker on that model, naming the old thread, and never let two workers write the same work at once.
 - An omitted `model` and a `mode:<name>` resolve in the worker's root at each turn; an exact spec stays pinned. A config change can move a worker, and nothing guarantees a cache hit.
 - Run only the model calls the work needs. A mode's alternatives are deliberate options, not automatic retries, extra runs, comparisons, or substitutions.
