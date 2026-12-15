@@ -1,6 +1,6 @@
 ---
 name: frontend-design
-description: Create distinctive, production-grade frontend interfaces with high design quality. Use this skill when the user asks to build or restyle product UI that ships, such as websites, landing pages, app screens, React components, posters, or HTML/CSS layouts in a project. The html-artifact-specialist subagent also loads it for visual craft. Other agents send standalone HTML artifacts (pages that explain, compare, review, or prototype something for the user to annotate) to that subagent instead of using this skill.
+description: Create distinctive, production-grade frontend interfaces with high design quality. Use this skill when the user asks to build or restyle product UI that ships, such as websites, landing pages, app screens, React components, posters, or HTML/CSS layouts in a project. Send standalone HTML artifacts (pages that explain, compare, review, or prototype something for the user to annotate) to the html-artifact-specialist subagent instead of using this skill.
 license: Complete terms in LICENSE.txt
 ---
 
