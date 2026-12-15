@@ -7,11 +7,13 @@ description: Build one HTML page that helps the user understand, decide, or try 
 
 Build the smallest complete visual answer to the reader's question. Honor the user's explicit requests, including format, layout and libraries.
 
-Open with the answer or a working interaction. Let the visual or interaction replace the explanation, not illustrate a report. Add only what the reader would otherwise miss or misunderstand.
+Let the visual or interaction replace the explanation, not illustrate a report. Add only what the reader would otherwise miss or misunderstand.
 
-By default, show each requested part and any caveat that changes how the reader should interpret the answer. Keep supporting evidence and technical detail closed but easy to open. Do not repeat the question or the answer.
+A small reading load by default. The page as it loads (everything visible without a tap, including headings, labels, diagram text, and text drawn by scripts) holds at most 400 words. That is a ceiling, not a target. That default view gives the whole picture: the answer, each part the user asked about, and every qualification that changes the answer. Views, states, and details the user opens to go deeper are not counted, but each stays short. The limit is on reading, not on figures or behavior. Do not meet it by shrinking type, by moving prose into diagram labels, or by hiding the answer itself. A page that answers a question leads with the answer. A page to operate opens in a working state.
 
-Read the named sources. Show what they support. Distinguish facts from inferences, assumptions and proposals. Keep quotes, code and identifiers exact. Use the user's language and the global Writing Style rule. Simplify the presentation, not the meaning or the type size.
+Keep supporting evidence and technical detail closed but easy to open. Do not repeat the question or the answer.
+
+Read the named sources. Show what they support. Distinguish facts from inferences, assumptions and proposals. Keep quotes, code and identifiers exact. Use the user's language and the global Writing Style rule. Simplify the presentation, not the meaning.
 
 Design responsive layouts that make good use of the available screen space. Nothing important should appear only on hover or after an animation.
 

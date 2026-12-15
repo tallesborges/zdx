@@ -995,6 +995,7 @@ mod tests {
         .unwrap();
         assert!(prompt.contains("# Skill: html-artifacts"), "{prompt}");
         assert!(prompt.contains("# Skill: frontend-design"), "{prompt}");
+        assert_eq!(prompt.matches("at most 400 words").count(), 1, "{prompt}");
         assert!(prompt.contains("## Where the page runs"), "{prompt}");
         assert!(prompt.contains("## Safety"), "{prompt}");
 
