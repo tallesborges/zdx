@@ -7,7 +7,11 @@ description: Build one HTML page that helps the user understand, decide, or try 
 
 Build the smallest complete visual answer to the reader's question. Honor the user's explicit requests, including format, layout and libraries.
 
-Let the visual or interaction replace the explanation, not illustrate a report. The reader should be able to follow the flow, and see each change (between options, versions, or steps) in the visual itself, without reading a report first. Add only what the reader would otherwise miss or misunderstand.
+Let the visual or interaction replace the explanation, not illustrate a report. Add only what the reader would otherwise miss or misunderstand.
+
+Help the reader build a mental model of the subject. Make visible the relationships, patterns and consequences they would otherwise need to reconstruct mentally. Let them understand the whole and how its parts fit together. As they explore, preserve their sense of context.
+
+Make visible what the reader would otherwise have to imagine.
 
 A small reading load by default. The reading on the page as it loads (everything visible without a tap: headings, tables, prose, captions, and explanatory text, also when it sits inside a figure or is drawn by scripts) holds at most 400 words. That is a ceiling, not a target. Information intrinsic to a visual does not count: the names, values, and states the reader follows in the picture itself (entities and the calls between them, steps, states, chart values). Judge text by what it does, not by its length: a long identifier on a node belongs to the visual; a sentence that explains, placed on a node or in a figure, is reading. That default view gives the whole picture: the answer, each part the user asked about, and every qualification that changes the answer. Views, states, and details the user opens to go deeper are not counted, but each stays short. The limit is on reading, not on figures or behavior. Do not meet it by shrinking type, by moving prose into diagram labels, or by hiding the answer itself. A page that answers a question leads with the answer. A page to operate opens in a working state.
 
