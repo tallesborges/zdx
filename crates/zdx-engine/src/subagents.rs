@@ -997,6 +997,14 @@ mod tests {
         assert!(prompt.contains("# Skill: frontend-design"), "{prompt}");
         assert!(prompt.contains("## Where the page runs"), "{prompt}");
         assert!(prompt.contains("## Safety"), "{prompt}");
+
+        let references = crate::skills::bundled_skills_dir().join("html-artifacts/references");
+        let diagrams = fs::read_to_string(references.join("diagrams.md")).unwrap();
+        let charts = fs::read_to_string(references.join("charts.md")).unwrap();
+        assert_eq!(prompt.matches(diagrams.trim()).count(), 1, "{prompt}");
+        assert!(!prompt.contains("references/diagrams.md"), "{prompt}");
+        assert!(prompt.contains("references/charts.md"), "{prompt}");
+        assert!(!prompt.contains(charts.trim()), "{prompt}");
     }
 
     #[test]

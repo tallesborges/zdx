@@ -107,8 +107,11 @@ pub const ORACLE_SUBAGENT: &str = include_str!("../subagents/oracle.md");
 
 /// Built-in `html-artifact-specialist` subagent definition (writes one HTML
 /// artifact).
-pub const HTML_ARTIFACT_SPECIALIST_SUBAGENT: &str =
-    include_str!("../subagents/html-artifact-specialist.md");
+pub const HTML_ARTIFACT_SPECIALIST_SUBAGENT: &str = concat!(
+    include_str!("../subagents/html-artifact-specialist.md"),
+    "\n",
+    include_str!("../bundled_skills/html-artifacts/references/diagrams.md"),
+);
 
 /// Built-in reserved `orchestrator` profile definition (persistent home base).
 pub const ORCHESTRATOR_SUBAGENT: &str = include_str!("../subagents/orchestrator.md");

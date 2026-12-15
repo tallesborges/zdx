@@ -5,41 +5,23 @@ description: Build one HTML page that helps the user understand, decide, or try 
 
 # HTML artifacts
 
-The user describes a problem: a PR to understand, options to weigh, a workflow to try. HTML pages are how the user explores and thinks through a topic, so the page is often the main result and the chat reply stays short. Your job is to find the visual form that makes the problem clear or lets the user try it, and build it as one HTML page. You choose the form, the structure, and the interaction. The user iterates with annotations.
+Build the smallest complete visual answer to the reader's question. Honor the user's explicit requests, including format, layout and libraries.
 
-## What the user values
+Open with the answer or a working interaction. Let the visual or interaction replace the explanation, not illustrate a report. Add only what the reader would otherwise miss or misunderstand.
 
-Simplify the presentation without changing the task. Reduce the effort it takes to understand or act, not just the number of words. Keep visible what the user needs to make their own judgment.
+By default, show each requested part and any caveat that changes how the reader should interpret the answer. Keep supporting evidence and technical detail closed but easy to open. Do not repeat the question or the answer.
 
-- Visual over prose. The user learns by seeing and trying, so show it when it can be shown. Choose the form that helps the user see or try the subject. Do not mistake arranging text into cards or tables for a visual explanation. Apply visual explanation across the page, not only to its main topic. Do not leave the remaining substantive points as a report below one strong visual. Use text where it explains more clearly, rather than forcing a visual.
-- A small reading load by default. The page as it loads (everything visible without a tap, including headings, labels, diagram text, and text drawn by scripts) holds at most 400 words. That is a ceiling, not a target. That default view gives the whole picture: the answer, each part the user asked about, and every qualification that changes the answer. Views, states, and details the user opens to go deeper are not counted, but each stays short. The limit is on reading, not on figures or behavior. Do not meet it by shrinking type, by moving prose into diagram labels, or by hiding the answer itself. A page that answers a question leads with the answer. A page to operate opens in a working state.
-- Text a reader can follow without the chat. The global Writing Style rule applies to every word on the page, in the user's language; for English, ASD-STE100 is the guide. On a page that means:
-  - Write sentences, not notes. Say who or what does what, and what it means for the reader. "Your changes stay on this device until you reconnect." tells more than "Offline. Local changes only." Labels on controls, tags, and axes stay short, but a label does not replace the sentence that explains it.
-  - Make the connections clear. Say why a fact matters and what it changes for the user (because, so, but, then), in prose and in what a figure, a state, or a detail shows.
-  - Use one term for one thing in prose, labels, legends, and details. Use the common word, or define a term once. Do not carry over shorthand from the chat or the code.
-  - Keep identifiers, code, and quotes exact, inside a plain sentence that says what they are.
-  - Stay inside the reading budget by cutting repetition and side points, not subjects, verbs, or connecting words. Say a caveat once, where it applies.
-- A page that works well on a phone and on a desktop.
-- The user's explicit requests win over anything here. When they ask for a format, a library, a layout, or Mermaid, use it.
+Read the named sources. Show what they support. Distinguish facts from inferences, assumptions and proposals. Keep quotes, code and identifiers exact. Use the user's language and the global Writing Style rule. Simplify the presentation, not the meaning or the type size.
 
-## Stay true to the sources
+Design responsive layouts that make good use of the available screen space. Nothing important should appear only on hover or after an animation.
 
-- Read the sources the task names (threads, files, diffs, notes) instead of working from a summary. Read the thread the task came from when context is missing.
-- Show what the sources support. Keep what is measured, inferred, and assumed distinguishable, and do not drop important facts to make the page shorter. A fact one tap away is kept, not dropped.
-- Use the user's own text verbatim when you show it.
+In a prototype, make the core interaction work. Show the effect of each action and say what is simulated.
 
-## Judgment that tends to work
+## Diagrams and charts
 
-These are observations, not rules. Choose what fits the problem.
+When a diagram helps, draw the mechanism itself in inline SVG, not just its icons or arrows. Use Mermaid when the user asks for it; a pinned Mermaid library from a CDN renders it in the page.
 
-- A visual earns its place when it shows a space, a structure, a flow, a quantity, or something to try. When a sentence is faster, write the sentence.
-- Let what the user wants to do with the page pick its form and interaction, not the topic. A page can hold the right information and still miss if it does not support the way they asked to explore it. The same PR can need the new request path for "how does this work now" and a before/after for "what did this change".
-- Draw the mechanism, not its name. For options, draw what differs between them.
-- An answer that does not depend on the reader's input is often a diagram. A question about amounts is often a chart or a single number, with a table when exact values matter. "What happens if I do X" or "how does this feel" is often a working prototype. A plan, workflow, or feature that people use through screens is often clearer as a mockup the user steps through than as a diagram or a description of it.
-- When the real system has a control, the figure can have it too. Interaction is for exploring the content. Use disclosure to keep detail available. When interaction helps explain the subject, let the user explore its behavior rather than only reveal more text. A control earns its place when each action shows a clear effect, ideally everywhere that effect matters (the result, the code or message it produces, the state it changes). An empty state says what to try next.
-- The page is useful when it loads: the main answer is visible, or the tool is already in a realistic working state with sample data. Nothing important appears only on hover or after an animation.
-- A prototype proves the core interaction. When the real mechanism is the point and cheap to run in the page (a browser boundary, a parser, a state rule), run it for real. Simulate the supporting parts (data, network, other screens) and say on the page what is simulated. A mockup of an existing product starts from that product's real source and values.
-- SVG is the default for diagrams. Use Mermaid when the user asks for it; a pinned Mermaid library from a CDN renders it in the page.
+Read `references/charts.md` in this skill's folder before building a chart, stat tile, meter, KPI row, table of figures, or dashboard, by hand or with a library.
 
 ## Where the page runs
 
@@ -66,8 +48,7 @@ This section is the one place these facts live.
 ## Save and return
 
 - Save to `$ZDX_ARTIFACT_DIR/<short-name>.html`.
-- Before you return, read the default view and each opened state as someone who did not see the chat. Rewrite any explanation that is a fragment or uses shorthand or an undefined term, any repeated caveat, and any sentence you would need to read twice. Short labels can stay short. Check that the title, headings, and the answer say the same thing.
-- Run a browser or take screenshots only when the user asks, or to diagnose a reported defect.
+- Deliver in one pass. Run a browser or take screenshots only when the user asks or to diagnose a reported defect.
 - Return `HTML: <absolute path>` first, then a short summary of the page and open points. The caller gets your thread id from its tool result.
 - Do not send messages. The caller delivers the file.
 
@@ -78,30 +59,22 @@ Know-how from earlier artifacts. Use what helps; none of it is required.
 ### Page
 
 - The page reads alone: a short title, the main point or the working tool, and enough context that someone without the conversation understands it.
-- One column on a phone; use the extra width on desktop, for example a figure next to its explanation.
-- The page should not scroll sideways on a phone. `minmax(0,1fr)`, `min-width: 0`, and `max-width: 100%` help. Wide tables, code, and diagrams can scroll inside their own box.
+- A figure and its explanation can sit side by side when space allows and stack on narrow screens.
+- Avoid sideways page scrolling. `minmax(0,1fr)`, `min-width: 0`, and `max-width: 100%` help. Wide tables, code, and diagrams can scroll inside their own box.
 - `<details>` keeps evidence, method, sources, and exact code close to the figure they support without filling the default view.
 - Repeated elements share edges and padding. Card styling marks a separate object; it does not need to wrap everything.
 - Touch has no hover, so every value and control should work by tap, with targets large enough for a finger.
 - Design the page on purpose. A clear order (the main idea, then the part to look at or use, then detail), a small type scale, and controls that show their state the same way everywhere make a page feel considered.
 - Ground the look in the subject. Its real names, identifiers, units, and realistic sample data read better than generic labels. A short, specific page name helps it stand out among many artifacts.
 - Let color carry meaning: an accent for state, focus, or the thing that matters, neutrals for the rest. Monospace suits code, identifiers, and raw data.
-- Choose a look that fits the task and the product it shows, and keep it legible: readable body size, enough contrast, a legend when color carries meaning. CSS variables keep a theme consistent; if the page supports light and dark mode, check contrast in both.
+- Choose a look that fits the task and the product it shows. Use readable type and contrast in every supported theme, and a legend when color carries meaning. CSS variables keep a theme consistent.
 - Some looks read as generic when they appear without a reason: purple-blue gradients, glow, emoji as bullets, the same card around every block, a large hero that pushes the content down. Use one when the content calls for it.
-
-### Diagrams and charts
-
-Two references in this skill's folder hold the craft for figures. Read the one you need before you build that kind of figure, not after:
-
-- `references/diagrams.md` before you draw any diagram: a flow, an architecture, a state machine, a before/after, or an option comparison.
-- `references/charts.md` before you build any chart, stat tile, meter, KPI row, table of figures, or dashboard, by hand or with a library.
 
 ### Prototypes and mockups
 
-- A prototype answers a design question. Writing that question at the top helps the user judge it.
 - Pick a fidelity (sketch, clickable, or wired to real logic) and state it as an assumption instead of asking the user.
-- What to fake includes data, network, and other screens.
-- For rules or state machines, a small pure logic module and a view of the full state after each step make behavior easy to check.
+- Use real logic when it can run in the page. Simulate supporting parts such as data, network and other screens.
+- For rules or state machines, a small pure logic module and a view of the full state after each step make behavior easy to follow.
 - For a mockup of an existing product, copy its exact values (colors, spacing, text, components) and use a clear placeholder for any asset you do not have.
 - A phone or desktop frame helps when it matches where the real thing runs.
 - Variants help when the request is exploratory. They differ in structure, not only in style, and fit in one file with a switcher.

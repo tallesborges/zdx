@@ -53,4 +53,4 @@ The data is the only loud part.
 
 ## Tools
 
-- Hand-written SVG suits small charts. A charting library helps when it saves real work (many points, interaction). The phone sizing notes in this skill's `references/diagrams.md` apply to hand-written charts too.
+- Hand-written SVG suits small charts. A charting library helps when it saves real work (many points, interaction). The responsive SVG sizing guidance for diagrams applies to hand-written charts too.
