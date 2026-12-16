@@ -1223,8 +1223,47 @@ enum TelegramCommands {
         bot_token: Option<String>,
     },
 
-    /// Send a message to a chat (optionally to a forum topic); prints the
+    /// Post a message written in Markdown to a chat (optionally to a forum
+    /// topic), rendered the way the bot renders a chat reply; prints the
     /// posted message id and, in a supergroup, its message link
+    #[command(after_long_help = zdx_engine::assets::bundled().telegram_writing.trim())]
+    Post {
+        /// Telegram chat ID
+        #[arg(long, value_name = "CHAT_ID", allow_hyphen_values = true)]
+        chat_id: i64,
+
+        /// Message body in Markdown (see below). In a shell, pass it from a
+        /// file (`--text "$(cat FILE)"`): backticks inside a double-quoted
+        /// argument run as commands
+        #[arg(long, value_name = "MARKDOWN")]
+        text: String,
+
+        /// Optional forum topic thread ID
+        #[arg(long, value_name = "THREAD_ID")]
+        message_thread_id: Option<i64>,
+
+        /// Send without sound (Telegram's `disable_notification`); recipients
+        /// still get a notification
+        #[arg(long)]
+        silent: bool,
+
+        /// Background recorded with the message in the destination chat's
+        /// thread (not posted), for when the user answers there
+        #[arg(long, value_name = "TEXT")]
+        context: Option<String>,
+
+        /// Bot token override
+        #[arg(long, value_name = "TOKEN")]
+        bot_token: Option<String>,
+
+        /// Print the receipt as one JSON object instead of text
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Send a message to a chat (optionally to a forum topic) raw, in the
+    /// given parse mode (`post` renders Markdown instead); prints the posted
+    /// message id and, in a supergroup, its message link
     SendMessage {
         /// Telegram chat ID
         #[arg(long, value_name = "CHAT_ID", allow_hyphen_values = true)]
@@ -1246,6 +1285,11 @@ enum TelegramCommands {
             value_parser = ["markdown", "markdown-v2", "html", "plain"]
         )]
         parse_mode: String,
+
+        /// Send without sound (Telegram's `disable_notification`); recipients
+        /// still get a notification
+        #[arg(long)]
+        silent: bool,
 
         /// Background recorded with the message in the destination chat's
         /// thread (not posted), for when the user answers there
@@ -1278,6 +1322,11 @@ enum TelegramCommands {
         /// Optional forum topic thread ID
         #[arg(long, value_name = "THREAD_ID")]
         message_thread_id: Option<i64>,
+
+        /// Send without sound (Telegram's `disable_notification`); recipients
+        /// still get a notification
+        #[arg(long)]
+        silent: bool,
 
         /// Background recorded with the document in the destination chat's
         /// thread (not posted), for when the user answers there
@@ -2288,11 +2337,33 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
             name,
             bot_token,
         } => commands::telegram::create_topic(context.config, bot_token, chat_id, &name).await,
+        TelegramCommands::Post {
+            chat_id,
+            text,
+            message_thread_id,
+            silent,
+            context: post_context,
+            bot_token,
+            json,
+        } => {
+            commands::telegram::post(
+                context.config,
+                bot_token,
+                chat_id,
+                message_thread_id,
+                &text,
+                silent,
+                post_context.as_deref(),
+                json,
+            )
+            .await
+        }
         TelegramCommands::SendMessage {
             chat_id,
             text,
             message_thread_id,
             parse_mode,
+            silent,
             context: post_context,
             bot_token,
             json,
@@ -2304,6 +2375,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
                 message_thread_id,
                 &text,
                 &parse_mode,
+                silent,
                 post_context.as_deref(),
                 json,
             )
@@ -2314,6 +2386,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
             path,
             caption,
             message_thread_id,
+            silent,
             context: post_context,
             bot_token,
             json,
@@ -2325,6 +2398,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
                 message_thread_id,
                 &path,
                 caption.as_deref(),
+                silent,
                 post_context.as_deref(),
                 json,
             )

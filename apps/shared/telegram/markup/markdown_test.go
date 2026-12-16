@@ -1,6 +1,9 @@
-package render
+package markup
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Cases from crates/zdx-bot/src/telegram/markdown.rs `mod tests`.
 func TestToTelegramHTML(t *testing.T) {
@@ -78,6 +81,50 @@ func TestRustGoldenMarkdown(t *testing.T) {
 	for _, c := range loadGolden(t).Markdown {
 		if got := ToTelegramHTML(c.In); got != c.Out {
 			t.Errorf("ToTelegramHTML(%q)\n got %q\nwant %q", c.In, got, c.Out)
+		}
+	}
+}
+
+// Strict mode is the same converter without the legacy pass-through: text
+// that would pass as Telegram HTML is escaped and shown as written, and
+// everything else renders exactly as ToTelegramHTML renders it.
+func TestToTelegramHTMLStrictShowsRawHTMLAsWritten(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"<b>Answer:</b> Use <code>x</code>.", "&lt;b&gt;Answer:&lt;/b&gt; Use &lt;code&gt;x&lt;/code&gt;."},
+		{`<a href="https://example.com">link</a>`, `&lt;a href="https://example.com"&gt;link&lt;/a&gt;`},
+		{"Details <i>here</i>", "Details &lt;i&gt;here&lt;/i&gt;"},
+		{"<script>alert(1)</script> & more", "&lt;script&gt;alert(1)&lt;/script&gt; &amp; more"},
+	} {
+		if got := ToTelegramHTMLStrict(c.in); got != c.want {
+			t.Errorf("ToTelegramHTMLStrict(%q)\n got %q\nwant %q", c.in, got, c.want)
+		}
+	}
+	legacy := "<b>Answer:</b> Use <code>x</code>."
+	if got := ToTelegramHTML(legacy); got != legacy {
+		t.Errorf("the chat-reply mode keeps its pass-through: %q", got)
+	}
+	for _, c := range loadGolden(t).Markdown {
+		if strings.Contains(c.In, "<") {
+			continue
+		}
+		if got := ToTelegramHTMLStrict(c.In); got != c.Out {
+			t.Errorf("ToTelegramHTMLStrict(%q)\n got %q\nwant %q", c.In, got, c.Out)
+		}
+	}
+}
+
+func TestHasVisibleText(t *testing.T) {
+	for in, want := range map[string]bool{
+		"":                              false,
+		" \n ":                          false,
+		`<a href="https://x.test"></a>`: false,
+		"<pre></pre>":                   false,
+		"<b> </b>":                      false,
+		"<b>x</b>":                      true,
+		"&amp;":                         true,
+	} {
+		if got := HasVisibleText(in); got != want {
+			t.Errorf("HasVisibleText(%q) = %v", in, got)
 		}
 	}
 }

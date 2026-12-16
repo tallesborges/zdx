@@ -8,6 +8,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/conversation"
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/gateway/internal/render"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // ServiceResolver resolves topics with the Rust resolve_thread op.
@@ -89,7 +90,7 @@ func (p ServicePlanner) workerLinks(ctx context.Context, threadID string, worker
 // without a send, so the record and its summary name them. The send method
 // is Rust's send_as. A card shows the file's current size.
 func PlanFromParts(parts engine.ReplyParts, miniAppBase string, target ReplyTarget, threadID string, workers []render.WorkerLink, peers ...render.PeerLink) render.Plan {
-	reply := render.Reply{HTML: render.ToTelegramHTML(parts.Text), Followups: parts.Followups}
+	reply := render.Reply{HTML: markup.ToTelegramHTML(parts.Text), Followups: parts.Followups}
 	for _, m := range parts.Media {
 		f := render.File{
 			Path: m.Path, Missing: !m.Sendable, ArtifactKey: m.ArtifactKey,

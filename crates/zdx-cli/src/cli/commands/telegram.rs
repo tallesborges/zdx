@@ -27,6 +27,33 @@ pub async fn create_topic(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn post(
+    config: &Config,
+    bot_token: Option<String>,
+    chat_id: i64,
+    message_thread_id: Option<i64>,
+    text: &str,
+    silent: bool,
+    context: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let token = resolve_bot_token(config, bot_token.as_deref())?;
+    let sent = zdx_engine::telegram::post_message(&token, chat_id, message_thread_id, text, silent)
+        .await?;
+    let source = source_thread_id();
+    let recorded = record_post(
+        &sent,
+        PostDetails {
+            text: Some(text.trim()),
+            context,
+            source_thread_id: source.as_deref(),
+            ..PostDetails::default()
+        },
+    );
+    print_receipt("message", &sent, &recorded, json)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message(
     config: &Config,
     bot_token: Option<String>,
@@ -34,6 +61,7 @@ pub async fn send_message(
     message_thread_id: Option<i64>,
     text: &str,
     parse_mode: &str,
+    silent: bool,
     context: Option<&str>,
     json: bool,
 ) -> Result<()> {
@@ -44,6 +72,7 @@ pub async fn send_message(
         message_thread_id,
         text,
         Some(parse_mode),
+        silent,
     )
     .await?;
     let source = source_thread_id();
@@ -67,15 +96,22 @@ pub async fn send_document(
     message_thread_id: Option<i64>,
     path: &str,
     caption: Option<&str>,
+    silent: bool,
     context: Option<&str>,
     json: bool,
 ) -> Result<()> {
     let path = std::path::Path::new(path);
     let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let token = resolve_bot_token(config, bot_token.as_deref())?;
-    let sent =
-        zdx_engine::telegram::send_document(&token, chat_id, message_thread_id, &file, caption)
-            .await?;
+    let sent = zdx_engine::telegram::send_document(
+        &token,
+        chat_id,
+        message_thread_id,
+        &file,
+        caption,
+        silent,
+    )
+    .await?;
     let source = source_thread_id();
     let recorded = record_post(
         &sent,

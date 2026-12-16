@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/tallesborges/zdx/apps/gateway/internal/conversation"
-	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // StagingTTL is how long a staged command waits for input. A stale session
@@ -624,7 +624,7 @@ func askText(c staged, model *string) string {
 }
 
 func suggestionPreview(suggestion string) string {
-	html := render.TruncateHTML(render.ToTelegramHTML(suggestion), maxSuggestionChars)
+	html := markup.TruncateHTML(markup.ToTelegramHTML(suggestion), maxSuggestionChars)
 	return "🛠 <b>Prompt preview</b>\n\n" + html + "\n\n<i>Accept runs this prompt here. Send another message to regenerate.</i>"
 }
 
@@ -646,12 +646,12 @@ func handoffRecord(suggestion, source string) string {
 	for i, l := range ls {
 		ls[i] = "> " + l
 	}
-	html := render.TruncateHTML(render.ToTelegramHTML(strings.Join(ls, "\n")), maxSuggestionChars)
+	html := markup.TruncateHTML(markup.ToTelegramHTML(strings.Join(ls, "\n")), maxSuggestionChars)
 	return "🔀 <b>Handoff context</b>\n" + html + backLink(source)
 }
 
 func btwRecord(question, source string) string {
-	quoted := render.TruncateHTML("<blockquote>"+esc(question)+"</blockquote>", maxSuggestionChars)
+	quoted := markup.TruncateHTML("<blockquote>"+esc(question)+"</blockquote>", maxSuggestionChars)
 	return "💬 <b>Side question</b>\n" + quoted + backLink(source)
 }
 

@@ -1,4 +1,4 @@
-package render
+package markup
 
 import (
 	"encoding/json"

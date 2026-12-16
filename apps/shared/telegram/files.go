@@ -57,6 +57,9 @@ type MediaSend struct {
 	ReplyToMessageID *int64
 	MessageThreadID  *int64
 	ReplyParameters  *ReplyParameters
+	// DisableNotification sends the file silently: recipients get a
+	// notification without sound.
+	DisableNotification bool
 }
 
 // ReadUpload reads a file for upload. Files over the document limit are
@@ -181,6 +184,9 @@ func (c *Client) sendFileRaw(ctx context.Context, chatID int64, m FileMethod, fi
 				return nil, err
 			}
 			_ = w.WriteField("reply_parameters", string(b))
+		}
+		if opts.DisableNotification {
+			_ = w.WriteField("disable_notification", "true")
 		}
 		if err := w.Close(); err != nil {
 			return nil, err

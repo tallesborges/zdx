@@ -90,10 +90,17 @@ struct PreparedJobRun {
 }
 
 /// Jobs are one-shot non-interactive runs, so they carry the exec layer and
-/// add the job-specific rules on top of it.
-fn job_instruction_layers() -> [&'static str; 2] {
+/// add the job-specific rules on top of it. A job whose prompt mentions
+/// Telegram also gets the job Telegram layer (how posts go out, and the
+/// writing guide the bot's replies use), so it has it before it writes;
+/// other jobs do not carry it.
+fn job_instruction_layers(prompt: &str) -> Vec<&'static str> {
     let assets = zdx_engine::assets::bundled();
-    [assets.exec_instruction_layer, assets.job_instruction_layer]
+    let mut layers = vec![assets.exec_instruction_layer, assets.job_instruction_layer];
+    if prompt.to_lowercase().contains("telegram") {
+        layers.push(assets.job_telegram_layer);
+    }
+    layers
 }
 
 /// Who is asking for a job run or listing: the caller's root and config
@@ -184,7 +191,7 @@ pub async fn attempt(caller: &Caller<'_>, result_path: &Path, lock_fd: Option<i3
     };
     let history = previous_runs_section(&JobsHome::current(), &input.spec.job, &input.run_id);
 
-    let (result, settings) = match prepare_job_run(caller, &input.spec) {
+    let (result, settings) = match prepare_job_run(caller, &input.spec, &input.prompt) {
         Ok(mut prepared) => {
             add_previous_runs(&mut prepared, history.as_deref());
             let root = prepared.settings.root.path.to_string_lossy().to_string();
@@ -286,7 +293,10 @@ pub fn resolve(caller: &Caller<'_>, scheduler: bool, prepare: bool) -> Result<()
             .iter()
             .map(|job| {
                 let settings: Result<JobRunSettings> = if prepare {
-                    prepare_job_run(caller, job).map(|prepared| prepared.settings)
+                    // The prompt is not part of the input; it changes only
+                    // whether the Telegram layer is added, not whether the
+                    // run prepares.
+                    prepare_job_run(caller, job, "").map(|prepared| prepared.settings)
                 } else {
                     jobs::resolve_run(caller.config, caller.root, job).map(|run| run.settings)
                 };
@@ -370,12 +380,12 @@ fn add_previous_runs(prepared: &mut PreparedJobRun, section: Option<&str>) {
     }
 }
 
-fn prepare_job_run(caller: &Caller<'_>, job: &JobSpec) -> Result<PreparedJobRun> {
+fn prepare_job_run(caller: &Caller<'_>, job: &JobSpec, prompt: &str) -> Result<PreparedJobRun> {
     let mut resolved = jobs::resolve_run(caller.config, caller.root, job)?;
     crate::cli::apply_system_prompt_override(&mut resolved.config, caller.system_prompt_override);
     let run_root = resolved.settings.root.path.clone();
     let model = resolved.config.model.clone();
-    let instruction_layers = job_instruction_layers();
+    let instruction_layers = job_instruction_layers(prompt);
 
     // A job run with a subagent follows its definition, like any other
     // subagent run; a job without one keeps background execution.
@@ -481,7 +491,12 @@ mod tests {
             root: None,
         };
 
-        let prepared = prepare_job_run(&test_caller(&config, dir.path()), &job).unwrap();
+        let prepared = prepare_job_run(
+            &test_caller(&config, dir.path()),
+            &job,
+            "Summarize the build log.",
+        )
+        .unwrap();
         let prompt = prepared.effective_prompt.prompt.clone().unwrap_or_default();
 
         assert_eq!(prepared.settings.model.spec, "openai-codex:gpt-5.4@low");
@@ -496,9 +511,58 @@ mod tests {
         assert_eq!(prompt.matches(NON_INTERACTIVE_MARKER).count(), 1);
         assert_eq!(prompt.matches(JOB_MARKER).count(), 1);
         assert!(
+            !prompt.contains(TELEGRAM_POSTS_MARKER) && !prompt.contains(WRITING_MARKER),
+            "a job that does not mention Telegram gets no Telegram guide"
+        );
+        assert!(
             initial_context(&prepared).contains("<runtime_context>"),
             "runtime context (skills, memory index) must reach the run"
         );
+    }
+
+    /// A job whose prompt mentions Telegram gets how posts go out and the
+    /// writing guide the bot's replies use, once, before it writes, and none
+    /// of the chat-reply rules.
+    #[test]
+    fn a_job_that_mentions_telegram_gets_the_writing_guide_once() {
+        let _home = zdx_engine::test_support::temp_zdx_home();
+        let dir = tempdir().unwrap();
+        let mut config = Config {
+            model: "anthropic:claude-opus-4-6".to_string(),
+            ..Default::default()
+        };
+        config.subagents.enabled = false;
+        config.skills.sources = no_skill_sources();
+        let job = JobSpec {
+            job: "demo".to_string(),
+            model: None,
+            subagent: None,
+            root: None,
+        };
+        let prepared = prepare_job_run(
+            &test_caller(&config, dir.path()),
+            &job,
+            "Check the example feed and send anything new to my TELEGRAM topic.",
+        )
+        .unwrap();
+        let prompt = prepared.effective_prompt.prompt.clone().unwrap_or_default();
+        assert_telegram_job_prompt(&prompt);
+    }
+
+    fn assert_telegram_job_prompt(prompt: &str) {
+        let assets = zdx_engine::assets::bundled();
+        assert_eq!(prompt.matches(TELEGRAM_POSTS_MARKER).count(), 1, "{prompt}");
+        assert_eq!(prompt.matches(WRITING_MARKER).count(), 1, "{prompt}");
+        assert!(prompt.contains(assets.telegram_writing.trim()));
+        assert!(prompt.contains("zdx telegram post"));
+        for interactive in [
+            "<followups>",
+            "<media>",
+            "Telegram reply guide",
+            "Your final answer is the exact message",
+        ] {
+            assert!(!prompt.contains(interactive), "{interactive}");
+        }
     }
 
     /// Both prompt paths get the job's previous runs in the first runtime
@@ -523,7 +587,7 @@ mod tests {
         let section = previous_runs_section(&home, "demo", "current").expect("section");
         assert!(section.contains("No earlier recorded run of `demo`"));
 
-        let mut prepared = prepare_job_run(&test_caller(&config, dir.path()), &job).unwrap();
+        let mut prepared = prepare_job_run(&test_caller(&config, dir.path()), &job, "").unwrap();
         add_previous_runs(&mut prepared, Some(&section));
         let initial = initial_context(&prepared);
         assert!(initial.starts_with("<runtime_context>"));
@@ -556,6 +620,8 @@ mod tests {
 
     const NON_INTERACTIVE_MARKER: &str = "This run is non-interactive";
     const JOB_MARKER: &str = "This run is a ZDX job";
+    const TELEGRAM_POSTS_MARKER: &str = "# Telegram posts";
+    const WRITING_MARKER: &str = "## Length and formatting";
 
     fn no_skill_sources() -> SkillSourceToggles {
         SkillSourceToggles {
@@ -603,12 +669,18 @@ mod tests {
             root: None,
         };
 
-        let prepared = prepare_job_run(&test_caller(&config, dir.path()), &job).unwrap();
+        let prepared = prepare_job_run(
+            &test_caller(&config, dir.path()),
+            &job,
+            "Post the example summary with zdx telegram post.",
+        )
+        .unwrap();
         let prompt = prepared.effective_prompt.prompt.clone().unwrap_or_default();
 
         assert!(prompt.contains("Helper body sentinel."));
         assert_eq!(prompt.matches(NON_INTERACTIVE_MARKER).count(), 1);
         assert_eq!(prompt.matches(JOB_MARKER).count(), 1);
+        assert_telegram_job_prompt(&prompt);
         assert!(initial_context(&prepared).contains("<runtime_context>"));
         assert_eq!(prepared.tools_override.as_deref(), Some("read"));
         assert_eq!(prepared.settings.model.spec, "openai-codex:gpt-5.4@high");
@@ -643,7 +715,7 @@ mod tests {
             root: Some(declared.path().to_string_lossy().to_string()),
         };
 
-        let prepared = prepare_job_run(&test_caller(&config, caller.path()), &job).unwrap();
+        let prepared = prepare_job_run(&test_caller(&config, caller.path()), &job, "").unwrap();
         let prompt = prepared.effective_prompt.prompt.clone().unwrap_or_default();
 
         assert_eq!(prepared.settings.root.path, declared.path());
@@ -678,7 +750,7 @@ mod tests {
             system_prompt_override: Some("CLI-PROMPT"),
         };
 
-        let prepared = prepare_job_run(&caller_ctx, &job).unwrap();
+        let prepared = prepare_job_run(&caller_ctx, &job, "").unwrap();
         let prompt = prepared.effective_prompt.prompt.unwrap_or_default();
         assert!(prompt.contains("CLI-PROMPT"));
         assert!(!prompt.contains("WORKSPACE-PROMPT"));
@@ -696,7 +768,7 @@ mod tests {
         };
 
         let err =
-            prepare_job_run(&test_caller(&Config::default(), caller.path()), &job).unwrap_err();
+            prepare_job_run(&test_caller(&Config::default(), caller.path()), &job, "").unwrap_err();
         assert!(
             format!("{err:#}").contains("does not exist or is not a directory"),
             "{err:#}"
@@ -714,7 +786,7 @@ mod tests {
             root: None,
         };
 
-        let Err(err) = prepare_job_run(&test_caller(&config, dir.path()), &job) else {
+        let Err(err) = prepare_job_run(&test_caller(&config, dir.path()), &job, "") else {
             panic!("missing subagent should fail validation");
         };
         assert!(format!("{err:#}").contains("missing-subagent"));
@@ -739,7 +811,7 @@ mod tests {
             root: None,
         };
 
-        let err = prepare_job_run(&test_caller(&config, dir.path()), &job).unwrap_err();
+        let err = prepare_job_run(&test_caller(&config, dir.path()), &job, "").unwrap_err();
         assert!(format!("{err:#}").contains("Unknown tool(s): reed"));
     }
 
@@ -758,7 +830,7 @@ mod tests {
             root: None,
         };
 
-        let err = prepare_job_run(&test_caller(&config, dir.path()), &job).unwrap_err();
+        let err = prepare_job_run(&test_caller(&config, dir.path()), &job, "").unwrap_err();
         assert!(format!("{err:#}").contains("load subagent 'task'"));
     }
 }

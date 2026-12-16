@@ -4,11 +4,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
-var esc = render.EscapeHTML
+var esc = markup.EscapeHTML
 
 // GeneralRefusal is the answer to a topic-only command sent in a forum's
 // General topic. ok is false for commands that work there.
@@ -90,7 +90,7 @@ func TldrText(recap string, err error) string {
 	if err != nil {
 		return "⚠️ TLDR failed:\n<pre>" + esc(err.Error()) + "</pre>"
 	}
-	return "📝 <b>TLDR</b>\n" + render.TruncateHTML(render.ToTelegramHTML(recap), 3900)
+	return "📝 <b>TLDR</b>\n" + markup.TruncateHTML(markup.ToTelegramHTML(recap), 3900)
 }
 
 // TopicLink is the t.me link of a supergroup topic (zdx_engine::telegram::

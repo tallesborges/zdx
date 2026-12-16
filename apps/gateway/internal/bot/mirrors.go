@@ -13,6 +13,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // Mirror feed constants (crates/zdx-bot/src/orchestrator.rs).
@@ -135,7 +136,7 @@ func (f *MirrorFeed) Prompted(ctx context.Context, worker, prompt string) {
 	if m == nil {
 		return
 	}
-	body := render.TruncateHTML(render.ToTelegramHTML(prompt), MaxMirrorTextChars)
+	body := markup.TruncateHTML(markup.ToTelegramHTML(prompt), MaxMirrorTextChars)
 	topic := m.Topic
 	text := "<b>📤 Prompt from the orchestrator</b>\n\n" + body
 	if _, err := f.Telegram.SendText(ctx, telegram.TextSend{ChatID: m.Chat, Text: text, MessageThreadID: &topic}); err != nil {
@@ -257,7 +258,7 @@ func MirrorResultText(we engine.WorkerEvent) string {
 		if we.FinalText != nil {
 			body = *we.FinalText
 		}
-		return render.TruncateHTML(render.ToTelegramHTML(body), MaxMirrorTextChars)
+		return markup.TruncateHTML(markup.ToTelegramHTML(body), MaxMirrorTextChars)
 	case "cancelled":
 		return "🚫 Turn cancelled."
 	}

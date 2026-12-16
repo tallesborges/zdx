@@ -15,6 +15,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/shared/media"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // ReplyPlanner turns a turn's final text into a delivery plan. links are
@@ -57,7 +58,7 @@ type TextPlanner struct {
 
 // PlanReply implements ReplyPlanner.
 func (p TextPlanner) PlanReply(_ context.Context, finalText string, target ReplyTarget, threadID string, links TurnLinks) (render.Plan, error) {
-	reply := render.Reply{HTML: render.ToTelegramHTML(finalText)}
+	reply := render.Reply{HTML: markup.ToTelegramHTML(finalText)}
 	return render.PlanReply(reply, render.Options{
 		MiniAppBase:   p.MiniAppBase,
 		ThreadID:      threadID,
@@ -234,7 +235,7 @@ func (d *Deliverer) postSummary(ctx context.Context, target ReplyTarget, summary
 	if summary == "" {
 		return
 	}
-	req := telegram.TextSend{ChatID: target.Chat, Text: render.EscapeHTML(summary), MessageThreadID: target.Topic}
+	req := telegram.TextSend{ChatID: target.Chat, Text: markup.EscapeHTML(summary), MessageThreadID: target.Topic}
 	if _, err := d.Telegram.Reliable().SendText(ctx, req); err != nil {
 		d.log().Warn("failed to send delivery summary", "chat_id", target.Chat, "err", err)
 	}
