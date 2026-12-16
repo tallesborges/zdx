@@ -1,4 +1,4 @@
-package render
+package markup
 
 import (
 	"fmt"
@@ -30,6 +30,30 @@ func TestSanitize(t *testing.T) {
 	once := Sanitize("<b>a < b</b> & <i>c")
 	if Sanitize(once) != once {
 		t.Errorf("not idempotent: %q", once)
+	}
+}
+
+// ParsedUTF16Len counts what Telegram counts after entities parsing; the
+// planner's VisibleUTF16Len keeps counting every entity as 2.
+func TestParsedUTF16LenDecodesEntities(t *testing.T) {
+	cases := []struct {
+		in            string
+		parsed, bound int
+	}{
+		{"&amp;&lt;&gt;&quot;", 4, 8},
+		{`<b>a</b> <a href="https://x.test/?a=1&amp;b=2">l</a>`, 3, 3},
+		{"&#65;&#x41;&#128512;&#x1F600;", 6, 8},
+		{"&#99999999999;", 2, 2},
+		{"😀é", 3, 3},
+		{"<pre><code class=\"language-go\">x &lt; y</code></pre>", 5, 6},
+	}
+	for _, c := range cases {
+		if got := ParsedUTF16Len(c.in); got != c.parsed {
+			t.Errorf("ParsedUTF16Len(%q) = %d, want %d", c.in, got, c.parsed)
+		}
+		if got := VisibleUTF16Len(c.in); got != c.bound {
+			t.Errorf("VisibleUTF16Len(%q) = %d, want %d", c.in, got, c.bound)
+		}
 	}
 }
 

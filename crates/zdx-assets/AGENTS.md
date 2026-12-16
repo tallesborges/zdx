@@ -13,7 +13,9 @@ Scope: embedded asset content (prompts, instruction layers, default TOMLs, bundl
 - `instruction_layers/worker_instruction_layer.md`: orchestrator worker rules (who the orchestrator is, how to read its prompts, who reads the final message), applied on top of the exec layer only on `zdx exec --worker-exec` runs
 - `instruction_layers/chat_instruction_layer.md`: interactive chat output rules (the service's `chat` submits, i.e. the Go chat TUI)
 - `instruction_layers/zdit_instruction_layer.md`: zdit chat-pane rules (the service's `zdit` submits): zdit's code chips and `<zdit-selection>` blocks (format owned by zdit's `navcore/selection_text.odin`), excerpts vs files on disk, Markdown for a narrow pane, project-path file references, next steps as plain text (no `<followups>`)
-- `instruction_layers/telegram_instruction_layer.md`: Telegram bot output rules
+- `instruction_layers/telegram_instruction_layer.md`: Telegram chat-reply rules only (the final answer is the message, `<followups>`, `<media>`, attachments). `TELEGRAM_INSTRUCTION_LAYER` is this file followed by `telegram_writing.md`
+- `instruction_layers/telegram_writing.md`: the one Telegram writing guide (Markdown, formatting, length), sender-neutral: part of the Telegram layer, of `JOB_TELEGRAM_LAYER`, and `zdx telegram post --help` (`TELEGRAM_WRITING`). Keep chat-reply rules out of it; it must stay free of MiniJinja syntax, since some layers are rendered
+- `instruction_layers/job_telegram_layer.md`: how a job's Telegram posts go out (`zdx telegram post`, the tool's `post`); `JOB_TELEGRAM_LAYER` is this file followed by `telegram_writing.md`, added only for jobs whose prompt mentions Telegram
 - `default_config.toml`: default configuration template (generated output; do not edit by hand)
 - `default_models.toml`: default model registry fallback
 - `model_overrides.toml`: pinned post-fetch overrides applied by `zdx models update` (corrects stale/promo upstream pricing and limits). Exception: `input_audio`/`audio_formats` entries are shipped `ask_media` audio defaults, read at runtime and ignored by the updater (contract: `docs/SPEC.md` §Models registry)

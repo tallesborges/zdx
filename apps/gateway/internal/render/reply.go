@@ -1,14 +1,26 @@
+// Package render turns a model reply into Telegram output: keyboards,
+// file cards, and the plan of messages one reply is delivered as, and the
+// plan's delivery. Text conversion, escaping, length, and splitting are the
+// shared package apps/shared/telegram/markup.
+//
+// It is a port of the Rust bot's presentation helpers (crates/zdx-bot:
+// handlers/message/media.rs, followups.rs, file_card.rs,
+// handlers/message/response.rs). It does no I/O and derives no engine data:
+// follow-up extraction, `<media>` path cleaning, artifact keys and artifact
+// kinds come from Rust (see Reply).
 package render
 
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // Reply is one final reply. The gateway fills it from the engine's
 // reply_parts answer; render derives none of these fields.
 type Reply struct {
-	// HTML is reply_parts `text` converted with ToTelegramHTML.
+	// HTML is reply_parts `text` converted with markup.ToTelegramHTML.
 	HTML      string
 	Followups []string
 	// Files are every reply_parts `media` entry, in order, sendable or not
@@ -141,9 +153,9 @@ const (
 // PlanReply plans a reply the way handlers/message/response.rs delivers it:
 //
 //   - The text gets the worker links and the Open thread link, then is split
-//     into messages of at most MaxMessageLen (SplitHTML).
+//     into messages of at most markup.MaxMessageLen (markup.SplitHTML).
 //   - Text whose full rendered form (reply text plus those links) fits one
-//     caption (VisibleUTF16Len <= MaxCaptionLen), with exactly one uploaded
+//     caption (markup.VisibleUTF16Len <= markup.MaxCaptionLen), with exactly one uploaded
 //     file, goes out as one captioned message carrying the file's Open
 //     artifact button and the follow-ups. Documents are captioned here too.
 //   - Otherwise the text parts go first, the follow-ups on the last part,
@@ -161,7 +173,7 @@ func PlanReply(r Reply, o Options) Plan {
 		fullText = AppendWorkerLinks(o.Workers, r.HTML)
 		fullText = AppendPeerLinks(o.Peers, fullText)
 		fullText = AppendThreadLink(o.MiniAppBase, o.ThreadID, fullText)
-		parts = SplitHTML(fullText, MaxMessageLen)
+		parts = markup.SplitHTML(fullText, markup.MaxMessageLen)
 	}
 	p.SeparateFollowups = !hasText && len(r.Followups) > 0
 
@@ -182,7 +194,7 @@ func PlanReply(r Reply, o Options) Plan {
 		f := &r.Files[0]
 		url := openURL(f)
 		if !f.Missing && f.Method.takesReplyCaption() && !(url != "" && f.HTML) &&
-			VisibleUTF16Len(fullText) <= MaxCaptionLen {
+			markup.VisibleUTF16Len(fullText) <= markup.MaxCaptionLen {
 			captioned = true
 			parts = []string{fullText}
 		}

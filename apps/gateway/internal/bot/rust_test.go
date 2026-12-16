@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
-	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/gateway/internal/sandbox"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // rustBinary is the zdx binary for the opt-in check against the real Rust
@@ -118,7 +118,7 @@ func TestRealRustPlainTextSlice(t *testing.T) {
 
 	tg := newFakeTG(t)
 	client := tg.client()
-	client.Repair = render.Sanitize
+	client.Repair = markup.Sanitize
 	threadID := "telegram--100-topic-5"
 	pres := &Presenter{
 		Telegram: client, Planner: ServicePlanner{Engine: eng}, Cancels: &Cancels{}, Log: quiet,

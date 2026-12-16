@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
-	"github.com/tallesborges/zdx/apps/gateway/internal/render"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // mirrorSvc is a fake service whose worker "legacy" has mirror topic 9 and
@@ -74,7 +74,7 @@ func TestMirrorFeedMatchesTheRustBot(t *testing.T) {
 		t.Fatalf("calls %v, want %v", got, want)
 	}
 	prompt, status, edit, del, result, notice := calls[0], calls[1], calls[2], calls[3], calls[4], calls[5]
-	if prompt.body["text"] != "<b>📤 Prompt from the orchestrator</b>\n\n"+render.ToTelegramHTML("**do** it") || prompt.body["message_thread_id"] != float64(9) || prompt.body["chat_id"] != float64(-100) {
+	if prompt.body["text"] != "<b>📤 Prompt from the orchestrator</b>\n\n"+markup.ToTelegramHTML("**do** it") || prompt.body["message_thread_id"] != float64(9) || prompt.body["chat_id"] != float64(-100) {
 		t.Fatalf("prompt %v", prompt.body)
 	}
 	kb, _ := status.body["reply_markup"].(map[string]any)
@@ -153,8 +153,8 @@ func TestMirrorResultTextMatchesTheRustBot(t *testing.T) {
 		ev   engine.WorkerEvent
 		want string
 	}{
-		{engine.WorkerEvent{Status: "completed", FinalText: str("**ok**")}, render.ToTelegramHTML("**ok**")},
-		{engine.WorkerEvent{Status: "completed"}, render.ToTelegramHTML("")},
+		{engine.WorkerEvent{Status: "completed", FinalText: str("**ok**")}, markup.ToTelegramHTML("**ok**")},
+		{engine.WorkerEvent{Status: "completed"}, markup.ToTelegramHTML("")},
 		{engine.WorkerEvent{Status: "cancelled"}, "🚫 Turn cancelled."},
 		{engine.WorkerEvent{Status: "failed"}, "❌ Turn failed: <pre>unknown error</pre>"},
 		{engine.WorkerEvent{Status: "failed", Error: str("x: Overloaded")}, "❌ Turn failed: provider overloaded"},

@@ -413,6 +413,153 @@ fn test_telegram_silent_reaches_the_sender() {
     assert_eq!(fs::read_dir(&requests).unwrap().count(), 4, "nothing sent");
 }
 
+/// A fake `zdx-go` that saves each request as `<n>` and its argv as
+/// `args<n>` in `requests`, and answers with a topic receipt (message id
+/// `100 + n`).
+#[cfg(unix)]
+fn recording_sender(home: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let requests = home.join("requests");
+    fs::create_dir_all(&requests).unwrap();
+    let go = home.join("fake-zdx-go");
+    fs::write(
+        &go,
+        format!(
+            "#!/bin/sh\nn=$(ls '{dir}' | grep -v args | wc -l | tr -d ' ')\necho \"$@\" > '{dir}/args'$n\ncat > '{dir}/'$n\necho '{{\"protocol\":2,\"chat_id\":-1001234567890,\"message_thread_id\":17,\"message_id\":'$((n + 100))',\"url\":\"https://t.me/c/1234567890/17/'$((n + 100))'\"}}'\n",
+            dir = requests.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    (go, requests)
+}
+
+/// `zdx telegram ARGS` to topic 17 through `go`, as job thread
+/// `job-example-20261216-120000`.
+#[cfg(unix)]
+fn telegram_to_topic(
+    home: &std::path::Path,
+    go: &std::path::Path,
+    args: &[&str],
+) -> assert_cmd::Command {
+    let mut cmd = crate::fixtures::zdx_cmd();
+    cmd.env("ZDX_HOME", home)
+        .env("ZDX_GO", go)
+        .env("ZDX_TELEGRAM_BOT_TOKEN", "123:test-token")
+        .env("ZDX_THREAD_ID", "job-example-20261216-120000")
+        .args(["telegram"])
+        .args(args)
+        .args(["--chat-id", "-1001234567890", "--message-thread-id", "17"]);
+    cmd
+}
+
+/// `zdx telegram post` hands the authored Markdown to `zdx-go telegram post`
+/// (which renders and checks it; tested in `apps/shared/telegram/cli`) with
+/// the topic and `silent`, never the private context, and records the
+/// authored Markdown with its context in the destination thread.
+#[cfg(unix)]
+#[test]
+fn test_telegram_post_sends_markdown_through_the_sender() {
+    let zdx_home = tempdir().unwrap();
+    let (go, requests) = recording_sender(zdx_home.path());
+    let markdown = "**Renew the example permit.** Due Friday.\n\n- **Evidence:** office page\n- **Your call:** submit";
+    let context = "PRIVATE-CONTEXT-SENTINEL ref ABC123";
+    let text = format!("\n{markdown}\n");
+    let args = [
+        "post",
+        "--text",
+        &text,
+        "--silent",
+        "--context",
+        context,
+        "--json",
+    ];
+    let output = telegram_to_topic(zdx_home.path(), &go, &args)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let receipt: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(receipt["message_id"], 100, "{receipt}");
+    assert_eq!(
+        receipt["recorded_in_thread"], "telegram--1001234567890-topic-17",
+        "{receipt}"
+    );
+    let called = fs::read_to_string(requests.join("args0")).unwrap();
+    assert_eq!(called.trim(), "telegram post");
+    let raw = fs::read_to_string(requests.join("0")).unwrap();
+    assert!(!raw.contains("PRIVATE-CONTEXT-SENTINEL"), "{raw}");
+    let request: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(request["protocol"], 2, "{request}");
+    assert_eq!(request["text"], text, "{request}");
+    assert_eq!(request["silent"], true, "{request}");
+    assert_eq!(request["message_thread_id"], 17, "{request}");
+    assert!(request.get("parse_mode").is_none(), "{request}");
+
+    let thread = fs::read_to_string(
+        zdx_home
+            .path()
+            .join("threads")
+            .join("telegram--1001234567890-topic-17.jsonl"),
+    )
+    .unwrap();
+    let posted: Value = thread
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "posted")
+        .expect("posted event");
+    assert_eq!(posted["text"], markdown, "{posted}");
+    assert_eq!(posted["context"], context, "{posted}");
+    assert_eq!(
+        posted["source_thread_id"], "job-example-20261216-120000",
+        "{posted}"
+    );
+}
+
+/// Chat-reply controls in a post are refused before the sender runs,
+/// `send-message` keeps its raw HTML default, and `post --help` carries the
+/// writing guide.
+#[cfg(unix)]
+#[test]
+fn test_telegram_post_refuses_reply_controls_and_keeps_send_message_raw() {
+    let zdx_home = tempdir().unwrap();
+    let (go, requests) = recording_sender(zdx_home.path());
+    let controls = "Done.\n<followups><followup>Mark it done</followup></followups>";
+    telegram_to_topic(zdx_home.path(), &go, &["post", "--text", controls])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("work only in a chat reply"));
+    assert!(!requests.join("0").exists(), "nothing reached the sender");
+
+    telegram_to_topic(
+        zdx_home.path(),
+        &go,
+        &["send-message", "--text", "<b>raw</b>"],
+    )
+    .assert()
+    .success();
+    assert_eq!(
+        fs::read_to_string(requests.join("args0")).unwrap().trim(),
+        "telegram send-message"
+    );
+    let request: Value =
+        serde_json::from_str(&fs::read_to_string(requests.join("0")).unwrap()).unwrap();
+    assert_eq!(request["parse_mode"], "html", "{request}");
+    assert_eq!(request["text"], "<b>raw</b>", "{request}");
+
+    crate::fixtures::zdx_cmd()
+        .env("ZDX_HOME", zdx_home.path())
+        .args(["telegram", "post", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("## Length and formatting"))
+        .stdout(predicate::str::contains(
+            "Leave a blank line between paragraphs",
+        ));
+}
+
 /// `set-setting` checks the change against every layer before it writes, a
 /// dry run writes nothing, the JSON names the file and which workspaces read
 /// it, and `reset-setting` removes the key again. `workspaces --json` then

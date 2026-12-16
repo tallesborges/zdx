@@ -1,6 +1,6 @@
-//! Outbound Telegram: create a forum topic, send a message, send a
-//! document, for the `zdx telegram` CLI subcommands and the native
-//! `telegram` tool.
+//! Outbound Telegram: create a forum topic, post a Markdown message, send a
+//! raw message, send a document, for the `zdx telegram` CLI subcommands and
+//! the native `telegram` tool.
 //!
 //! Rust resolves the bot token from config and records each delivered post
 //! in the destination conversation's thread ([`record_post`]; Rust is the
@@ -163,6 +163,44 @@ impl std::fmt::Display for OutboundError {
 }
 
 impl std::error::Error for OutboundError {}
+
+/// Posts a message written in the Markdown of a Telegram chat reply and
+/// returns Telegram's receipt for it. The sender renders it with the bot's
+/// converter (raw HTML is shown as written, not passed through), refuses it
+/// when the rendered message shows nothing or exceeds Telegram's limit, and
+/// sends it as HTML once, without repair or a plain-text fallback. A
+/// `<followups>` block or a `<media>` tag is refused before the sender runs:
+/// only a chat reply acts on them. `silent` as in [`send_message`].
+///
+/// # Errors
+/// As [`send_message`].
+pub async fn post_message(
+    token: &str,
+    chat_id: i64,
+    message_thread_id: Option<i64>,
+    text: &str,
+    silent: bool,
+) -> Result<SentMessage> {
+    if crate::core::chat_turn::has_reply_controls(text) {
+        return Err(OutboundError {
+            class: "invalid".to_string(),
+            message: "`<followups>` and `<media>` blocks work only in a chat reply; a post shows no buttons or attachments. Remove them, and send files with send-document".to_string(),
+        }
+        .into());
+    }
+    let reply = call(
+        token,
+        "post",
+        json!({
+            "chat_id": chat_id,
+            "message_thread_id": message_thread_id,
+            "text": text,
+            "silent": silent,
+        }),
+    )
+    .await?;
+    receipt(reply)
+}
 
 /// Sends a text message and returns Telegram's receipt for it. `parse_mode`
 /// is `html` (the default), `markdown`, `markdown-v2`, or `plain`; the text
@@ -636,6 +674,36 @@ echo '{{"protocol":2,"chat_id":-1001234567890,"message_thread_id":17,"message_id
         assert_eq!(err.to_string(), "text must not be empty");
         let err = create_topic("123:t", -100, " ").await.unwrap_err();
         assert_eq!(err.to_string(), "topic name must not be empty");
+        for (text, want) in [
+            (" \n", "text must not be empty"),
+            ("![](image.png)", "text shows nothing once formatted"),
+        ] {
+            let err = post_message("123:t", -100, None, text, false)
+                .await
+                .unwrap_err();
+            let err = err.downcast_ref::<OutboundError>().expect("outbound error");
+            assert_eq!(
+                (err.class.as_str(), err.message.as_str()),
+                ("invalid", want)
+            );
+        }
+    }
+
+    /// Chat-reply controls are refused before the sender runs, so nothing
+    /// can reach Telegram and no `zdx-go` is needed to refuse them.
+    #[tokio::test]
+    async fn a_post_with_reply_controls_is_refused_before_the_sender() {
+        for text in [
+            "Done.\n<followups><followup>Mark it done</followup></followups>",
+            "Report: <media>/tmp/example/private-report.pdf</media>",
+        ] {
+            let err = post_message("123:t", -100, Some(7), text, true)
+                .await
+                .unwrap_err();
+            let err = err.downcast_ref::<OutboundError>().expect("outbound error");
+            assert_eq!(err.class, "invalid", "{err}");
+            assert!(err.message.contains("work only in a chat reply"), "{err}");
+        }
     }
 
     #[test]

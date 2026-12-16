@@ -288,6 +288,135 @@ func TestOldProtocolRequestsAreRefusedBeforeSending(t *testing.T) {
 	}
 }
 
+// post renders Markdown with the bot's converter (strict: raw HTML is shown
+// as written) and sends it once as HTML, in the requested topic, with or
+// without sound. Synthetic advisor-style text.
+func TestPostSendsRenderedMarkdownOnce(t *testing.T) {
+	source := "**Renew the example permit before Friday.** The form closes then.\n\n" +
+		"- **Evidence:** office page, Dec 12\n- **Prepared:** filled draft\n- **Your call:** submit it\n\n" +
+		"Line one\nline two\n\nRaw <b>tag</b> & <script>x</script> stays text. See [form](https://example.test/a?b=1&c=2)."
+	want := "<b>Renew the example permit before Friday.</b> The form closes then.\n\n" +
+		"- <b>Evidence:</b> office page, Dec 12\n- <b>Prepared:</b> filled draft\n- <b>Your call:</b> submit it\n\n" +
+		"Line one line two\n\nRaw &lt;b&gt;tag&lt;/b&gt; &amp; &lt;script&gt;x&lt;/script&gt; stays text. See <a href=\"https://example.test/a?b=1&amp;c=2\">form</a>."
+	for _, silent := range []bool{true, false} {
+		f := newFakeTelegram(t, `{"ok":true,"result":{"message_id":4242,"message_thread_id":17,"is_topic_message":true,"chat":{"id":-1001234567890}}}`)
+		code, reply, stderr := call(t, f, "post", map[string]any{"chat_id": chat, "message_thread_id": 17, "text": "\n" + source + "\n", "silent": silent})
+		if code != 0 || reply["message_id"] != float64(4242) || reply["message_thread_id"] != float64(17) || reply["url"] != "https://t.me/c/1234567890/17/4242" {
+			t.Fatalf("silent %v: code %d reply %v", silent, code, reply)
+		}
+		calls := f.seen()
+		if len(calls) != 1 || calls[0].method != "sendMessage" {
+			t.Fatalf("silent %v: one sendMessage: %+v", silent, calls)
+		}
+		body := calls[0].body
+		if body["text"] != want || body["parse_mode"] != "HTML" || body["message_thread_id"] != float64(17) {
+			t.Fatalf("silent %v: body %v\nwant text %q", silent, body, want)
+		}
+		if got, present := body["disable_notification"]; silent != present || silent && got != true {
+			t.Fatalf("silent %v: disable_notification %v (present %v)", silent, got, present)
+		}
+		if strings.Contains(stderr, "Evidence") || strings.Contains(stderr, "SECRET") {
+			t.Fatalf("the log line carries no text or token: %q", stderr)
+		}
+	}
+}
+
+// The limit is what Telegram shows, not the Markdown source; nothing that
+// does not fit, shows nothing, or names a parse mode is sent.
+func TestPostChecksTheRenderedText(t *testing.T) {
+	longLink := "[label](https://example.test/" + strings.Repeat("a", 5000) + ")"
+	fits := []string{
+		longLink,
+		strings.Repeat("😀", 2048),
+		"**" + strings.Repeat("b", maxMessageChars) + "**",
+	}
+	for _, text := range fits {
+		f := newFakeTelegram(t)
+		if code, reply, _ := call(t, f, "post", map[string]any{"chat_id": chat, "text": text}); code != 0 || len(f.seen()) != 1 {
+			t.Errorf("%.40q: code %d reply %v", text, code, reply)
+		}
+	}
+	refused := []struct {
+		req  map[string]any
+		want string
+	}{
+		{map[string]any{"chat_id": chat, "text": " \n"}, "text must not be empty"},
+		{map[string]any{"chat_id": chat, "text": "![](image.png)"}, "text shows nothing once formatted"},
+		{map[string]any{"chat_id": chat, "text": "[](https://example.test)"}, "text shows nothing once formatted"},
+		{map[string]any{"chat_id": chat, "text": "hi", "parse_mode": "html"}, "post takes Markdown and has no parse mode"},
+		{map[string]any{"chat_id": chat, "text": strings.Repeat("😀", 2049)}, "message is 4098 characters once formatted"},
+		{map[string]any{"chat_id": chat, "text": "**" + strings.Repeat("b", maxMessageChars+1) + "**"}, "message is 4097 characters once formatted"},
+	}
+	for _, c := range refused {
+		f := newFakeTelegram(t)
+		code, reply, _ := call(t, f, "post", c.req)
+		if class, message := errorOf(reply); code != 2 || class != "invalid" || !strings.Contains(message, c.want) {
+			t.Errorf("%v: code %d reply %v", c.req, code, reply)
+		}
+		if len(f.seen()) != 0 {
+			t.Errorf("%v: no request may be made", c.req)
+		}
+	}
+}
+
+// An escaped character counts once, as Telegram counts it after entities
+// parsing, and an emoji twice (UTF-16): a post of exactly 4096 such
+// characters is sent as is, one more is refused before any request.
+func TestPostCountsEscapedCharactersOnce(t *testing.T) {
+	emoji := strings.Repeat("😀", 2047)
+	fits := []struct{ text, body string }{
+		{strings.Repeat("&", maxMessageChars), strings.Repeat("&amp;", maxMessageChars)},
+		{strings.Repeat("<>", maxMessageChars/2), strings.Repeat("&lt;&gt;", maxMessageChars/2)},
+		{emoji + "&<", emoji + "&amp;&lt;"},
+	}
+	for _, c := range fits {
+		f := newFakeTelegram(t)
+		code, reply, _ := call(t, f, "post", map[string]any{"chat_id": chat, "text": c.text})
+		calls := f.seen()
+		if code != 0 || len(calls) != 1 || calls[0].body["text"] != c.body || calls[0].body["parse_mode"] != "HTML" {
+			t.Errorf("%.24q: code %d reply %v, %d requests", c.text, code, reply, len(calls))
+		}
+	}
+	for _, text := range []string{
+		strings.Repeat("&", maxMessageChars+1),
+		strings.Repeat("<>", maxMessageChars/2) + ">",
+		emoji + "&<>",
+	} {
+		f := newFakeTelegram(t)
+		code, reply, _ := call(t, f, "post", map[string]any{"chat_id": chat, "text": text})
+		if class, message := errorOf(reply); code != 2 || class != "invalid" || !strings.Contains(message, "message is 4097 characters once formatted") {
+			t.Errorf("%.24q: code %d reply %v", text, code, reply)
+		}
+		if len(f.seen()) != 0 {
+			t.Errorf("%.24q: no request may be made", text)
+		}
+	}
+}
+
+// post shares send-message's delivery: a flood refusal is retried with the
+// same body, an ambiguous answer or a refusal is never sent again, and an
+// HTML refusal is not repaired or resent as plain text.
+func TestPostRetriesOnlyFloodRefusals(t *testing.T) {
+	f := newFakeTelegram(t, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":3}}`)
+	code, reply, _ := call(t, f, "post", map[string]any{"chat_id": chat, "text": "**hi**", "silent": true})
+	calls := f.seen()
+	if code != 0 || reply["message_id"] != float64(42) || len(calls) != 2 {
+		t.Fatalf("code %d reply %v, %d requests", code, reply, len(calls))
+	}
+	for _, c := range calls {
+		if c.body["text"] != "<b>hi</b>" || c.body["disable_notification"] != true {
+			t.Fatalf("the retry sends the same message: %v", c.body)
+		}
+	}
+	for _, answer := range []string{`<html>bad gateway</html>`, `{"ok":true,"result":true}`, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: x"}`} {
+		f := newFakeTelegram(t, answer)
+		code, reply, _ := call(t, f, "post", map[string]any{"chat_id": chat, "text": "hi"})
+		if code != 1 || reply["message_id"] != nil || len(f.seen()) != 1 {
+			t.Fatalf("%s: code %d reply %v, %d requests", answer, code, reply, len(f.seen()))
+		}
+	}
+}
+
 // Over the limit: refused from the file size alone, before the file is read
 // (it is unreadable) and before any request, as not sent.
 func TestOversizedDocumentsAreRefusedBeforeReadingOrSending(t *testing.T) {

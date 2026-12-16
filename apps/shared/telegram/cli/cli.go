@@ -1,8 +1,13 @@
 // Package cli is `zdx-go telegram`, the outbound Telegram sender Rust runs
-// for `zdx telegram send-message|send-document|create-topic` and the
+// for `zdx telegram post|send-message|send-document|create-topic` and the
 // Telegram tool (crates/zdx-engine/src/telegram.rs is its one client). Rust
 // resolves the bot token and records each delivered post in the destination
 // thread; this command only talks to Telegram.
+//
+// `post` takes Markdown and renders it as the bot renders a chat reply
+// (markup.ToTelegramHTMLStrict: raw HTML is escaped and shown as written),
+// checks the rendered text, and sends it as HTML once. `send-message` sends
+// its text raw with the requested parse mode.
 //
 // The token comes from $ZDX_TELEGRAM_BOT_TOKEN, never from arguments. One
 // JSON request on stdin, one JSON reply on stdout, which always carries
@@ -34,6 +39,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // Protocol is the request and reply version. Rust refuses a reply of
@@ -50,16 +56,19 @@ const (
 	maxCaptionChars = 1024
 )
 
-const usage = `usage: zdx-go telegram <send-message|send-document|create-topic> < REQUEST.json
+const usage = `usage: zdx-go telegram <post|send-message|send-document|create-topic> < REQUEST.json
 
 Outbound Telegram sends for zdx (zdx telegram, the Telegram tool). The bot
 token comes from $ZDX_TELEGRAM_BOT_TOKEN. One JSON request on stdin, one JSON
 reply on stdout.
 
+  post           {"chat_id", "message_thread_id"?, "text", "silent"?}
   send-message   {"chat_id", "message_thread_id"?, "text", "parse_mode"?, "silent"?}
   send-document  {"chat_id", "message_thread_id"?, "path", "caption"?, "silent"?}
   create-topic   {"chat_id", "name"}
 
+post renders Markdown text the way the bot renders a chat reply (raw HTML
+shown as written) and sends it as HTML. send-message sends text raw.
 "silent": true sends without sound (Telegram's disable_notification).`
 
 // Main runs one request.
@@ -124,6 +133,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, token string,
 	client := telegram.NewClient(token, opts).Reliable()
 	ctx := context.Background()
 	switch command {
+	case "post":
+		out, err := postMessage(ctx, client, *req.ChatID, req)
+		return reply(stdout, stderr, out, err)
 	case "send-message":
 		out, err := sendMessage(ctx, client, *req.ChatID, req)
 		return reply(stdout, stderr, out, err)
@@ -137,7 +149,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, token string,
 		out, err := createTopic(ctx, client, *req.ChatID, req.Name)
 		return reply(stdout, stderr, out, err)
 	}
-	return reply(stdout, stderr, nil, invalidf("unknown command %q (expected send-message, send-document, or create-topic)", command))
+	return reply(stdout, stderr, nil, invalidf("unknown command %q (expected post, send-message, send-document, or create-topic)", command))
 }
 
 func reply(stdout, stderr io.Writer, out map[string]any, err error) int {
@@ -191,6 +203,34 @@ func sendMessage(ctx context.Context, client *telegram.Client, chat int64, req r
 		return nil, err
 	}
 	msg, err := client.SendRawText(ctx, chat, text, req.MessageThreadID, mode, req.Silent)
+	if err != nil {
+		return nil, err
+	}
+	return receipt("sendMessage", chat, msg)
+}
+
+// postMessage renders Markdown with the bot's converter, in strict mode so
+// raw HTML in the text is shown as written, and sends the result as HTML in
+// one request. The limit applies to what Telegram counts after entities
+// parsing (markup.ParsedUTF16Len: an escaped `&` is one character), not to
+// the Markdown source. Nothing is split, truncated, repaired, or sent again
+// as plain text: a message that does not fit is refused before any request.
+func postMessage(ctx context.Context, client *telegram.Client, chat int64, req request) (map[string]any, error) {
+	source := strings.TrimSpace(req.Text)
+	if source == "" {
+		return nil, invalidf("text must not be empty")
+	}
+	if strings.TrimSpace(req.ParseMode) != "" {
+		return nil, invalidf("post takes Markdown and has no parse mode; send-message sends text in another format")
+	}
+	html := markup.ToTelegramHTMLStrict(source)
+	if !markup.HasVisibleText(html) {
+		return nil, invalidf("text shows nothing once formatted")
+	}
+	if n := markup.ParsedUTF16Len(html); n > maxMessageChars {
+		return nil, invalidf("message is %d characters once formatted; Telegram's limit is %d. Split it into several messages by section, or send a file instead", n, maxMessageChars)
+	}
+	msg, err := client.SendRawText(ctx, chat, html, req.MessageThreadID, "HTML", req.Silent)
 	if err != nil {
 		return nil, err
 	}

@@ -1,15 +1,15 @@
-// Package render turns model reply text into Telegram output: Markdown to
-// Telegram HTML, HTML repair, length checks, message splitting, keyboards,
-// and the plan of messages one reply is delivered as.
+// Package markup is the one Telegram text presentation: model-authored
+// Markdown to Telegram HTML, HTML escaping and repair, visible length,
+// truncation, and message splitting. The gateway's replies (apps/gateway
+// internal/render) and outbound posts (`zdx-go telegram post`) both use it.
 //
-// It is a port of the Rust bot's presentation helpers (crates/zdx-bot:
-// telegram/markdown.rs, telegram/html.rs, handlers/message/media.rs,
-// followups.rs, file_card.rs, handlers/message/response.rs). It does no I/O
-// and derives no engine data: follow-up extraction, `<media>` path cleaning,
-// artifact keys and artifact kinds come from Rust (see Reply).
-package render
+// It is a port of the Rust bot's helpers (crates/zdx-bot: telegram/
+// markdown.rs, telegram/html.rs). It is pure: no I/O, no sends, and nothing
+// a chat reply acts on (follow-ups, media, keyboards stay in the gateway).
+package markup
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -195,14 +195,29 @@ func UTF16Len(s string) int {
 // units. Entities count as 2, so a numeric entity outside the BMP is never
 // undercounted.
 func VisibleUTF16Len(s string) int {
+	return shownUTF16Len(s, func(string) int { return 2 })
+}
+
+// ParsedUTF16Len is Telegram's "characters after entities parsing" for
+// HTML, in UTF-16 code units: tags are dropped and each entity counts as
+// the character it stands for (`&amp;` is 1). For checking one whole
+// message against MaxMessageLen; VisibleUTF16Len stays the bound the
+// reply planner uses.
+func ParsedUTF16Len(s string) int {
+	return shownUTF16Len(s, entityUTF16Len)
+}
+
+// shownUTF16Len counts the text of s in UTF-16 code units, without its
+// Telegram tags, with entity giving the length of each entity.
+func shownUTF16Len(s string, entity func(string) int) int {
 	count := 0
 	for cursor := 0; cursor < len(s); {
 		rest := s[cursor:]
 		if tag, ok := parseTelegramTag(rest); ok {
 			cursor += tag.n
 		} else if n := entityLen(rest); n > 0 {
+			count += entity(rest[:n])
 			cursor += n
-			count += 2
 		} else {
 			n := runeLen(rest)
 			count += UTF16Len(rest[:n])
@@ -210,6 +225,27 @@ func VisibleUTF16Len(s string) int {
 		}
 	}
 	return count
+}
+
+// entityUTF16Len is the UTF-16 length of the character an entity entityLen
+// accepts stands for: 1 for the named ones, 1 or 2 for a numeric one, and 2
+// for a number that is no character.
+func entityUTF16Len(entity string) int {
+	name := entity[1 : len(entity)-1]
+	digits, base := "", 0
+	switch {
+	case strings.HasPrefix(name, "#x") || strings.HasPrefix(name, "#X"):
+		digits, base = name[2:], 16
+	case strings.HasPrefix(name, "#"):
+		digits, base = name[1:], 10
+	default:
+		return 1
+	}
+	code, err := strconv.ParseUint(digits, base, 32)
+	if err != nil || code > 0x10FFFF {
+		return 2
+	}
+	return UTF16Len(string(rune(code)))
 }
 
 func visibleCharCount(s string) int {

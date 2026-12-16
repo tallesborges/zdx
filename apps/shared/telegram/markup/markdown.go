@@ -1,4 +1,4 @@
-package render
+package markup
 
 import (
 	"fmt"
@@ -35,10 +35,17 @@ import (
 //   - Trailing space+tab before a line break is a hard break in Rust, soft
 //     here; a closing fence followed by a tab closes the block here only.
 //   - Leading spaces of a code span's continuation line are kept in Rust.
-func ToTelegramHTML(markdown string) string {
+func ToTelegramHTML(markdown string) string { return convert(markdown, true) }
+
+// ToTelegramHTMLStrict converts like ToTelegramHTML, but never passes text
+// through as Telegram HTML: every raw tag is escaped and shown as written.
+// For outbound posts, whose text can carry content nobody checked.
+func ToTelegramHTMLStrict(markdown string) string { return convert(markdown, false) }
+
+func convert(markdown string, legacy bool) string {
 	source := []byte(markdown)
 	doc := newParser().Parse(source)
-	if isLegacyTelegramHTML(doc, source) {
+	if legacy && isLegacyTelegramHTML(doc, source) {
 		return strings.TrimSpace(markdown)
 	}
 	r := &mdRenderer{source: source}
