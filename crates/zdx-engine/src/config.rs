@@ -479,6 +479,14 @@ pub mod paths {
             .expect("Could not determine home directory")
     }
 
+    /// Profile inputs only. Logs and indexes still use `zdx_home()`.
+    pub(crate) fn profile_home() -> PathBuf {
+        std::env::var_os("ZDX_EVAL_PROFILE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(zdx_home)
+    }
+
     /// Returns the path to the config.toml file.
     pub fn config_path() -> PathBuf {
         zdx_home().join("config.toml")
@@ -1314,6 +1322,13 @@ impl Config {
     /// # Errors
     /// Returns an error if the operation fails.
     pub fn load() -> Result<Self> {
+        if std::env::var_os("ZDX_EVAL_PROFILE").is_some() {
+            // The selected trial root must not redirect the reviewed provider.
+            let mut config = Self::load_layered(&[paths::profile_home().join("config.toml")])?;
+            config.memory = MemoryConfig::default();
+            config.telegram = TelegramConfig::default();
+            return Ok(config);
+        }
         Self::load_layered(&paths::config_layer_paths())
     }
 
