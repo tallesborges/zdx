@@ -6,9 +6,11 @@
 //
 // The token comes from $ZDX_TELEGRAM_BOT_TOKEN, never from arguments. One
 // JSON request on stdin, one JSON reply on stdout, which always carries
-// "protocol". A send replies with its receipt (chat_id, message_thread_id,
-// message_id, url); a failure replies {"protocol":1,"error":{"class":...,
-// "message":...}}. The class says what the failure means for delivery:
+// "protocol". "silent": true on a send sets Telegram's disable_notification
+// (recipients get a notification without sound); create-topic refuses it,
+// because createForumTopic has no such option. A send replies with its
+// receipt (chat_id, message_thread_id, message_id, url); a failure replies
+// {"protocol":2,"error":{"class":...,"message":...}}. The class says what the failure means for delivery:
 // `invalid` and `not_sent` sent nothing, `rejected` and `flood_wait` were
 // refused by Telegram, and `unknown` may have been delivered and must not be
 // sent again. A request that cannot be used exits 2, a failed send 1.
@@ -35,8 +37,9 @@ import (
 )
 
 // Protocol is the request and reply version. Rust refuses a reply of
-// another version, so a sender from another build fails clearly.
-const Protocol = 1
+// another version, so a sender from another build fails clearly. Version 2
+// added "silent": a version-1 sender would ignore it and send with sound.
+const Protocol = 2
 
 // TokenEnv names the environment variable that carries the bot token.
 const TokenEnv = "ZDX_TELEGRAM_BOT_TOKEN"
@@ -53,9 +56,11 @@ Outbound Telegram sends for zdx (zdx telegram, the Telegram tool). The bot
 token comes from $ZDX_TELEGRAM_BOT_TOKEN. One JSON request on stdin, one JSON
 reply on stdout.
 
-  send-message   {"chat_id", "message_thread_id"?, "text", "parse_mode"?}
-  send-document  {"chat_id", "message_thread_id"?, "path", "caption"?}
-  create-topic   {"chat_id", "name"}`
+  send-message   {"chat_id", "message_thread_id"?, "text", "parse_mode"?, "silent"?}
+  send-document  {"chat_id", "message_thread_id"?, "path", "caption"?, "silent"?}
+  create-topic   {"chat_id", "name"}
+
+"silent": true sends without sound (Telegram's disable_notification).`
 
 // Main runs one request.
 func Main(args []string) int {
@@ -71,6 +76,7 @@ type request struct {
 	Path            string `json:"path"`
 	Caption         string `json:"caption"`
 	Name            string `json:"name"`
+	Silent          bool   `json:"silent"`
 }
 
 type replyError struct {
@@ -125,6 +131,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, token string,
 		out, err := sendDocument(ctx, client, *req.ChatID, req)
 		return reply(stdout, stderr, out, err)
 	case "create-topic":
+		if req.Silent {
+			return reply(stdout, stderr, nil, invalidf("create-topic cannot be silent: Telegram's createForumTopic has no disable_notification"))
+		}
 		out, err := createTopic(ctx, client, *req.ChatID, req.Name)
 		return reply(stdout, stderr, out, err)
 	}
@@ -181,7 +190,7 @@ func sendMessage(ctx context.Context, client *telegram.Client, chat int64, req r
 	if err != nil {
 		return nil, err
 	}
-	msg, err := client.SendRawText(ctx, chat, text, req.MessageThreadID, mode)
+	msg, err := client.SendRawText(ctx, chat, text, req.MessageThreadID, mode, req.Silent)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +209,7 @@ func sendDocument(ctx context.Context, client *telegram.Client, chat int64, req 
 	if err != nil {
 		return nil, err
 	}
-	opts := telegram.MediaSend{MessageThreadID: req.MessageThreadID, PlainCaption: true}
+	opts := telegram.MediaSend{MessageThreadID: req.MessageThreadID, PlainCaption: true, DisableNotification: req.Silent}
 	if caption != "" {
 		opts.Caption = &caption
 	}

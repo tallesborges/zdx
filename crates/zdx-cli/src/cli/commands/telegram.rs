@@ -34,6 +34,7 @@ pub async fn send_message(
     message_thread_id: Option<i64>,
     text: &str,
     parse_mode: &str,
+    silent: bool,
     context: Option<&str>,
     json: bool,
 ) -> Result<()> {
@@ -44,6 +45,7 @@ pub async fn send_message(
         message_thread_id,
         text,
         Some(parse_mode),
+        silent,
     )
     .await?;
     let source = source_thread_id();
@@ -67,15 +69,22 @@ pub async fn send_document(
     message_thread_id: Option<i64>,
     path: &str,
     caption: Option<&str>,
+    silent: bool,
     context: Option<&str>,
     json: bool,
 ) -> Result<()> {
     let path = std::path::Path::new(path);
     let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let token = resolve_bot_token(config, bot_token.as_deref())?;
-    let sent =
-        zdx_engine::telegram::send_document(&token, chat_id, message_thread_id, &file, caption)
-            .await?;
+    let sent = zdx_engine::telegram::send_document(
+        &token,
+        chat_id,
+        message_thread_id,
+        &file,
+        caption,
+        silent,
+    )
+    .await?;
     let source = source_thread_id();
     let recorded = record_post(
         &sent,

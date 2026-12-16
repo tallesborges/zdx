@@ -18,7 +18,7 @@ use crate::telegram::{OutboundError, PostDetails, SentMessage, record_post, reso
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
         name: "Telegram".to_string(),
-        description: "Post into a Telegram chat or forum topic other than the current conversation: send a message, send a file, or create a forum topic. Use when the user asks to send something to another topic, group, or chat (\"manda isso pro tópico X\", \"post this summary in group Z\", \"create a new topic with the trip info\"). Do NOT use it to reply in the current conversation — that is just your normal answer.\n\nResolving `chat_id`: never guess it. Prefer a named profile in the Telegram Workspaces block or `$ZDX_HOME/config.toml` `[telegram.profiles.<name>]`; otherwise read it off an attachment path (`$ZDX_HOME/telegram/<chat_id>/...`); otherwise ask the user. Supergroup ids are negative (`-100...`) — keep the minus sign. `message_thread_id` is the forum topic id; omit it to post in the group's General topic.\n\nFormatting: `parse_mode` defaults to `html`, and the text is sent raw — the Markdown conversion used on the normal reply path does not run here, and one unsupported tag rejects the whole message. Supported tags: b, strong, i, em, u, s, code, pre, a href, blockquote, tg-spoiler. Not supported: headings, ul/ol/li, tables, br, div, span. Use plain newlines and bullet characters, and escape literal &, <, and >. Use `parse_mode: \"plain\"` when the text is not marked up. If the content is a table, a diagram, or longer than a couple of screens, write a file and use `send_document` instead of fighting the markup.\n\nLimits: message body 4096 characters, caption 1024. Split long content by section into several calls rather than truncating it.\n\nA send returns the posted `message_id` and, in a supergroup, its `url` (a `t.me/c` message link). Use that link when you need to point at the post; never build one from the topic id.\n\nWhat happens when the user answers there: each delivered message or file is recorded in the destination chat or topic's own thread, with this thread's id and the optional `context`. A later message there, a reply or an ordinary one, runs with that record, so the agent knows what was posted and where it came from. Put in `context` what a later answer needs and the message does not show (amounts, source notes, ids); it is not posted. That thread does not see this thread's history beyond the record; say so instead of implying more.\n\nPosting is externally visible and cannot be cleanly unsent. Send without confirming only when the user named the destination in the current turn; otherwise confirm the target chat and topic first, especially for chats with other people in them.".to_string(),
+        description: "Post into a Telegram chat or forum topic other than the current conversation: send a message, send a file, or create a forum topic. Use when the user asks to send something to another topic, group, or chat (\"manda isso pro tópico X\", \"post this summary in group Z\", \"create a new topic with the trip info\"). Do NOT use it to reply in the current conversation — that is just your normal answer.\n\nResolving `chat_id`: never guess it. Prefer a named profile in the Telegram Workspaces block or `$ZDX_HOME/config.toml` `[telegram.profiles.<name>]`; otherwise read it off an attachment path (`$ZDX_HOME/telegram/<chat_id>/...`); otherwise ask the user. Supergroup ids are negative (`-100...`) — keep the minus sign. `message_thread_id` is the forum topic id; omit it to post in the group's General topic.\n\nFormatting: `parse_mode` defaults to `html`, and the text is sent raw — the Markdown conversion used on the normal reply path does not run here, and one unsupported tag rejects the whole message. Supported tags: b, strong, i, em, u, s, code, pre, a href, blockquote, tg-spoiler. Not supported: headings, ul/ol/li, tables, br, div, span. Use plain newlines and bullet characters, and escape literal &, <, and >. Use `parse_mode: \"plain\"` when the text is not marked up. If the content is a table, a diagram, or longer than a couple of screens, write a file and use `send_document` instead of fighting the markup.\n\nLimits: message body 4096 characters, caption 1024. Split long content by section into several calls rather than truncating it.\n\nSilent: `silent: true` on `send_message` or `send_document` sends without sound (Telegram's `disable_notification`). Recipients still get a notification, only without sound. Omit it for a normal send. `create_topic` cannot be silent: Telegram's topic creation has no such option, so `silent: true` there is refused.\n\nA send returns the posted `message_id` and, in a supergroup, its `url` (a `t.me/c` message link). Use that link when you need to point at the post; never build one from the topic id.\n\nWhat happens when the user answers there: each delivered message or file is recorded in the destination chat or topic's own thread, with this thread's id and the optional `context`. A later message there, a reply or an ordinary one, runs with that record, so the agent knows what was posted and where it came from. Put in `context` what a later answer needs and the message does not show (amounts, source notes, ids); it is not posted. That thread does not see this thread's history beyond the record; say so instead of implying more.\n\nPosting is externally visible and cannot be cleanly unsent. Send without confirming only when the user named the destination in the current turn; otherwise confirm the target chat and topic first, especially for chats with other people in them.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -56,6 +56,10 @@ pub fn definition() -> ToolDefinition {
                     "type": "string",
                     "description": "Optional background for `send_message` and `send_document`, recorded with the post in the destination thread but not posted. Give what a later answer there needs and the message does not show."
                 },
+                "silent": {
+                    "type": "boolean",
+                    "description": "Optional for `send_message` and `send_document`: send without sound (Telegram's `disable_notification`). Recipients still get a notification. Defaults to false. Refused by `create_topic`."
+                },
                 "name": {
                     "type": "string",
                     "description": "Topic name. Required for `create_topic`. Returns the new topic id."
@@ -88,6 +92,7 @@ struct TelegramInput {
     path: Option<String>,
     caption: Option<String>,
     context: Option<String>,
+    silent: Option<bool>,
     name: Option<String>,
     bot_token: Option<String>,
 }
@@ -137,6 +142,7 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
                 input.message_thread_id,
                 text,
                 input.parse_mode.as_deref(),
+                input.silent.unwrap_or(false),
             )
             .await
             {
@@ -164,6 +170,7 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
                 input.message_thread_id,
                 &resolved.resolved_path,
                 caption,
+                input.silent.unwrap_or(false),
             )
             .await
             {
@@ -175,6 +182,16 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
             let Some(name) = input.name.as_deref() else {
                 return missing("name", action);
             };
+            if input.silent == Some(true) {
+                return ToolOutput::failure(
+                    "invalid_input",
+                    "`silent` is not supported for action `create_topic`",
+                    Some(
+                        "Telegram's createForumTopic has no disable_notification; send the topic's first message with `silent: true` instead"
+                            .to_string(),
+                    ),
+                );
+            }
 
             match crate::telegram::create_topic(&token, input.chat_id, name).await {
                 Ok(message_thread_id) => ToolOutput::success(json!({
@@ -294,6 +311,54 @@ mod tests {
             .expect("required");
         assert!(required.contains(&json!("action")));
         assert!(required.contains(&json!("chat_id")));
+    }
+
+    #[test]
+    fn silent_is_an_optional_boolean_that_defaults_to_false() {
+        let schema = definition().input_schema;
+        assert_eq!(schema["properties"]["silent"]["type"], "boolean");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .expect("required")
+                .contains(&json!("silent"))
+        );
+
+        let parse = |input: Value| -> TelegramInput { serde_json::from_value(input).unwrap() };
+        let base = json!({ "action": "send_message", "chat_id": -100, "text": "hi" });
+        assert_eq!(parse(base.clone()).silent, None);
+        for (value, want) in [
+            (json!(true), Some(true)),
+            (json!(false), Some(false)),
+            (Value::Null, None),
+        ] {
+            let mut input = base.clone();
+            input["silent"] = value;
+            assert_eq!(parse(input).silent, want);
+        }
+    }
+
+    /// Telegram's createForumTopic has no `disable_notification`, so a
+    /// silent topic is refused before any call instead of being ignored.
+    #[tokio::test]
+    async fn create_topic_refuses_silent() {
+        let mut config = crate::config::Config::default();
+        config.telegram.bot_token = Some("123:test-token".to_string());
+        let ctx = ctx().with_config(&config);
+        let output = execute(
+            &json!({ "action": "create_topic", "chat_id": -100, "name": "Trip", "silent": true }),
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(
+                &output,
+                ToolOutput::Failure { error, .. }
+                    if error.code == "invalid_input"
+                        && error.message.contains("`silent` is not supported for action `create_topic`")
+            ),
+            "{output:?}"
+        );
     }
 
     #[tokio::test]

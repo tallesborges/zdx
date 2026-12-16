@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt as _;
 use crate::config::Config;
 
 /// The request and reply version of `zdx-go telegram` (its `cli.Protocol`).
-const PROTOCOL: u64 = 1;
+const PROTOCOL: u64 = 2;
 
 /// Environment variable that carries the bot token to `zdx-go telegram`.
 const TOKEN_ENV: &str = "ZDX_TELEGRAM_BOT_TOKEN";
@@ -166,7 +166,9 @@ impl std::error::Error for OutboundError {}
 
 /// Sends a text message and returns Telegram's receipt for it. `parse_mode`
 /// is `html` (the default), `markdown`, `markdown-v2`, or `plain`; the text
-/// goes as given, without repair or a plain-text fallback.
+/// goes as given, without repair or a plain-text fallback. `silent` sets
+/// Telegram's `disable_notification`: recipients get a notification without
+/// sound.
 ///
 /// # Errors
 /// An [`OutboundError`] when the sender refused the request or the send
@@ -177,6 +179,7 @@ pub async fn send_message(
     message_thread_id: Option<i64>,
     text: &str,
     parse_mode: Option<&str>,
+    silent: bool,
 ) -> Result<SentMessage> {
     let reply = call(
         token,
@@ -186,6 +189,7 @@ pub async fn send_message(
             "message_thread_id": message_thread_id,
             "text": text,
             "parse_mode": parse_mode.unwrap_or_default(),
+            "silent": silent,
         }),
     )
     .await?;
@@ -193,7 +197,7 @@ pub async fn send_message(
 }
 
 /// Sends a local file as a document, with an optional plain-text caption,
-/// and returns Telegram's receipt for it.
+/// and returns Telegram's receipt for it. `silent` as in [`send_message`].
 ///
 /// # Errors
 /// As [`send_message`]. A file over Telegram's 50 MB bot limit is refused
@@ -204,6 +208,7 @@ pub async fn send_document(
     message_thread_id: Option<i64>,
     path: &Path,
     caption: Option<&str>,
+    silent: bool,
 ) -> Result<SentMessage> {
     let reply = call(
         token,
@@ -213,13 +218,15 @@ pub async fn send_document(
             "message_thread_id": message_thread_id,
             "path": path,
             "caption": caption.unwrap_or_default(),
+            "silent": silent,
         }),
     )
     .await?;
     receipt(reply)
 }
 
-/// Creates a forum topic and returns its `message_thread_id`.
+/// Creates a forum topic and returns its `message_thread_id`. It cannot be
+/// silent: Telegram's `createForumTopic` has no `disable_notification`.
 ///
 /// # Errors
 /// As [`send_message`].
@@ -538,7 +545,7 @@ mod tests {
             &format!(
                 r#"cat > "{dir}/request"; printf '%s' "${TOKEN_ENV}" > "{dir}/token"; echo "$@" > "{dir}/args"
 echo 'time=2026-01-01T00:00:00Z level=INFO msg="Telegram call" client=outbound' >&2
-echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id":4242,"url":"https://t.me/c/1234567890/17/4242"}}'"#,
+echo '{{"protocol":2,"chat_id":-1001234567890,"message_thread_id":17,"message_id":4242,"url":"https://t.me/c/1234567890/17/4242"}}'"#,
                 dir = dir.path().display()
             ),
         );
@@ -563,7 +570,7 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
         assert_eq!(read("token"), "123:test-token");
         assert_eq!(read("args").trim(), "telegram send-message");
         let request: Value = serde_json::from_str(&read("request")).unwrap();
-        assert_eq!(request["protocol"], 1);
+        assert_eq!(request["protocol"], 2);
         assert_eq!(request["text"], "hello");
     }
 
@@ -573,7 +580,7 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
         let dir = tempfile::tempdir().unwrap();
         let program = script(
             dir.path(),
-            r#"cat >/dev/null; echo '{"protocol":1,"error":{"class":"rejected","message":"Telegram API error for sendMessage (400): Bad Request: chat not found"}}'; exit 1"#,
+            r#"cat >/dev/null; echo '{"protocol":2,"error":{"class":"rejected","message":"Telegram API error for sendMessage (400): Bad Request: chat not found"}}'; exit 1"#,
         );
         let err = call_at(&program, "t", "send-message", json!({}))
             .await
@@ -616,14 +623,14 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
             return;
         }
         for err in [
-            send_message("123:t", -100, None, " \n", None).await,
-            send_message("123:t", -100, None, "hi", Some("rst")).await,
+            send_message("123:t", -100, None, " \n", None, false).await,
+            send_message("123:t", -100, None, "hi", Some("rst"), false).await,
         ] {
             let err = err.unwrap_err();
             let err = err.downcast_ref::<OutboundError>().expect("outbound error");
             assert_eq!(err.class, "invalid", "{err}");
         }
-        let err = send_message("123:t", -100, None, "", None)
+        let err = send_message("123:t", -100, None, "", None, false)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "text must not be empty");

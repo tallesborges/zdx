@@ -130,7 +130,7 @@ func TestSendMessageReturnsTheTopicReceiptAndLogsAsOutbound(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code %d: %v", code, reply)
 	}
-	want := map[string]any{"protocol": float64(1), "chat_id": float64(chat), "message_thread_id": float64(17), "message_id": float64(4242), "url": "https://t.me/c/1234567890/17/4242"}
+	want := map[string]any{"protocol": float64(Protocol), "chat_id": float64(chat), "message_thread_id": float64(17), "message_id": float64(4242), "url": "https://t.me/c/1234567890/17/4242"}
 	for k, v := range want {
 		if reply[k] != v {
 			t.Fatalf("%s: got %v, want %v (%v)", k, reply[k], v, reply)
@@ -237,6 +237,57 @@ func TestSendDocumentSendsAPlainCaption(t *testing.T) {
 	}
 }
 
+// "silent" maps to disable_notification on both send types; without it the
+// request carries no disable_notification at all, as before.
+func TestSilentSendsDisableTheNotification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.txt")
+	if err := os.WriteFile(path, []byte("report body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		command string
+		req     map[string]any
+		want    any
+	}{
+		{"send-message", map[string]any{"chat_id": chat, "message_thread_id": 17, "text": "hi", "silent": true}, true},
+		{"send-message", map[string]any{"chat_id": chat, "message_thread_id": 17, "text": "hi", "silent": false}, nil},
+		{"send-message", map[string]any{"chat_id": chat, "message_thread_id": 17, "text": "hi"}, nil},
+		{"send-document", map[string]any{"chat_id": chat, "message_thread_id": 17, "path": path, "caption": "cap", "silent": true}, "true"},
+		{"send-document", map[string]any{"chat_id": chat, "message_thread_id": 17, "path": path, "caption": "cap", "silent": false}, nil},
+		{"send-document", map[string]any{"chat_id": chat, "message_thread_id": 17, "path": path, "caption": "cap"}, nil},
+	}
+	for _, c := range cases {
+		f := newFakeTelegram(t, `{"ok":true,"result":{"message_id":4242,"message_thread_id":17,"is_topic_message":true,"chat":{"id":-1001234567890}}}`)
+		code, reply, _ := call(t, f, c.command, c.req)
+		if code != 0 || reply["message_id"] != float64(4242) || reply["url"] != "https://t.me/c/1234567890/17/4242" {
+			t.Fatalf("%s %v: code %d reply %v", c.command, c.req, code, reply)
+		}
+		calls := f.seen()
+		if len(calls) != 1 {
+			t.Fatalf("%s %v: %d requests", c.command, c.req, len(calls))
+		}
+		body := calls[0].body
+		got, present := body["disable_notification"]
+		if c.want == nil && present || c.want != nil && got != c.want {
+			t.Errorf("%s %v: disable_notification %v (present %v), want %v; body %v", c.command, c.req, got, present, c.want, body)
+		}
+		if topic := body["message_thread_id"]; topic != float64(17) && topic != "17" {
+			t.Errorf("%s %v: the topic is kept: %v", c.command, c.req, body)
+		}
+	}
+}
+
+func TestOldProtocolRequestsAreRefusedBeforeSending(t *testing.T) {
+	f := newFakeTelegram(t)
+	code, reply, _ := call(t, f, "send-message", map[string]any{"protocol": 1, "chat_id": chat, "text": "x", "silent": true})
+	if class, message := errorOf(reply); code != 2 || class != "invalid" || !strings.Contains(message, "protocol 1") {
+		t.Fatalf("code %d reply %v", code, reply)
+	}
+	if len(f.seen()) != 0 {
+		t.Fatal("no request may be made")
+	}
+}
+
 // Over the limit: refused from the file size alone, before the file is read
 // (it is unreadable) and before any request, as not sent.
 func TestOversizedDocumentsAreRefusedBeforeReadingOrSending(t *testing.T) {
@@ -291,6 +342,7 @@ func TestInvalidRequestsSendNothing(t *testing.T) {
 		{"send-document", map[string]any{"chat_id": chat}, "path must not be empty"},
 		{"send-document", map[string]any{"chat_id": chat, "path": "/x", "caption": strings.Repeat("a", maxCaptionChars+1)}, "caption is 1025 characters"},
 		{"create-topic", map[string]any{"chat_id": chat, "name": " "}, "topic name must not be empty"},
+		{"create-topic", map[string]any{"chat_id": chat, "name": "Trip", "silent": true}, "create-topic cannot be silent"},
 		{"delete-chat", map[string]any{"chat_id": chat}, "unknown command"},
 	}
 	for _, c := range cases {
@@ -305,7 +357,7 @@ func TestInvalidRequestsSendNothing(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"send-message"}, strings.NewReader(`{"protocol":1,"chat_id":1,"text":"x"}`), &stdout, &stderr, " ", telegram.Options{})
+	code := run([]string{"send-message"}, strings.NewReader(`{"protocol":2,"chat_id":1,"text":"x"}`), &stdout, &stderr, " ", telegram.Options{})
 	if !strings.Contains(stdout.String(), "Telegram bot token is required") || code != 2 {
 		t.Fatalf("a missing token: code %d %q", code, stdout.String())
 	}

@@ -563,6 +563,7 @@ type sendMessageRequest struct {
 	ReplyMarkup              *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 	ReplyParameters          *ReplyParameters      `json:"reply_parameters,omitempty"`
 	LinkPreviewOptions       *linkPreviewOptions   `json:"link_preview_options,omitempty"`
+	DisableNotification      bool                  `json:"disable_notification,omitempty"`
 }
 
 type linkPreviewOptions struct {
@@ -610,9 +611,10 @@ func (c *Client) SendText(ctx context.Context, s TextSend) (*Message, error) {
 
 // SendRawText sends text exactly as given, with parseMode ("" for none), in
 // one request: no repair and no plain-text fallback, so a parse refusal is
-// returned. For outbound sends, whose caller chose the markup.
-func (c *Client) SendRawText(ctx context.Context, chatID int64, text string, topic *int64, parseMode string) (*Message, error) {
-	req := sendMessageRequest{ChatID: chatID, Text: text, MessageThreadID: topic}
+// returned. For outbound sends, whose caller chose the markup. silent sets
+// disable_notification: recipients get a notification without sound.
+func (c *Client) SendRawText(ctx context.Context, chatID int64, text string, topic *int64, parseMode string, silent bool) (*Message, error) {
+	req := sendMessageRequest{ChatID: chatID, Text: text, MessageThreadID: topic, DisableNotification: silent}
 	if parseMode != "" {
 		req.ParseMode = &parseMode
 	}

@@ -1247,6 +1247,11 @@ enum TelegramCommands {
         )]
         parse_mode: String,
 
+        /// Send without sound (Telegram's `disable_notification`); recipients
+        /// still get a notification
+        #[arg(long)]
+        silent: bool,
+
         /// Background recorded with the message in the destination chat's
         /// thread (not posted), for when the user answers there
         #[arg(long, value_name = "TEXT")]
@@ -1278,6 +1283,11 @@ enum TelegramCommands {
         /// Optional forum topic thread ID
         #[arg(long, value_name = "THREAD_ID")]
         message_thread_id: Option<i64>,
+
+        /// Send without sound (Telegram's `disable_notification`); recipients
+        /// still get a notification
+        #[arg(long)]
+        silent: bool,
 
         /// Background recorded with the document in the destination chat's
         /// thread (not posted), for when the user answers there
@@ -2293,6 +2303,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
             text,
             message_thread_id,
             parse_mode,
+            silent,
             context: post_context,
             bot_token,
             json,
@@ -2304,6 +2315,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
                 message_thread_id,
                 &text,
                 &parse_mode,
+                silent,
                 post_context.as_deref(),
                 json,
             )
@@ -2314,6 +2326,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
             path,
             caption,
             message_thread_id,
+            silent,
             context: post_context,
             bot_token,
             json,
@@ -2325,6 +2338,7 @@ async fn dispatch_telegram(command: TelegramCommands, context: &DispatchContext<
                 message_thread_id,
                 &path,
                 caption.as_deref(),
+                silent,
                 post_context.as_deref(),
                 json,
             )

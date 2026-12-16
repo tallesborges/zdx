@@ -313,6 +313,106 @@ fn test_telegram_send_needs_the_go_sender() {
         .stderr(predicate::str::contains("sending to Telegram needs it"));
 }
 
+/// `--silent` reaches the sender as `"silent": true` on both send types, and
+/// a send without it carries `"silent": false`; the topic, receipt, and
+/// destination record are the same either way. `create-topic` has no
+/// `--silent`. The sender maps `silent` to `disable_notification` (tested in
+/// `apps/shared/telegram/cli`).
+#[cfg(unix)]
+#[test]
+fn test_telegram_silent_reaches_the_sender() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let zdx_home = tempdir().unwrap();
+    let requests = zdx_home.path().join("requests");
+    fs::create_dir_all(&requests).unwrap();
+    let go = zdx_home.path().join("fake-zdx-go");
+    fs::write(
+        &go,
+        format!(
+            "#!/bin/sh\nn=$(ls '{dir}' | wc -l | tr -d ' ')\ncat > '{dir}/'$n\necho '{{\"protocol\":2,\"chat_id\":-1001234567890,\"message_thread_id\":17,\"message_id\":'$((n + 100))',\"url\":\"https://t.me/c/1234567890/17/'$((n + 100))'\"}}'\n",
+            dir = requests.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    let document = zdx_home.path().join("report.txt");
+    fs::write(&document, "report body").unwrap();
+    let send = |args: &[&str]| -> Value {
+        let output = crate::fixtures::zdx_cmd()
+            .env("ZDX_HOME", zdx_home.path())
+            .env("ZDX_GO", &go)
+            .env("ZDX_TELEGRAM_BOT_TOKEN", "123:test-token")
+            .env_remove("ZDX_THREAD_ID")
+            .args(["telegram"])
+            .args(args)
+            .args([
+                "--chat-id",
+                "-1001234567890",
+                "--message-thread-id",
+                "17",
+                "--json",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&output).unwrap()
+    };
+    let doc = document.to_str().unwrap();
+    let cases: [(&[&str], bool); 4] = [
+        (&["send-message", "--text", "hi"], false),
+        (&["send-message", "--text", "hi", "--silent"], true),
+        (&["send-document", "--path", doc, "--caption", "cap"], false),
+        (
+            &[
+                "send-document",
+                "--path",
+                doc,
+                "--caption",
+                "cap",
+                "--silent",
+            ],
+            true,
+        ),
+    ];
+    for (n, (args, silent)) in cases.iter().enumerate() {
+        let receipt = send(args);
+        assert_eq!(receipt["message_id"], 100 + n, "{receipt}");
+        assert_eq!(receipt["message_thread_id"], 17, "{receipt}");
+        assert_eq!(
+            receipt["recorded_in_thread"], "telegram--1001234567890-topic-17",
+            "{receipt}"
+        );
+        let request: Value =
+            serde_json::from_str(&fs::read_to_string(requests.join(n.to_string())).unwrap())
+                .unwrap();
+        assert_eq!(request["protocol"], 2, "{request}");
+        assert_eq!(request["silent"], *silent, "{args:?}: {request}");
+        assert_eq!(request["message_thread_id"], 17, "{request}");
+        assert_eq!(request["chat_id"], -1_001_234_567_890_i64, "{request}");
+    }
+
+    crate::fixtures::zdx_cmd()
+        .env("ZDX_HOME", zdx_home.path())
+        .env("ZDX_GO", &go)
+        .env("ZDX_TELEGRAM_BOT_TOKEN", "123:test-token")
+        .args([
+            "telegram",
+            "create-topic",
+            "--chat-id",
+            "-1001234567890",
+            "--name",
+            "Trip",
+            "--silent",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--silent"));
+    assert_eq!(fs::read_dir(&requests).unwrap().count(), 4, "nothing sent");
+}
+
 /// `set-setting` checks the change against every layer before it writes, a
 /// dry run writes nothing, the JSON names the file and which workspaces read
 /// it, and `reset-setting` removes the key again. `workspaces --json` then
