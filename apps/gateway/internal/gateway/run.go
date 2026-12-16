@@ -298,6 +298,7 @@ func Run(ctx context.Context, cfg Config) error {
 			Deliveries:     deliveries,
 			Feedback:       FeedbackGate{Allow: allow},
 			Secrets:        ServiceSecrets{Client: eng},
+			Shares:         shareClient(cfg.Settings.Share, log),
 			Logger:         log,
 		})
 		if err != nil {

@@ -28,6 +28,7 @@ type server struct {
 	deliveries Deliveries
 	feedback   FeedbackGate
 	secrets    SecretRelay
+	shares     Shares
 	log        *slog.Logger
 	now        func() time.Time
 
@@ -38,6 +39,9 @@ type server struct {
 	feedbackPermits chan struct{}
 	feedbackMu      sync.Mutex
 	feedbackKeys    map[string]struct{}
+	sharePermits    chan struct{}
+	shareMu         sync.Mutex
+	shareBusy       map[string]struct{}
 }
 
 func newServer(cfg Config) *server {
@@ -61,12 +65,15 @@ func newServer(cfg Config) *server {
 		deliveries:      cfg.Deliveries,
 		feedback:        cfg.Feedback,
 		secrets:         cfg.Secrets,
+		shares:          cfg.Shares,
 		log:             logger,
 		now:             now,
 		usage:           usageCache{entries: map[int]cachedUsage{}},
 		imagePermits:    make(chan struct{}, imageReads),
 		feedbackPermits: make(chan struct{}, feedbackConcurrency),
 		feedbackKeys:    map[string]struct{}{},
+		sharePermits:    make(chan struct{}, shareUploads),
+		shareBusy:       map[string]struct{}{},
 	}
 }
 

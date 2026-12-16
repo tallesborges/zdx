@@ -51,7 +51,9 @@
   } from "$lib/versionMatch";
   import { limitArea, type ImagePoint, type Size, type StageMark } from "$lib/imageMarks";
   import { confirmAction, haptic, notify, openExternalLink, setClosingConfirmation, telegramUserId } from "$lib/telegram";
+  import type { ShareStatus } from "$lib/share";
   import type { ArtifactAttachment, ArtifactImageCopy, ArtifactVersion } from "$lib/types";
+  import ArtifactShareSheet from "./ArtifactShareSheet.svelte";
   import Icon from "./Icon.svelte";
   import ImageStage from "./ImageStage.svelte";
 
@@ -71,7 +73,7 @@
   let { threadId, artifact, blob, image, unsaved = $bindable(false) }: Props = $props();
 
   type Mode = "browse" | "select" | "draw";
-  type Panel = "none" | "editor" | "list" | "update";
+  type Panel = "none" | "editor" | "list" | "update" | "share";
   /** `reopened`: the notes were made on an earlier version than the one shown.
    *  `server`: the file on the bot host changed after this version was opened. */
   type Stale = null | "reopened" | "server";
@@ -552,6 +554,27 @@
     editorHighlight = true;
     openEditor({ id: newId(), intent: "change", comment: "", target: { kind: "element", element }, voice: [], images: [] }, true);
     revealSoon(highlightedNode);
+  }
+
+  /** HTML artifacts: a public link is active (from the last state read).
+   *  `null` until known; an unreadable state shows no mark. */
+  let shareActive = $state<boolean | null>(null);
+  /** The sheet reported a state: the first quiet read must not replace it. */
+  let shareFromSheet = false;
+
+  function onShareStatus(status: ShareStatus) {
+    shareFromSheet = true;
+    shareActive = status.share !== null;
+  }
+
+  /** Share opens and closes the share sheet; like Notes, it ends a selection. */
+  function toggleShare() {
+    if (selection) {
+      clearSelection();
+      panel = "share";
+      return;
+    }
+    panel = panel === "share" ? "none" : "share";
   }
 
   /** Notes always does something visible: with a selection open it ends the
@@ -1303,6 +1326,16 @@
   onMount(() => {
     window.addEventListener("message", onMessage);
     window.addEventListener("resize", resizeCanvas);
+    // Whether this page has a public link, for the mark on Share. Quiet: the
+    // sheet reads the state again and shows any error when it opens.
+    if (!isImage) {
+      void api.artifactShare(threadId, artifact.path).then(
+        (status) => {
+          if (!shareFromSheet) shareActive = status.share !== null;
+        },
+        () => {},
+      );
+    }
   });
 
   onDestroy(() => {
@@ -1356,6 +1389,22 @@
       <span>Notes</span>
       {#if drafts.length > 0}<span class="count">{drafts.length}</span>{/if}
     </button>
+    {#if !isImage}
+      <button
+        type="button"
+        class="notes-btn share-btn"
+        aria-pressed={panel === "share" && !selection}
+        aria-label={shareActive ? "Share (a public link is active)" : "Share"}
+        title={shareActive ? "A public link is active" : "Share a public link"}
+        onclick={toggleShare}
+        disabled={panel === "editor" || updating || !loaded}
+        data-share-button
+      >
+        <Icon name="share" />
+        <span class="share-label">Share</span>
+        {#if shareActive}<span class="live-dot" aria-hidden="true"></span>{/if}
+      </button>
+    {/if}
   </div>
 
   {#if imageCopy && (imageCopy.sourceWidth > imageCopy.width || imageCopy.sourceHeight > imageCopy.height)}
@@ -1807,6 +1856,8 @@
         </button>
       {/if}
     </section>
+  {:else if panel === "share" && !isImage}
+    <ArtifactShareSheet {threadId} path={artifact.path} {sha} onclose={() => (panel = "none")} onstatus={onShareStatus} />
   {/if}
 
   {#if drafts.length > 0 || sendState !== "idle"}
@@ -1852,6 +1903,7 @@
     flex: 1;
     flex-direction: column;
     min-height: 24rem;
+    container-type: inline-size;
   }
 
   .annot-toolbar {
@@ -1891,6 +1943,54 @@
   .mode-btn:disabled,
   .notes-btn:disabled {
     opacity: 0.45;
+  }
+
+  .share-btn {
+    position: relative;
+  }
+
+  /* A public link is live: a small green mark on Share. */
+  .live-dot {
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 999px;
+    background: var(--color-success);
+    box-shadow: 0 0 0 2px var(--color-surface);
+  }
+
+  /* Phones: Share keeps its icon and gives its label up first, so Browse,
+     Tap, Draw, and Notes keep theirs. Below that the buttons get tighter. */
+  @container (max-width: 26rem) {
+    .share-label {
+      display: none;
+    }
+
+    .share-btn {
+      padding-inline: 0.45rem;
+    }
+
+    .share-btn .live-dot {
+      position: absolute;
+      top: 0.2rem;
+      right: 0.2rem;
+    }
+  }
+
+  @container (max-width: 23rem) {
+    .annot-toolbar {
+      gap: 0.3rem;
+      padding-inline: 0.375rem;
+    }
+
+    .mode-group {
+      gap: 0.125rem;
+    }
+
+    .mode-btn,
+    .notes-btn {
+      gap: 0.25rem;
+      padding-inline: 0.4rem;
+    }
   }
 
   .count {

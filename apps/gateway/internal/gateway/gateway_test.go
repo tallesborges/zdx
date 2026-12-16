@@ -877,6 +877,58 @@ func TestSettingsNeverPrintTheToken(t *testing.T) {
 	}
 }
 
+// The share admin token is kept like the bot token: read as given, never
+// printed, and refused when it comes back redacted.
+func TestSettingsNeverPrintTheShareToken(t *testing.T) {
+	adminToken := "SHARE-ADMIN-SECRET-0123456789abcdefghij"
+	s, err := ReadSettings(strings.NewReader(`{"bot_token":"` + token + `","allowlist_user_ids":[7],"root":"/r","share":{"enabled":true,"base_url":"https://share.example.test","admin_token":"` + adminToken + `"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Share.AdminToken != adminToken || !s.Share.Enabled || s.Share.BaseURL != "https://share.example.test" {
+		t.Fatalf("share settings %v", s.Share)
+	}
+	var text, js bytes.Buffer
+	slog.New(slog.NewTextHandler(&text, nil)).Info("x", "settings", s, "share", s.Share)
+	slog.New(slog.NewJSONHandler(&js, nil)).Info("x", "settings", s, "share", s.Share)
+	enc, _ := json.Marshal(s)
+	encShare, _ := json.Marshal(s.Share)
+	for name, got := range map[string]string{
+		"text": text.String(), "json": js.String(), "marshal": string(enc), "marshal share": string(encShare),
+		"%+v": fmt.Sprintf("%+v", s.Share), "%#v": fmt.Sprintf("%#v", s.Share), "%v settings": fmt.Sprintf("%+v", s),
+	} {
+		if strings.Contains(got, "SHARE-ADMIN-SECRET") {
+			t.Errorf("%s leaks the share token: %s", name, got)
+		}
+	}
+	if _, err := ReadSettings(strings.NewReader(`{"bot_token":"` + token + `","allowlist_user_ids":[7],"root":"/r","share":` + string(encShare) + `}`)); err == nil || !strings.Contains(err.Error(), "redacted") {
+		t.Fatalf("a redacted share token must be refused as input: %v", err)
+	}
+}
+
+// Sharing is off unless enabled with a usable origin and token; a broken
+// setting leaves it off without stopping the bot.
+func TestShareClientNeedsAUsableSetting(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	good := "0123456789abcdefghijklmnopqrstuvwxyz"
+	if shareClient(ShareSettings{Enabled: false, BaseURL: "https://share.example.test", AdminToken: good}, log) != nil {
+		t.Error("disabled sharing has a client")
+	}
+	for _, bad := range []ShareSettings{
+		{Enabled: true, BaseURL: "https://share.example.test"},
+		{Enabled: true, BaseURL: "https://share.example.test", AdminToken: "short"},
+		{Enabled: true, BaseURL: "http://share.example.test", AdminToken: good},
+	} {
+		if shareClient(bad, log) != nil {
+			t.Errorf("%v has a client", bad)
+		}
+	}
+	if shareClient(ShareSettings{Enabled: true, BaseURL: "https://share.example.test", AdminToken: good}, log) == nil {
+		t.Error("a usable setting has no client")
+	}
+}
+
 // drainRig runs Run against the fake service and a fake Bot API that
 // delivers one message, then reports every poll's offset.
 type drainRig struct {

@@ -229,6 +229,11 @@
                 >
                   <Icon name="download" />
                 </button>
+              {:else if item.kind === "html"}
+                <!-- A public link outlives its file: this is where it can still be revoked. -->
+                <button type="button" onclick={() => (preview = item)} class="row-btn" data-gone-share>
+                  Public link
+                </button>
               {/if}
               {#if item.message_sequences.length > 0}
                 <button type="button" onclick={() => ongoto(item.message_sequences[0])} class="row-btn">

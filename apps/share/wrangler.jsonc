@@ -1,0 +1,21 @@
+// zdx share Worker. Setup and activation: README.md. Do not add a public
+// bucket domain or enable r2.dev on the bucket: snapshots must only be
+// reachable through this Worker, which checks expiry and revocation.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "zdx-share",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Only share.zdx.dev serves this Worker: no workers.dev or preview URL
+  // where links or the admin API would also answer.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "share.zdx.dev", "custom_domain": true }],
+  "vars": { "PUBLIC_ORIGIN": "https://share.zdx.dev" },
+  "r2_buckets": [{ "binding": "SHARES", "bucket_name": "zdx-shares" }],
+  // Daily cleanup of expired and orphaned snapshots (serving never waits for it).
+  "triggers": { "crons": ["17 3 * * *"] },
+  // Request logs would hold link tokens (they are in the URL path).
+  "observability": { "enabled": false }
+  // ADMIN_TOKEN is a secret: `bunx wrangler secret put ADMIN_TOKEN`.
+}

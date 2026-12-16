@@ -383,6 +383,9 @@ pub struct GatewaySettings {
     /// Includes every profile chat.
     pub allowlist_chat_ids: Vec<i64>,
     pub server: GatewayServer,
+    /// `[telegram.share]`, when configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<GatewayShare>,
     /// Root of chats without a profile.
     pub root: std::path::PathBuf,
     pub profiles: Vec<GatewayProfile>,
@@ -420,6 +423,16 @@ pub struct GatewayServer {
     pub mini_app_url: Option<String>,
 }
 
+/// Artifact sharing for the gateway. The admin token is included only with
+/// `include_token`, like the bot token.
+#[derive(Debug, Clone, Serialize)]
+pub struct GatewayShare {
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_token: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayProfile {
     pub name: String,
@@ -430,6 +443,34 @@ pub struct GatewayProfile {
     pub orchestrator: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_root: Option<String>,
+}
+
+/// `[telegram.share]` of the global config file only. The share admin token
+/// can publish anything, so a workspace overlay must not be able to send it
+/// to another `base_url`. Only that table is read: the global file alone
+/// need not be a complete config.
+fn global_share_config() -> Result<Option<crate::config::TelegramShareConfig>> {
+    let path = crate::config::paths::config_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!("read {}", path.display())));
+        }
+    };
+    let doc: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let Some(table) = doc
+        .get("telegram")
+        .and_then(|telegram| telegram.get("share"))
+    else {
+        return Ok(None);
+    };
+    table
+        .clone()
+        .try_into()
+        .map(Some)
+        .with_context(|| format!("read [telegram.share] in {}", path.display()))
 }
 
 /// Resolves [`GatewaySettings`] the way the bot resolves its own runtime.
@@ -459,6 +500,15 @@ pub fn gateway_settings(
         })
         .collect();
     let server = config.telegram.server.clone().unwrap_or_default();
+    let share = global_share_config()?.map(|share| GatewayShare {
+        enabled: share.enabled,
+        base_url: share.base_url.clone(),
+        admin_token: if include_token {
+            share.resolved_admin_token()
+        } else {
+            None
+        },
+    });
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     Ok(GatewaySettings {
         bot_token: include_token.then_some(runtime.bot_token),
@@ -469,6 +519,7 @@ pub fn gateway_settings(
             port: server.port,
             mini_app_url: server.mini_app_url,
         },
+        share,
         config_layers: watched_config_layers(&root, config),
         root,
         profiles,

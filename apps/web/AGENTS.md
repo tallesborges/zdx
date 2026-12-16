@@ -2,7 +2,7 @@
 
 Svelte 5 + Vite + Tailwind v4 frontend for the zdx Telegram Mini App.
 
-Consumes the JSON API served by the Go gateway (`apps/gateway/internal/miniapp`; read-only except artifact feedback and secret answers), which also embeds this
+Consumes the JSON API served by the Go gateway (`apps/gateway/internal/miniapp`; read-only except artifact feedback, artifact share links, and secret answers), which also embeds this
 app's build output and serves it at `/app`. This is the Mini App — the old vanilla `app.html` shell
 has been removed.
 
@@ -22,6 +22,7 @@ has been removed.
 - `src/lib/imageMarks.ts`: image artifact annotation view geometry (formats, limits, and orientation are the server's: the image is the engine's canonical copy, shown as is): `fitRect` (contain, letterboxed), an image-relative `ImageView` (zoom + image point at the stage centre) clamped by `viewRect`, `zoomAround`/`panBy`, stage↔image mapping, and stroke clamping/thinning, `revealBounds` (smallest pan that brings the edited mark back into view after the stage resizes; zoom unchanged), `badgePosition` (number clamped to the image box, not the stage, so it never sits away from its mark). Marks are fractions of the canonical copy, never stage pixels; that is what keeps them attached through zoom, resize, and rotation. No `$lib` imports
 - `image-marks.test.mjs`: letterbox, zoom/pan clamping, resize/rotation, stroke clipping, and image payload tests (`bun test apps/web/image-marks.test.mjs`)
 - `src/lib/types.ts`: response types mirroring the Rust view bodies (`crates/zdx-engine/src/orchestration/view_bodies/`) — keep in sync when the Rust structs change
+- `src/lib/share.ts`: artifact share links (SPEC §23): the `{share, ended}` state the gateway answers (`isShareStatus` refuses any other shape, so a broken answer never shows as a link), the Worker's expiry choices (`SHARE_EXPIRIES`, default `7d`), `pastExpiryHere` (the device clock passed the expiry: a hint to read again, never a reason to hide the link), and the countdown and day words (`remaining`, `clock`, `expiryLine`, `endedLine`). The Worker owns every rule; this file only reads its answers. No `$lib` imports; tested by `share.test.mjs` (`bun test apps/web/share.test.mjs`)
 - `src/lib/secretSeal.ts`: the secret relay form's side (SPEC §22): `secretStartId` (`startapp=s_<22 base64url>`), the descriptor and sealed types, and `sealSecret` (WebCrypto ECDH P-256, HKDF-SHA256, AES-256-GCM; `apps/shared/secret/seal.go` is the other side, change both together; `TestOpensWhatTheMiniAppSeals` there opens a vector this file sealed). No `$lib` imports; tested by `secret-seal.test.mjs` (`bun test apps/web/secret-seal.test.mjs`)
 - `src/lib/router.svelte.ts`: query-string router. Canonical: `?view=threads`, `?view=thread&id=…&tab=…`,
   `?view=monitor&section=…` (sections include `workspaces`), and `?view=secret&id=s_…` (a secret request; `startapp=s_…` opens it). The bot's legacy `?view=threads&id=…`, `?view=git` and bare
@@ -59,7 +60,9 @@ has been removed.
   replaced per path from a browser test with `window.__zdxDemoArtifacts = { [path]: Blob }`, and the
   trajectory with `window.__zdxDemoTrajectory = <report>` (for example the `trajectory` of real
   `zdx threads inspect <id> --json` output). The demo cache facts are fixed data in the engine's shape; the
-  demo never computes them
+  demo never computes them. Share links live in memory per path (`demoShare`, one active link, a new address
+  after revoke); a browser test can fail the next call of one kind (`window.__zdxDemoShareFail`), slow
+  them (`__zdxDemoShareDelayMs`), or start a path in a state (`__zdxDemoShareSeed`)
 - `src/components/`: `Collapse`, `Markdown` (prose table rules exclude `.md-diff`, because the diff view is a table too), `DiffView` (same Wrap rule as `TextView`), `TextView` (text and code with line numbers, highlighting, and a Wrap toggle that defaults on for plain text), `Drawer`, `TabStrip`, `Icon`,
   `CacheBar` (a prompt split into cache read / write / uncached; hatched when the route reports no cache data),
   `RequestCacheDetail` (a model request's cache and cost facts in the Trajectory sheet),
@@ -76,6 +79,7 @@ has been removed.
   `ImageStage` (the image branch of the annotator: the `<img>` placed by `viewRect`, an SVG overlay that
   redraws marks from image fractions on every view change, pans the `focus` mark (the one being edited, or unfinished strokes) back into view when the stage resizes, moves Fit to the other top corner when a mark or number is under it, pinch/pan/double-tap/wheel zoom, Tap → pin,
   Draw → strokes; a second finger always turns the gesture into a pinch and drops the stroke in progress),
+  `ArtifactShareSheet` (the Share sheet of an HTML preview, docked like the Notes list: not shared (the anyone-with-the-link warning, expiry chips, how the last link ended, Create link), shared (link with Copy and Open, expiry and creation lines, a warning when the file on screen is not the snapshot's version, Change expiration, Revoke link after `confirmAction`). It reads the state on open and when the app returns to the front, runs one write at a time, reads the state again after a failed write, and drops an older answer that arrives after a newer one (`seq`), so it never claims more than the Worker said. The device clock never hides a link (`pastExpiryHere` only triggers a new read). Create names the `sha` of the bytes on screen; Change expiration and Revoke name the link on screen (`url`, captured before the confirm), so they never change a link that replaced it. `gone` (a file no longer on the bot host, from the Artifacts tab's Public link on an unavailable HTML row): link, Copy, and Revoke only. `onstatus` feeds the green dot on Share, also after the sheet closed. Own styles: Svelte scopes the annotator's `.panel`/`.chip` rules),
   `ArtifactAnnotator` (HTML and image artifacts; the editor, notes list, drafts, stale handling, and Send
   are shared, and for images the stage is `ImageStage`, with no bridge, pins instead of the element tree,
   the server's source hash as the version (the copy is not hashed here), the copy's decode checked against
@@ -98,7 +102,7 @@ has been removed.
   reveals: it also scrolls the app around the frame (seen in Chromium); scroll the specific box. Send the frame geometry, ids, and mode only — never comments, media,
   or ids of the thread. Snapshot state before `postMessage` (`$state` proxies cannot be cloned, and
   the throw takes down the whole view). Drafts hold Blobs, not object URLs, so they can be stored;
-  the component owns the URLs. Toolbar mode changes go through `requestMode`, which asks before leaving Draw with unfinished strokes; Send is disabled while they exist (never cleared silently). A send freezes the drafts (no edit, delete, new note, or mode change)
+  the component owns the URLs. HTML previews have Share after Notes (panel `share`, `ArtifactShareSheet`; it ends a selection like Notes, and is off while a note is edited or an update runs); one quiet status read on mount sets its green dot. On narrow toolbars (`.annot-root` is the size container) Share drops its label first, then every button tightens, so Browse, Tap, Draw, and Notes keep their labels down to 320 px. Toolbar mode changes go through `requestMode`, which asks before leaving Draw with unfinished strokes; Send is disabled while they exist (never cleared silently). A send freezes the drafts (no edit, delete, new note, or mode change)
   and success removes only the submitted ids, so the remembered `submission_id` always names exactly
   what the server got. `ArtifactPreview` asks before closing over an open unsaved note (`unsaved`
   binding, `confirmAction`).
@@ -109,7 +113,7 @@ has been removed.
 - `src/views/TranscriptPane.svelte` / `TrajectoryPane.svelte` / `AgentPane.svelte` / `ChangesPane.svelte` / `WorkersPane.svelte` / `ArtifactsPane.svelte`: the thread tabs.
   `ArtifactsPane` lists the shared `zdx-engine::core::artifacts` projection (`/api/threads/{id}/artifacts`),
   newest first as sent, under day headers with the time on each row and an optional sort chip (`lib/artifactList.ts`),
-  with preview/open, download, and Go to message; `TranscriptPane` renders the same rows inline
+  with preview/open, download, and Go to message (an unavailable HTML row has Public link instead, which opens the preview's gone message and the share sheet in `gone` mode, so a link can be revoked after its file is deleted); `TranscriptPane` renders the same rows inline
   (images, audio players, video cards that open the player, compact file cards) from the message `artifacts`.
   Artifact bytes come from `/api/threads/{id}/artifacts/file?path=…` as authenticated
   `Blob`s — never as credentialed iframe URLs.
@@ -264,7 +268,7 @@ design live in `.zdx/design-reference/` — local only, gitignored, not shipped.
 ## Conventions
 
 - Keep `src/lib/types.ts` matching the Rust view bodies exactly — field names are the JSON keys, no renames.
-- The API is read-only except `POST /api/threads/{id}/artifacts/feedback` (`api.sendArtifactFeedback`). Do not add other write calls until the Rust side grows them. Write calls take the concrete thread id (`ThreadView` passes `artifactThreadId`: for a legacy `?id=active` link, the first concrete id the thread load resolved, never `active`).
+- The API is read-only except `POST /api/threads/{id}/artifacts/feedback` (`api.sendArtifactFeedback`), the share writes (`api.createArtifactShare`, `setArtifactShareExpiry`, `revokeArtifactShare`: `POST …/artifacts/share/create|expiry|revoke?path=…`, gateway-owned, SPEC §23), and the secret answer. Do not add other write calls until the server grows them. Share calls go through `shareCall` (`no-referrer`, the answer checked with `isShareStatus`); only the HTML preview's Share sheet calls them, never automatically. Write calls take the concrete thread id (`ThreadView` passes `artifactThreadId`: for a legacy `?id=active` link, the first concrete id the thread load resolved, never `active`).
 - Poll only when something is actually live (`run` set, a `tool_running` row, or a pending delivery) and only when `document.visibilityState === "visible"`. Gate on `run`, not on `tool_running` alone: between tools the model thinks or waits, and a view that stops polling then misses the next tool.
 - Live run status (`RunStatus`: state, label, ages) is derived on the server by `zdx_engine::agent_activity`; `src/lib/run.ts` only formats it. Never label a run stuck from its ages: a quiet build is healthy, and a fresh heartbeat shows only that the process is alive.
   The thread `cursor` counts source events, not visible `activity` rows: private meta and empty events create

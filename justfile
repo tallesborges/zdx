@@ -120,6 +120,16 @@ web-check:
 web-build:
     cd apps/web && bun run build-cached.mjs
 
+# ─── Share Worker (apps/share) ────────────────────
+
+# Share Worker: install, tests (Miniflare, local R2), type check, local bundle (never contacts Cloudflare)
+share-check:
+    cd apps/share && bun install --frozen-lockfile && bun test && bunx tsc --noEmit && bunx wrangler deploy --dry-run --outdir "$(mktemp -d)"
+
+# Share Worker on 127.0.0.1:8789 with local R2 (TOKEN: its admin token, 32+ characters)
+share-dev TOKEN:
+    cd apps/share && bunx wrangler dev --local --ip 127.0.0.1 --port 8789 --persist-to .wrangler/state --var PUBLIC_ORIGIN:http://127.0.0.1:8789 --var ADMIN_TOKEN:{{TOKEN}}
+
 # ─── Go (apps: one module, one binary zdx-go) ────
 
 # Go module (apps/go.mod): format, vet, race tests of every package (Go toolchain pinned in go.mod)

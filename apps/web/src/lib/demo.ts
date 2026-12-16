@@ -10,6 +10,7 @@
  */
 import type { FeedbackSubmissionPayload } from "./annotate";
 import type { SealedSecret, SecretDescriptor } from "./secretSeal";
+import type { ShareExpiry, ShareStatus } from "./share";
 import type {
   ArtifactFeedbackResponse,
   ArtifactImageCopy,
@@ -2053,6 +2054,86 @@ export function demoSendFeedback(payload: FeedbackSubmissionPayload): ArtifactFe
   const w = window as unknown as { __zdxFeedback?: FeedbackSubmissionPayload[] };
   w.__zdxFeedback = [...(w.__zdxFeedback ?? []), payload];
   return { status: "queued", annotations: payload.annotations.length, stale: payload.allow_stale };
+}
+
+/**
+ * Demo share links, kept per artifact path in memory like the Worker keeps
+ * them: one active link, fresh address after a revoke or an expiry. A browser
+ * test can make the next call of one kind fail with
+ * `window.__zdxDemoShareFail = { op: "create", status: 504, message }` (taken
+ * once), slow every call with `window.__zdxDemoShareDelayMs`, or start a
+ * path in a given state with `window.__zdxDemoShareSeed = { [path]: status }`.
+ */
+const demoShares = new Map<string, ShareStatus>();
+const DEMO_SHARE_SPAN: Record<ShareExpiry, number | null> = {
+  "24h": 86_400_000,
+  "7d": 7 * 86_400_000,
+  "30d": 30 * 86_400_000,
+  never: null,
+};
+
+export async function demoShare(
+  op: "status" | "create" | "expiry" | "revoke",
+  path: string,
+  req?: { expires?: ShareExpiry; sha256?: string; url?: string },
+): Promise<ShareStatus> {
+  const w = window as unknown as {
+    __zdxDemoShareFail?: { op: string; status: number; message: string };
+    __zdxDemoShareDelayMs?: number;
+    __zdxDemoShareCalls?: string[];
+    __zdxDemoShareSeed?: Record<string, ShareStatus>;
+  };
+  w.__zdxDemoShareCalls = [...(w.__zdxDemoShareCalls ?? []), op];
+  const seed = w.__zdxDemoShareSeed?.[path];
+  if (seed) {
+    demoShares.set(path, seed);
+    delete w.__zdxDemoShareSeed![path];
+  }
+  await new Promise((resolve) => setTimeout(resolve, w.__zdxDemoShareDelayMs ?? 250));
+  const fail = w.__zdxDemoShareFail;
+  if (fail && fail.op === op) {
+    w.__zdxDemoShareFail = undefined;
+    const { ApiError } = await import("./api");
+    throw new ApiError(fail.message, fail.status);
+  }
+  const now = Date.now();
+  let current = demoShares.get(path) ?? { share: null, ended: null };
+  if (current.share?.expires_at && Date.parse(current.share.expires_at) <= now) {
+    current = { share: null, ended: { reason: "expired", at: current.share.expires_at } };
+  }
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const expiry = (value: ShareExpiry) => (DEMO_SHARE_SPAN[value] === null ? null : iso(now + DEMO_SHARE_SPAN[value]!));
+  const { ApiError } = await import("./api");
+  switch (op) {
+    case "create": {
+      if (current.share) throw new ApiError("This file already has an active link.", 409);
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const token = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+      const blob = await demoArtifactBlob(path);
+      current = {
+        share: {
+          url: `https://share.zdx.dev/s/${token}`,
+          created_at: iso(now),
+          expires_at: expiry(req!.expires!),
+          sha256: req!.sha256!,
+          size_bytes: blob.size,
+        },
+        ended: null,
+      };
+      break;
+    }
+    case "expiry":
+      if (!current.share) throw new ApiError("This link is no longer active.", 409);
+      if (current.share.url !== req!.url) throw new ApiError("This link was replaced by a newer one.", 409);
+      current = { share: { ...current.share, expires_at: expiry(req!.expires!) }, ended: null };
+      break;
+    case "revoke":
+      if (current.share && current.share.url !== req!.url) throw new ApiError("This link was replaced by a newer one.", 409);
+      if (current.share) current = { share: null, ended: { reason: "revoked", at: iso(now) } };
+      break;
+  }
+  demoShares.set(path, current);
+  return structuredClone(current);
 }
 
 let demoChart: Promise<Blob> | null = null;
