@@ -46,6 +46,11 @@ pub struct OpenAIChatCompletionsClient {
 }
 
 impl OpenAIChatCompletionsClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     pub fn new(config: OpenAIChatCompletionsConfig) -> Self {
         Self::with_extra_body(config, HashMap::new())
     }

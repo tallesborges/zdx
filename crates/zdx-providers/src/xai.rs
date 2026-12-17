@@ -88,6 +88,11 @@ pub struct XaiClient {
 }
 
 impl XaiClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     pub fn new(config: XaiConfig) -> Self {
         Self {
             api_key: config.api_key,

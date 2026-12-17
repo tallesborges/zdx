@@ -1,4 +1,5 @@
 import { renderMarkdown } from "./markdown.js";
+import { PRESETS, createComposer } from "./compose.js";
 
 const VIEWPORT_PRESETS = [
   { id: "phone", label: "390", width: 390, height: 844 },
@@ -27,7 +28,6 @@ const state = {
   modelsError: null,
   pollTimer: null,
   lastDetailJson: "",
-  newExp: null,
   judgeUi: freshJudgeUi(),
   reqUi: null, // { runId, summary, callIndex, call, loading, error, showRaw, removing }
 };
@@ -42,33 +42,12 @@ function freshJudgeUi() {
     previewError: null,
     loadingPreview: false,
     showPayload: false,
+    evidenceOk: false,
     sending: false,
     adding: false,
     showJson: false,
     finding: null, // { run, i }
     open: {},
-  };
-}
-
-function freshNewExperiment() {
-  return {
-    title: "",
-    prompt: "",
-    workspacePath: "",
-    checkedRoot: null,
-    checking: false,
-    rootError: null,
-    runs: [{ name: "Baseline", model: "", thinking: "" }],
-    blind: true,
-    skill: null,
-    useSkill: false,
-    step: "edit", // edit | review
-    confirmed: false,
-    capture: false,
-    repeats: 1,
-    role: "explorer",
-    launching: false,
-    launchError: null,
   };
 }
 
@@ -154,7 +133,8 @@ async function fetchJson(url, options = {}) {
 
 // Derive what was held fixed vs what varied strictly from verified run fields.
 function analyzeExperiment(detail) {
-  const runs = detail.runs ?? [];
+  // A replayed run's saved answer carries no settings to compare.
+  const runs = (detail.runs ?? []).filter((r) => !r.reference);
   const fixed = [];
   const varied = [];
   const variedKeys = [];
@@ -178,7 +158,7 @@ function analyzeExperiment(detail) {
   checkField("model", "model", (r) => r.model);
   checkField("requested effort", "thinking", (r) => r.thinking || (r.thinking_source ? "default" : ""));
   checkField("fast", "fast", (r) => r.fast);
-  checkField("role", "subagent", (r) => r.subagent || detail.role);
+  if (!detail.task_kind || detail.task_kind === "role") checkField("role", "subagent", (r) => r.subagent || detail.role);
 
   const settingKeys = new Set();
   for (const r of runs) {
@@ -260,7 +240,8 @@ async function loadAll(preserveSelection = true) {
 
   if (state.view === "new" || (!preserveSelection && new URLSearchParams(window.location.search).has("new"))) {
     renderCaseList();
-    openNewExperiment();
+    if (state.view === "new" && composer.active()) composer.render();
+    else openNewExperiment();
     return;
   }
 
@@ -461,7 +442,7 @@ function renderEmptyState() {
     <section class="eval-intro">
       <span class="mono">ZDX / EVAL</span>
       <h2>Compare one task across setups.</h2>
-      <p>Vary the model, reasoning effort or HTML instructions. Compare answers or review pages side by side before revealing their settings.</p>
+      <p>Test any prompt, or start from a ZDX feature or an earlier run. Vary the model, reasoning, or wording, review the results blind, then reveal timing, tokens, and cost.</p>
       <div class="form-actions"><button type="button" class="btn btn-primary" id="empty-new-btn">New experiment</button>
         <button type="button" class="btn" id="browse-btn">Browse saved cases (${state.cases.length})</button></div>
       <p class="local-note">Cases stay on this computer. Launching a trial or sending a judgment shares its inputs with the providers you review.</p>
@@ -519,7 +500,9 @@ function renderRunPane(detail, run, variedKeys) {
           ? "Queued..."
           : run.status === "canceled"
             ? "Canceled."
-            : `Failed: ${run.error ?? "unknown error"}`;
+            : run.status === "unavailable"
+              ? "No result for this run."
+              : `Failed: ${run.error ?? "unknown error"}`;
     bodyHtml = `<div class="empty-pane ${run.status === "failed" ? "pane-error" : ""}">${escapeHtml(message)}</div>`;
   } else if (state.outputMode === "rendered") {
     if (run.has_artifact) {
@@ -568,7 +551,7 @@ function renderRunPane(detail, run, variedKeys) {
     .map(([name, n]) => `${name} ${n}`)
     .join(" · ");
   const readsHtml =
-    detail.kind === "experiment" && detail.workspace
+    detail.kind === "experiment" && detail.workspace && detail.tool_profile?.read_tracking !== "no tools run"
       ? `<details class="reads-strip">
           <summary>${run.files_read?.length ?? 0} ${(run.files_read?.length ?? 0) === 1 ? "file" : "files"} read${run.files_written?.length ? ` · ${run.files_written.length} written` : ""}${run.bash_commands ? ` · ${run.bash_commands} bash (reads not tracked)` : ""}${run.search_exposed?.length ? ` · ${run.search_exposed.length} seen in search` : ""}</summary>
           <div class="reads-list mono">${
@@ -637,7 +620,10 @@ function judgeMetrics(detail) {
     kind: "custom",
     desc: "Your metric, rated 1 to 5 with quotes. From the answer text only.",
   }));
-  return [...BUILTIN_JUDGE_METRICS, ...custom];
+  const own = detail.criteria?.trim()
+    ? [{ id: "criteria", name: "Meets your criteria", kind: "custom", desc: "Your success criteria, rated 1 to 5 with quotes. From the answer text only." }]
+    : [];
+  return [...own, ...BUILTIN_JUDGE_METRICS, ...custom];
 }
 
 function currentMetric(detail) {
@@ -656,7 +642,8 @@ function judgeResultFor(detail, runId) {
 }
 
 function canJudge(detail) {
-  return detail.kind === "experiment" && detail.role === "explorer" && detail.runs.some((r) => r.status === "completed" && r.has_output);
+  return detail.kind === "experiment" && !detail.blind && detail.role !== "html-artifact-specialist" &&
+    detail.runs.some((r) => r.status === "completed" && r.has_output);
 }
 
 function judgeCell(col, res) {
@@ -711,17 +698,35 @@ function renderJudgeStrip(detail) {
         w.redacted_paths ? `${w.redacted_paths} local path${w.redacted_paths > 1 ? "s" : ""} replaced.` : "",
         p.skipped.length ? `Skipped: ${escapeHtml(p.skipped.map((s) => `${s.run_id} (${s.reason})`).join(", "))}.` : "",
       ].filter(Boolean);
+      const chars = (n) => n.toLocaleString("en-US");
+      const evidence = p.calls.map((c) => {
+        const e = c.evidence ?? {};
+        const what = e.kind === "sent input"
+          ? `its own sent input (${e.system_chars ? `system prompt ${chars(e.system_chars)} + ` : ""}message ${chars(e.user_chars)} chars)`
+          : e.kind === "original input"
+            ? `the original input that answer replied to, as saved at import (${e.system_chars ? `system prompt ${chars(e.system_chars)} + ` : ""}message ${chars(e.user_chars)} chars), not the current task`
+            : "the shared saved prompt only (an older case)";
+        return `<li><span class="mono">${escapeHtml(c.run_id)}</span>: ${escapeHtml(what)}, the metric, and its answer.${e.note ? ` ${escapeHtml(e.note)}` : ""}</li>`;
+      }).join("");
+      const route = p.route;
       confirmHtml = `
         <div class="confirm">
-          <span class="grow">Sends the task, metric and ${p.calls.length} answer${p.calls.length > 1 ? "s" : ""} to <b class="mono">${escapeHtml(`${p.model}${p.thinking ? `@${p.thinking}` : ""}`)}</b> on <b class="mono">${escapeHtml(p.provider)}</b>. Review the payload for private text. No tools or traces are attached. Runs are not repeated. ${notes.join(" ")}</span>
+          <span class="grow">Sends ${p.calls.length} call${p.calls.length > 1 ? "s" : ""} to <b class="mono">${escapeHtml(route.model)}</b> at <b class="mono">${escapeHtml(route.destination)}</b> <span class="muted mono" title="Fingerprint of the full address, which can hold private parts">#${escapeHtml(route.destination_id.slice(0, 8))}</span>, effort ${escapeHtml(p.effort)}. Each call checks that ZDX would send exactly this, to this account and address, before it sends. Each call carries:
+            <ul class="judge-evidence">${evidence}</ul>
+            No tools or traces are attached. Runs are not repeated. ${notes.join(" ")}</span>
           <button type="button" class="btn-ghost" data-judge-act="payload">${ju.showPayload ? "Hide payload" : "Payload"}</button>
           <button type="button" class="btn-ghost" data-judge-act="cancel">Cancel</button>
-          <button type="button" class="btn btn-primary" data-judge-act="send" ${ju.sending ? "disabled" : ""}>${ju.sending ? "Sending..." : "Send"}</button>
         </div>
+        <label class="check-row confirm-row"><input type="checkbox" id="judge-ok" ${ju.evidenceOk ? "checked" : ""}>
+          <span>I checked what each call sends. Open Payload to read every call in full.</span></label>
+        <div class="confirm"><span class="grow"></span>
+          <button type="button" class="btn btn-primary" data-judge-act="send" ${ju.sending || !ju.evidenceOk ? "disabled" : ""}>${ju.sending ? "Sending..." : "Send"}</button>
+        </div>`;
+      confirmHtml += `
         ${
           ju.showPayload
             ? `<pre class="code-block payload-block">${escapeHtml(
-                p.calls.map((c, i) => `to ${p.model}${p.thinking ? `@${p.thinking}` : ""} · call ${i + 1} of ${p.calls.length} · ${c.run_id}\n\n${c.prompt}`).join("\n\n────────\n\n"),
+                p.calls.map((c, i) => `to ${p.route.model} at ${p.route.destination} · effort ${p.effort} · call ${i + 1} of ${p.calls.length} · ${c.run_id}\n\n${c.prompt}`).join("\n\n────────\n\n"),
               )}</pre>`
             : ""
         }`;
@@ -861,6 +866,7 @@ async function openJudgeConfirm(detail) {
   ju.preview = null;
   ju.previewError = null;
   ju.showPayload = false;
+  ju.evidenceOk = false;
   ju.loadingPreview = true;
   renderWorkspace();
   try {
@@ -911,6 +917,11 @@ function bindJudgeEvents(detail) {
     renderWorkspace();
   });
   const newMetric = strip.querySelector("#judge-new-metric");
+  strip.querySelector("#judge-ok")?.addEventListener("change", (e) => {
+    ju.evidenceOk = e.currentTarget.checked;
+    const send = strip.querySelector("[data-judge-act='send']");
+    if (send) send.disabled = ju.sending || !ju.evidenceOk;
+  });
   const saveMetric = async () => {
     const instruction = newMetric?.value.trim();
     if (!instruction) return;
@@ -963,7 +974,7 @@ function bindJudgeEvents(detail) {
       renderWorkspace();
     } else if (act === "add-save") {
       saveMetric();
-    } else if (act === "send" && ju.preview && !ju.sending) {
+    } else if (act === "send" && ju.preview && ju.evidenceOk && !ju.sending) {
       ju.sending = true;
       renderWorkspace();
       try {
@@ -1014,17 +1025,60 @@ function skillStatus(r) {
   return r.evidence?.length && r.evidence.every((e) => e.skill === "verified") ? "Verified" : "Unverified";
 }
 
-function effortSummary(r) {
-  const sent = [...new Set((r.evidence ?? []).map((e) => e.effort || "unknown"))];
-  return `${r.thinking || "default"} / ${sent.join(" → ") || "unknown"}`;
+// What one captured request carried: a named level, or a Gemini token
+// budget as sent (never turned into a level), else unknown.
+function sentEffort(e) {
+  if (e.effort) return e.effort;
+  if (typeof e.thinking_budget === "number") return `budget ${e.thinking_budget.toLocaleString("en-US")} tokens`;
+  return "unknown";
 }
+
+function effortSummary(r) {
+  if (r.reference) return "not saved";
+  const asked = r.thinking_requested
+    ?? (r.thinking_source && r.thinking_source !== "requested" ? `${r.thinking_source}${r.thinking ? ` (${r.thinking})` : ""}` : r.thinking || "default");
+  const engine = r.engine_thinking && r.engine_thinking !== (r.thinking_requested ?? r.thinking) ? ` → ${r.engine_thinking}` : "";
+  const sent = [...new Set((r.evidence ?? []).map(sentEffort))];
+  return `${asked}${engine} / ${sent.join(" → ") || "not captured"}`;
+}
+
+// Usage as the shared report counts it: fresh input (including cache
+// writes), cache reads, and output, each unknown when not reported.
+function tokensCell(r, finished) {
+  const u = r.usage;
+  if (u && typeof u.input === "number") {
+    return `${formatTokens(u.input + (u.cache_write ?? 0))} / ${formatTokens(u.cache_read ?? 0)} / ${formatTokens(u.output ?? 0)}`;
+  }
+  if (r.timing?.tokens_in !== undefined) return `${formatTokens(r.timing.tokens_in)} / ? / ${formatTokens(r.timing.tokens_out)}`;
+  return finished ? "?" : "...";
+}
+
+function costCell(r) {
+  if (typeof r.timing?.cost_usd === "number") return `$${r.timing.cost_usd < 0.01 ? r.timing.cost_usd.toFixed(4) : r.timing.cost_usd.toFixed(3)}`;
+  if (r.reference) return "-";
+  const basis = r.cost_basis ?? "";
+  return basis.startsWith("subscription") ? "subscription" : basis ? "unknown" : r.status === "completed" || r.status === "failed" ? "unknown" : "...";
+}
+
+function presetName(detail) {
+  return PRESETS[detail.preset ?? detail.role]?.name ?? detail.role;
+}
+
+const RATING_BADGE = {
+  pass: ` <span class="badge badge-picked" title="Your rating against the success criteria">meets</span>`,
+  partial: ` <span class="badge badge-pending" title="Your rating against the success criteria">partly</span>`,
+  fail: ` <span class="badge badge-error" title="Your rating against the success criteria">misses</span>`,
+};
+
+const FIDELITY_LABEL = { new: "New input", exact: "Exact replay", reconstructed: "Rebuilt replay", edited: "Edited replay" };
 
 function retrySummary(r) {
   return [r.retries ? `${r.retries} provider retries` : "", ...(r.effort_retries ?? []).map((level) => `Retry at ${level}`)].filter(Boolean).join(" · ");
 }
 
 function blindHeader(detail) {
-  const usable = detail.runs.filter((r) => r.has_artifact).length;
+  const usable = detail.runs.filter((r) => r.has_artifact || r.has_output).length;
+  const pages = detail.runs.some((r) => r.has_artifact);
   return `<section class="blind-strip">
     <div class="config-head"><h2>Blind review</h2>
       <div class="config-actions">
@@ -1034,9 +1088,10 @@ function blindHeader(detail) {
       </div>
     </div>
     <details><summary>Shared task</summary><pre class="prompt-pre">${escapeHtml(detail.prompt)}</pre></details>
+    ${detail.criteria ? `<details open><summary>Success criteria</summary><pre class="prompt-pre">${escapeHtml(detail.criteria)}</pre></details>` : ""}
     ${detail.active ? `<div role="status">Waiting for all ${detail.run_count} runs. Results appear together.</div>` : `
       <div class="blind-options">${detail.runs.map((r) => `<button class="btn" type="button" data-review-id="${r.id}" aria-pressed="${state.selectedRunIds.includes(r.id)}">${r.label}${detail.repeats > 1 ? ` · trial ${r.trial}` : ""}</button>`).join("")}
-      <span>Static previews · scripts and network blocked</span></div>`}
+      <span>${pages ? "Static previews · scripts and network blocked" : "Names, models, and measurements hidden until you reveal"}</span></div>`}
   </section>`;
 }
 
@@ -1054,7 +1109,8 @@ function renderWorkspace() {
   const isExperiment = detail.kind === "experiment";
   const judgeCols = canJudge(detail) ? JUDGE_COLUMNS[currentMetric(detail).kind] : [];
   const isHtmlRole = isExperiment && detail.role === "html-artifact-specialist";
-  if (isExperiment) {
+  const startsInFolder = !detail.task_kind || detail.task_kind === "role" || detail.tools?.mode === "run";
+  if (isExperiment && startsInFolder) {
     const ws = detail.workspace;
     const isSnapshot = Boolean(ws?.scope_hash);
     fixed.push({
@@ -1063,13 +1119,17 @@ function renderWorkspace() {
       value: isSnapshot
         ? `${ws.source_root.split("/").pop()} · ${ws.file_count} files · ${ws.scope_hash.slice(0, 8)} (snapshot)`
         : ws?.source_root
-          ? ws.source_root.split("/").pop()
+          ? `${ws.source_root.split("/").pop()} (your real folder${ws.sequential ? ", one trial at a time" : ""})`
           : ws?.mode === "trial-folder" ? "private per trial"
+          : ws?.mode === "private-per-trial" ? "new empty folder per trial"
           : ws?.mode === "empty-folder"
             ? "none (empty folder)"
             : "none (prompt only)",
     });
+  }
+  if (isExperiment) {
     fixed.push({ key: "tools", label: "tools", value: detail.tool_profile?.label ?? "-" });
+    if (detail.preset) fixed.unshift({ key: "preset", label: "start", value: `${presetName(detail)}${detail.source?.fidelity ? ` · ${FIDELITY_LABEL[detail.source.fidelity] ?? detail.source.fidelity}` : ""}` });
     if (detail.repeats > 1) fixed.push({ key: "repeats", label: "runs per setup", value: String(detail.repeats) });
   }
   const selectedRuns = state.selectedRunIds
@@ -1135,12 +1195,7 @@ function renderWorkspace() {
         const statusCls =
           r.status === "completed" ? "badge-picked" : r.status === "failed" ? "badge-error" : "badge-pending";
         const finished = r.status === "completed" || r.status === "failed" || r.status === "canceled";
-        const tokens =
-          r.timing?.tokens_in !== undefined
-            ? `${formatTokens(r.timing.tokens_in)} / ${formatTokens(r.timing.tokens_out)}`
-            : finished
-              ? "?"
-              : "...";
+        const tokens = tokensCell(r, finished);
         const native = String(detail.tool_profile?.id ?? "").startsWith("zdx-native-");
         const readsCell = native
           ? `${r.files_read?.length ?? 0}${r.bash_commands ? `<span class="muted" title="${r.bash_commands} bash call${r.bash_commands > 1 ? "s" : ""}; their reads are not tracked"> +?</span>` : ""}`
@@ -1151,13 +1206,15 @@ function renderWorkspace() {
         return `
           <tr class="${isSelected ? "selected-row" : ""}" data-run-row="${escapeHtml(r.id)}">
             <td><span class="slot-pill ${isSelected ? "active" : ""}">${slotMark || "+"}</span></td>
-            <td><strong>${escapeHtml(runTitle(r))}</strong>${isWinner ? ` <span class="badge badge-picked">picked</span>` : ""}</td>
+            <td><strong>${escapeHtml(runTitle(r))}</strong>${isWinner ? ` <span class="badge badge-picked">picked</span>` : ""}${r.reference ? ` <span class="badge badge-kind" title="The replayed turn's saved answer. Nothing was sent.">saved answer</span>` : ""}${r.fidelity && detail.source?.fidelity && r.fidelity !== detail.source.fidelity ? `<span class="cx-fid cx-fid-${escapeHtml(r.fidelity)} cx-run-fid" title="This setup changed the replayed input's wording.">${escapeHtml(r.fidelity)}</span>` : ""}${RATING_BADGE[verdict.ratings?.[r.id]?.label] ?? ""}</td>
             <td class="mono">${escapeHtml(r.model)}</td>
             <td class="mono">${escapeHtml(effortSummary(r))}${retrySummary(r) ? `<br><span class="warn">${escapeHtml(retrySummary(r))}</span>` : ""}</td>
             ${detail.html_skill ? `<td>${escapeHtml(instructionLabel(detail, r))} · <span class="${skillStatus(r) === "Verified" ? "verified" : "warn"}">${skillStatus(r)}</span></td>` : ""}
             <td><span class="badge ${statusCls}" title="${escapeHtml(r.error ?? "")}">${escapeHtml(r.status ?? "-")}</span></td>
             <td class="mono"><strong>${escapeHtml(r.status === "completed" || r.status === "failed" || r.status === "canceled" ? elapsed : "...")}</strong>${r.status === "completed" ? deltaHtml : ""}</td>
-            <td class="mono">${escapeHtml(tokens)}</td>
+            <td class="mono">${escapeHtml(r.reference ? "-" : ttft)}</td>
+            <td class="mono">${escapeHtml(r.reference ? "-" : tokens)}</td>
+            <td class="mono" title="${escapeHtml(r.cost_basis ?? "")}">${escapeHtml(costCell(r))}</td>
             <td class="mono">${toolsCell}</td>
             <td class="mono">${readsCell}</td>
             ${isHtmlRole ? `<td>${artifactCell(r)}</td>` : ""}
@@ -1212,6 +1269,7 @@ function renderWorkspace() {
       </div>
     </section>
 
+    ${detail.criteria ? `<details class="criteria-strip"><summary><span class="exp-label">Success criteria</span> ${escapeHtml(detail.criteria.split("\n")[0].slice(0, 140))}</summary><pre class="prompt-pre">${escapeHtml(detail.criteria)}</pre></details>` : ""}
     ${canJudge(detail) ? renderJudgeStrip(detail) : ""}
 
     <section class="runs-card" aria-label="Runs">
@@ -1223,11 +1281,13 @@ function renderWorkspace() {
             <th style="width:36px">View</th>
             <th>Run</th>
             <th>Model / account</th>
-            <th title="Requested level / effort in captured client requests. Provider internals are unknown.">Effort: requested / sent</th>
+            <th title="The requested level (or the default it used), then the level ZDX runs it at, then the effort in captured requests. Provider internals are unknown.">Effort: requested / sent</th>
             ${detail.html_skill ? "<th>Instructions</th>" : ""}
             <th>Status</th>
             <th>Elapsed</th>
-            <th>Tokens in / out</th>
+            <th title="Time to the first token of the first request">TTFT</th>
+            <th title="Fresh input (including cache writes) / cache reads / output, as the provider reported them. ? when not reported.">Tokens in / cached / out</th>
+            <th title="List-price estimate from the model registry. Subscription routes and unpriced models stay unknown.">Cost</th>
             <th title="Tool calls">Tools</th>
             <th title="Files opened with the read tool">Files read</th>
             ${isHtmlRole ? `<th>Output</th>` : ""}
@@ -1457,6 +1517,9 @@ function renderDetailsDrawer() {
           </div>
           ${timingBits.length ? `<div class="mono" style="font-size:11.5px;color:var(--ink-secondary)">${escapeHtml(timingBits.join(" · "))}</div>` : ""}
           ${detail.kind === "experiment" ? `<div>Effort requested / sent: ${escapeHtml(effortSummary(r))}. Provider retries: ${r.retries ?? "unknown"}. ${r.effort_retries?.length ? `Retried at ${escapeHtml(r.effort_retries.join(", "))}.` : ""}</div>` : ""}
+          ${detail.kind === "experiment" && !r.reference ? `<div>Cost: ${escapeHtml(costCell(r))} (${escapeHtml(r.cost_basis ?? "unknown")}).${r.usage ? ` Input ${r.usage.input ?? 0}, cache read ${r.usage.cache_read ?? 0}, cache write ${r.usage.cache_write ?? 0}, output ${r.usage.output ?? 0} tokens${typeof r.usage.requests === "number" ? ` over ${r.usage.requests} request${r.usage.requests === 1 ? "" : "s"}` : ""}.` : ""}</div>` : ""}
+          ${r.route ? `<div>Sent to <span class="mono">${escapeHtml(r.route.model)}</span> at <span class="mono">${escapeHtml(r.route.destination)}</span>, as reviewed.</div>` : ""}
+          ${r.reference ? `<div>The replayed run's saved answer. Its timing, tokens, and effort were not saved. ${r.original_input === "saved" ? "The judge reads it against the input it replied to, saved at import, not the current task." : "The input it replied to was not saved, so the judge skips it."}</div>` : ""}
           ${detail.html_skill ? `<details><summary>Intended instructions · ${skillStatus(r)}</summary><pre class="prompt-pre">${escapeHtml(detail.configurations?.[r.config - 1]?.instructions)}</pre></details>` : ""}
           ${r.evidence?.length ? `<details><summary>Outgoing evidence · ${r.evidence.length} calls</summary><pre class="prompt-pre">${escapeHtml(JSON.stringify(r.evidence, null, 2))}</pre></details>` : ""}
           ${r.notes ? `<div style="font-size:12px;color:var(--ink-secondary)">${escapeHtml(r.notes)}</div>` : ""}
@@ -1465,7 +1528,17 @@ function renderDetailsDrawer() {
     })
     .join("");
 
+  const src = detail.source;
   els.detailsBody.innerHTML = `
+    ${detail.preset ? `<section class="detail-section">
+      <h3 class="detail-heading">Starting point</h3>
+      <div class="meta-chips"><span class="meta-chip">${escapeHtml(presetName(detail))}</span>
+        ${src?.fidelity ? `<span class="meta-chip">${escapeHtml(FIDELITY_LABEL[src.fidelity] ?? src.fidelity)}</span>` : ""}
+        ${detail.tools ? `<span class="meta-chip">tools ${escapeHtml(detail.tools.mode)}${detail.tools.names?.length ? `: ${escapeHtml(detail.tools.names.join(", "))}` : ""}</span>` : ""}
+        ${src?.thread_id ? `<span class="meta-chip">thread:${escapeHtml(src.thread_id)}</span>` : ""}</div>
+      ${src?.notes?.length ? `<ul class="review-notes">${src.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>` : ""}
+      ${detail.criteria ? `<div class="detail-heading">Success criteria</div><pre class="prompt-pre">${escapeHtml(detail.criteria)}</pre>` : ""}
+    </section>` : ""}
     <section class="detail-section">
       <h3 class="detail-heading">Prompt</h3>
       <pre class="prompt-pre">${escapeHtml(detail.prompt || "No prompt recorded.")}</pre>
@@ -1555,8 +1628,19 @@ function renderVerdictDrawer() {
     els.verdictBody.innerHTML = `<p>Original verdict · read only</p><pre class="prompt-pre">${escapeHtml(JSON.stringify(verdict, null, 2))}</pre>`;
     return;
   }
+  const rateable = detail.runs.filter((r) => r.status === "completed" && (r.has_output || r.has_artifact));
+  const ratings = verdict.ratings ?? {};
   els.verdictBody.innerHTML = `
     <form class="detail-section" id="verdict-form">
+      ${detail.criteria ? `<div class="verdict-criteria"><div class="detail-heading">Success criteria</div><pre class="prompt-pre">${escapeHtml(detail.criteria)}</pre></div>` : ""}
+      ${rateable.length ? `<fieldset class="verdict-ratings"><legend>${detail.criteria ? "Does each result meet them?" : "Rate each result (optional)"}</legend>
+        ${rateable.map((r) => `<div class="rating-row">
+          <span class="rating-name">${escapeHtml(runTitle(r))}</span>
+          <div class="segmented" role="radiogroup" aria-label="Rating for ${escapeHtml(r.label)}">
+            ${[["", "–"], ["pass", "Meets"], ["partial", "Partly"], ["fail", "Misses"]].map(([v, l]) => `<button type="button" role="radio" data-rate="${escapeHtml(r.id)}" data-value="${v}" aria-checked="${(ratings[r.id]?.label ?? "") === v}" class="${(ratings[r.id]?.label ?? "") === v ? "active" : ""}">${l}</button>`).join("")}
+          </div>
+          <input class="text-input" data-rate-note="${escapeHtml(r.id)}" placeholder="Why (optional)" value="${escapeHtml(ratings[r.id]?.notes ?? "")}" aria-label="Note for ${escapeHtml(r.label)}">
+        </div>`).join("")}</fieldset>` : ""}
       <label class="field-label">
         Preferred run (optional)
         <select class="select-input" name="winner">
@@ -1565,7 +1649,7 @@ function renderVerdictDrawer() {
           ${detail.runs
             .map(
               (r) =>
-                `<option value="${escapeHtml(r.id)}" ${detail.blind && !r.has_artifact ? "disabled" : ""} ${verdict.winner === r.id ? "selected" : ""}>${escapeHtml(runTitle(r))}</option>`,
+                `<option value="${escapeHtml(r.id)}" ${detail.blind && !(r.has_artifact || r.has_output) ? "disabled" : ""} ${verdict.winner === r.id ? "selected" : ""}>${escapeHtml(runTitle(r))}</option>`,
             )
             .join("")}
         </select>
@@ -1589,6 +1673,22 @@ function renderVerdictDrawer() {
     </form>
   `;
 
+  const draft = structuredClone(ratings);
+  els.verdictBody.querySelectorAll("[data-rate]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.rate;
+      draft[id] = { ...draft[id], label: btn.dataset.value || undefined };
+      btn.parentElement.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-checked", String(b === btn));
+      });
+    });
+  });
+  els.verdictBody.querySelectorAll("[data-rate-note]").forEach((input) => {
+    input.addEventListener("input", () => {
+      draft[input.dataset.rateNote] = { ...draft[input.dataset.rateNote], notes: input.value };
+    });
+  });
   document.getElementById("cancel-verdict-btn")?.addEventListener("click", () => setDrawer(null));
   document.getElementById("verdict-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1601,7 +1701,7 @@ function renderVerdictDrawer() {
       body: JSON.stringify({
         winner: winnerRaw || null,
         summary,
-        ratings: detail.verdict.ratings ?? {},
+        ratings: Object.fromEntries(Object.entries(draft).filter(([, r]) => r && (r.label || r.notes?.trim()))),
       }),
     });
     setDrawer(null);
@@ -1802,7 +1902,7 @@ function bindRequestEvents() {
 function renderAll() {
   renderTopbar();
   if (state.view === "new") {
-    renderNewExperiment();
+    composer.render();
     return;
   }
   renderWorkspace();
@@ -1859,535 +1959,50 @@ async function ensureModels() {
   }
 }
 
-function openNewExperiment() {
+const composer = createComposer({
+  workspace: els.workspace,
+  fetchJson,
+  escapeHtml,
+  models: () => state.models,
+  loadModels: () => ensureModels(),
+  setTitle: (text) => {
+    els.topbarTitle.textContent = text;
+  },
+  onLaunched: async (id) => {
+    const casesResp = await fetchJson("/api/cases");
+    state.cases = casesResp.cases ?? [];
+    els.topbarCaseCount.textContent = String(state.cases.length);
+    await selectCase(id);
+  },
+});
+
+function enterComposer() {
   clearTimeout(state.pollTimer);
   state.view = "new";
-  if (!state.newExp) state.newExp = freshNewExperiment();
   setDrawer(null);
   const nextUrl = new URL(window.location.href);
   nextUrl.searchParams.delete("case");
   nextUrl.searchParams.set("new", "1");
   window.history.replaceState(null, "", nextUrl);
-  renderAll();
+  renderTopbar();
   ensureModels().then(() => {
-    if (state.view === "new") renderNewExperiment();
+    if (state.view === "new") composer.render();
   });
 }
 
-const ROLES = {
-  explorer: { id: "explorer", name: "Explorer", noun: "Explorer", placeholder: "What should each model find out?" },
-  "html-artifact-specialist": { id: "html-artifact-specialist", name: "HTML specialist", noun: "HTML specialist", placeholder: "What page should each model build? Name the sources to use." },
-};
-
-const THINKING_OPTIONS = ["", "off", "low", "medium", "high", "xhigh", "max"];
-
-function modelLabel(id) {
-  return state.models?.find((m) => m.id === id)?.display_name ?? id;
-}
-
-function providerOf(id) {
-  return state.models?.find((m) => m.id === id)?.provider ?? String(id).split(":")[0];
-}
-
-function newExpProblems(ne) {
-  const problems = [];
-  if (!ne.prompt.trim()) problems.push("Write the shared task.");
-  if (ne.runs.some((r) => !state.models?.some((m) => m.id === r.model))) problems.push("Pick a model for each configuration.");
-  const names = ne.runs.map((r) => r.name.trim().toLowerCase());
-  if (names.includes("") || new Set(names).size !== names.length) problems.push("Give each configuration a different name.");
-  if (ne.useSkill && ne.runs.some((r) => !r.instructions?.trim())) problems.push("Instructions cannot be empty.");
-  return problems;
-}
-
-function editAgain(detail) {
-  const ne = freshNewExperiment();
-  ne.role = detail.role;
-  ne.prompt = detail.prompt;
-  ne.title = detail.title;
-  ne.workspacePath = detail.workspace?.source_root ?? "";
-  ne.runs = detail.configurations.map((r, i) => ({ ...r, name: r.name ?? `Setup ${i + 1}`, thinking: r.thinking ?? "" }));
-  ne.repeats = detail.repeats ?? 1;
-  ne.skill = detail.html_skill;
-  ne.skillCase = detail.html_skill ? detail.id : undefined;
-  ne.useSkill = Boolean(ne.skill);
-  ne.blind = detail.runs.some((r) => r.alias);
-  state.newExp = ne;
-  openNewExperiment();
+function openNewExperiment() {
+  enterComposer();
+  composer.openStart();
   window.scrollTo(0, 0);
 }
 
-function skillLabel(ne, r) {
-  return ne.skill.body.trim() === r.instructions.trim() ? "Bundled wording" : "Edited wording";
+function editAgain(detail) {
+  enterComposer();
+  composer.openFromCase(detail);
+  window.scrollTo(0, 0);
 }
 
-function wordingChange(baseline, edited) {
-  const before = baseline.trim().split("\n");
-  const after = edited.trim().split("\n");
-  let start = 0;
-  while (start < before.length && before[start] === after[start]) start++;
-  while (before.length > start && after.length > start && before.at(-1) === after.at(-1)) {
-    before.pop(); after.pop();
-  }
-  const removed = before.slice(start).join("\n").trim();
-  const added = after.slice(start).join("\n").trim();
-  if (!removed && !added) return "";
-  return `<div class="wording-change">${removed ? `<del>${escapeHtml(removed)}</del>` : ""}${added ? `<ins>${escapeHtml(added)}</ins>` : ""}</div>`;
-}
-
-function configurationMarkup(ne, r, i, placeholder) {
-  const fixedEffort = state.models?.find((m) => m.id === r.model)?.reasoning === false;
-  return `<section class="config-row">
-    <div class="config-fields">
-      <label class="field-label">Name<input class="text-input" maxlength="60" data-config-name="${i}" value="${escapeHtml(r.name)}"></label>
-      <div class="field-label"><label for="pick-${i}">Model / account</label>
-        <div class="combo">
-          <input id="pick-${i}" type="text" class="text-input mono combo-input" data-run-model="${i}" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="combo-list-${i}" aria-label="Model for run ${i + 1}" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(r.model)}" autocomplete="off" spellcheck="false" ${state.models?.length ? "" : "disabled"} />
-          <ul class="combo-list hidden" id="combo-list-${i}" role="listbox"></ul>
-        </div>
-      </div>
-      <label class="field-label">Reasoning
-        <select class="select-input" data-run-thinking="${i}" ${fixedEffort ? "disabled" : ""}>
-          ${(fixedEffort ? ["off"] : THINKING_OPTIONS).map((t) => `<option value="${t}" ${t === r.thinking ? "selected" : ""}>${t || "Role default"}</option>`).join("")}
-        </select>
-      </label>
-      <div class="config-actions"><button type="button" class="btn btn-sm" data-duplicate="${i}" ${ne.runs.length >= 4 ? "disabled" : ""}>Duplicate</button>
-        <button type="button" class="icon-btn" data-run-remove="${i}" aria-label="Remove configuration ${i + 1}" ${ne.runs.length <= 1 ? "disabled" : ""}>&times;</button></div>
-    </div>
-    ${ne.useSkill ? `<details class="skill-editor" ${r.expanded ? "open" : ""}>
-      <summary>Edit instructions <span class="skill-status">${skillLabel(ne, r)}</span></summary>
-      <textarea class="textarea-input mono" maxlength="100000" data-instructions="${i}" spellcheck="false" aria-label="Instructions for configuration ${i + 1}">${escapeHtml(r.instructions)}</textarea>
-      <button class="btn btn-sm" type="button" data-reset-skill="${i}">Restore baseline</button>
-    </details>` : ""}
-  </section>`;
-}
-
-function renderNewExperiment() {
-  const ne = state.newExp;
-  if (ne.step === "review") {
-    renderNewExperimentReview();
-    return;
-  }
-  const models = state.models ?? [];
-  const modelPlaceholder = models.length
-    ? "Choose model (type to filter)"
-    : state.modelsError
-      ? "Models unavailable"
-      : "Loading models...";
-
-  const rootHtml = ne.rootError ? `<div class="scan-line pane-error">${escapeHtml(ne.rootError)}</div>` : "";
-
-  const problems = newExpProblems(ne);
-  const isHtml = ne.role === "html-artifact-specialist";
-
-  els.workspace.innerHTML = `
-    <section class="form-card">
-      <div class="config-head">
-        <h2>Shared task</h2>
-        <div class="segmented role-picker" id="ne-role" role="radiogroup" aria-label="Role">
-          ${Object.values(ROLES).map((r) => `<button type="button" role="radio" aria-checked="${ne.role === r.id}" data-role-pick="${r.id}" class="${ne.role === r.id ? "active" : ""}">${r.name}</button>`).join("")}
-        </div>
-      </div>
-
-      <label class="field-label">Title (optional)
-        <input class="text-input" id="ne-title" maxlength="80" placeholder="Use the first line of the task" value="${escapeHtml(ne.title)}">
-      </label>
-      <label class="field-label">
-        Task and sources
-        <textarea class="textarea-input prompt-input" id="ne-prompt" placeholder="${escapeHtml(ROLES[ne.role].placeholder)}">${escapeHtml(ne.prompt)}</textarea>
-      </label>
-
-      ${ne.useSkill ? `<div class="variant-note">Each run starts in its own folder. Use absolute source paths in the task. The role and tools stay the same.</div>` : `<label class="field-label">
-        Root folder (optional)
-        <div class="inline-row">
-          <input type="text" class="text-input mono" id="ne-workspace" placeholder="~/path/to/project  (blank = empty folder)" value="${escapeHtml(ne.workspacePath)}" autocomplete="off" />
-          <button type="button" class="btn" id="ne-open-btn" title="Choose a folder in Finder. Fills the path only." ${ne.picking ? "disabled" : ""}>${ne.picking ? "Choosing..." : "Open..."}</button>
-        </div>
-      </label>`}
-      ${rootHtml}
-
-      <div>
-        <div class="config-head"><h2>Configurations</h2>
-          ${isHtml ? `<button type="button" id="ne-skill" class="btn btn-sm">${ne.useSkill ? "Use live instructions" : "Compare instructions"}</button>` : ""}
-        </div>
-        ${ne.useSkill ? `<p class="muted">Editing private copies of <span class="mono">html-artifacts</span>. ${ne.skillCase ? "Reusing the saved skill and references with the installed role." : "References stay fixed. Duplicate a setup to change just one thing."}</p>` : ""}
-        ${ne.runs.map((r, i) => configurationMarkup(ne, r, i, modelPlaceholder)).join("")}
-        <div class="inline-row runs-footer">
-          <button type="button" class="btn btn-sm" id="ne-add-run" ${ne.runs.length >= 4 ? "disabled" : ""}>+ Add setup</button>
-          <span class="repeats-label">Runs per setup</span>
-          <div class="segmented" id="ne-repeats" role="radiogroup" aria-label="Runs per setup">
-            ${[1, 2, 3, 4].map((n) => `<button type="button" role="radio" aria-checked="${ne.repeats === n}" data-repeats="${n}" class="${ne.repeats === n ? "active" : ""}">${n}</button>`).join("")}
-          </div>
-        </div>
-        ${state.modelsError ? `<div class="pane-error">${escapeHtml(state.modelsError)}</div>` : ""}
-      </div>
-
-      <div class="form-actions">
-        <span class="muted">${escapeHtml(problems[0] ?? "")}</span>
-        <button type="button" class="btn btn-primary" id="ne-review-btn" ${problems.length ? "disabled" : ""}>Review</button>
-      </div>
-    </section>
-  `;
-
-  const rerenderKeepFocus = (id) => {
-    const el = document.getElementById(id);
-    const pos = el?.selectionStart;
-    renderNewExperiment();
-    const next = document.getElementById(id);
-    if (next) {
-      next.focus();
-      if (typeof pos === "number") next.setSelectionRange(pos, pos);
-    }
-  };
-
-  const validate = () => {
-    const now = newExpProblems(ne);
-    els.workspace.querySelector(".form-actions .muted").textContent = now[0] ?? "";
-    document.getElementById("ne-review-btn").disabled = now.length > 0;
-  };
-  document.getElementById("ne-title").oninput = (e) => { ne.title = e.target.value; };
-  document.getElementById("ne-prompt").addEventListener("input", (e) => {
-    ne.prompt = e.currentTarget.value;
-    validate();
-  });
-  document.getElementById("ne-workspace")?.addEventListener("input", (e) => {
-    ne.workspacePath = e.currentTarget.value;
-    ne.checkedRoot = null;
-    if (ne.rootError) {
-      ne.rootError = null;
-      rerenderKeepFocus("ne-workspace");
-    }
-  });
-  els.workspace.querySelectorAll("[data-run-model]").forEach((input) => bindModelCombo(input, ne));
-  document.getElementById("ne-open-btn")?.addEventListener("click", async () => {
-    if (ne.picking) return;
-    ne.picking = true;
-    renderNewExperiment();
-    try {
-      const res = await fetchJson("/api/workspace/pick", {
-        method: "POST",
-        body: JSON.stringify({ current: ne.workspacePath }),
-      });
-      if (typeof res.path === "string" && res.path) {
-        ne.workspacePath = res.path;
-        ne.checkedRoot = null;
-        ne.rootError = null;
-      }
-    } catch (err) {
-      ne.rootError = err instanceof Error ? err.message : String(err);
-    }
-    ne.picking = false;
-    renderNewExperiment();
-    document.getElementById("ne-prompt")?.focus();
-  });
-  els.workspace.querySelectorAll("[data-run-thinking]").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      ne.runs[Number(sel.getAttribute("data-run-thinking"))].thinking = sel.value;
-    });
-  });
-  document.getElementById("ne-skill")?.addEventListener("click", async (e) => {
-    ne.rootError = null;
-    if (ne.useSkill) ne.useSkill = false;
-    else if (ne.workspacePath.trim()) ne.rootError = "Clear the root folder to compare instructions. Name shared files by absolute path in the task.";
-    else {
-      e.currentTarget.disabled = true;
-      try {
-        ne.skill ??= await fetchJson("/api/html-skill");
-        if (state.newExp !== ne || state.view !== "new" || ne.role !== "html-artifact-specialist" || ne.workspacePath.trim()) return;
-        ne.useSkill = true;
-        for (const r of ne.runs) r.instructions ??= ne.skill.body;
-      } catch (err) { ne.rootError = err.message; }
-    }
-    renderNewExperiment();
-  });
-  const newName = () => [1, 2, 3, 4].map((i) => `Variant ${i}`).find((s) => !ne.runs.some((r) => r.name.trim().toLowerCase() === s.toLowerCase()));
-  els.workspace.querySelectorAll("[data-config-name]").forEach((el) => {
-    el.oninput = () => { ne.runs[el.dataset.configName].name = el.value; validate(); };
-  });
-  els.workspace.querySelectorAll("[data-duplicate]").forEach((btn) => {
-    btn.onclick = () => {
-      ne.runs.push({ ...ne.runs[btn.dataset.duplicate], name: newName(), expanded: ne.useSkill });
-      renderNewExperiment();
-      els.workspace.querySelectorAll("[data-config-name]")[ne.runs.length - 1].select();
-    };
-  });
-  els.workspace.querySelectorAll("[data-instructions]").forEach((el) => {
-    const run = ne.runs[el.dataset.instructions];
-    const editor = el.closest("details");
-    editor.ontoggle = () => { run.expanded = editor.open; };
-    el.oninput = () => {
-      run.instructions = el.value;
-      editor.querySelector(".skill-status").textContent = skillLabel(ne, run);
-      validate();
-    };
-    editor.querySelector("[data-reset-skill]").onclick = () => { el.value = ne.skill.body; el.oninput(); };
-  });
-  els.workspace.querySelectorAll("[data-run-remove]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      ne.runs.splice(Number(btn.getAttribute("data-run-remove")), 1);
-      renderNewExperiment();
-    });
-  });
-  document.getElementById("ne-role").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-role-pick]");
-    if (!btn || !ROLES[btn.getAttribute("data-role-pick")]) return;
-    ne.role = btn.getAttribute("data-role-pick");
-    ne.rootError = null;
-    if (ne.role === "explorer") ne.useSkill = false;
-    renderNewExperiment();
-  });
-  document.getElementById("ne-repeats").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-repeats]");
-    if (!btn) return;
-    ne.repeats = Number(btn.getAttribute("data-repeats"));
-    renderNewExperiment();
-  });
-  document.getElementById("ne-add-run").addEventListener("click", () => {
-    ne.runs.push({ name: newName(), model: "", thinking: "", instructions: ne.skill?.body });
-    renderNewExperiment();
-  });
-  document.getElementById("ne-review-btn").addEventListener("click", async () => {
-    const input = ne.workspacePath.trim();
-    ne.checkedRoot = null;
-    ne.rootError = null;
-    try {
-      const res = await fetchJson("/api/workspace/check", { method: "POST", body: JSON.stringify({ path: input, role: ne.role }) });
-      ne.checkedRoot = res.root;
-    } catch (err) {
-      ne.rootError = err instanceof Error ? err.message : String(err);
-      renderNewExperiment();
-      return;
-    }
-    ne.step = "review";
-    ne.confirmed = false;
-    ne.launchError = null;
-    renderNewExperiment();
-    window.scrollTo(0, 0);
-  });
-}
-
-// Matches every typed word against the model id, display name, and provider.
-function filterModels(query) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const models = state.models ?? [];
-  if (!words.length) return models;
-  return models.filter((m) => {
-    const hay = `${m.id} ${m.display_name} ${m.provider}`.toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
-}
-
-// Type-to-filter model picker. Only a model from the catalog can be chosen;
-// leaving the field restores the run's current model.
-function bindModelCombo(input, ne) {
-  const index = Number(input.getAttribute("data-run-model"));
-  const list = document.getElementById(`combo-list-${index}`);
-  let matches = [];
-  let active = 0;
-
-  const close = () => {
-    list.classList.add("hidden");
-    input.setAttribute("aria-expanded", "false");
-    input.removeAttribute("aria-activedescendant");
-  };
-  const draw = () => {
-    if (!matches.length) {
-      list.innerHTML = `<li class="combo-empty" role="option" aria-disabled="true">No models match</li>`;
-    } else {
-      list.innerHTML = matches
-        .map(
-          (m, k) =>
-            `<li role="option" id="combo-${index}-${k}" data-model="${escapeHtml(m.id)}" class="${k === active ? "active" : ""}" aria-selected="${m.id === ne.runs[index].model}"><span class="mono">${escapeHtml(m.id)}</span> <span class="muted">${escapeHtml(m.display_name)}</span></li>`,
-        )
-        .join("");
-      input.setAttribute("aria-activedescendant", `combo-${index}-${active}`);
-      list.querySelector("li.active")?.scrollIntoView({ block: "nearest" });
-    }
-    list.classList.remove("hidden");
-    input.setAttribute("aria-expanded", "true");
-  };
-  const refilter = (query) => {
-    matches = filterModels(query);
-    const current = matches.findIndex((m) => m.id === ne.runs[index].model);
-    active = current >= 0 && query === ne.runs[index].model ? current : 0;
-    draw();
-  };
-  const choose = (id) => {
-    if (!(state.models ?? []).some((m) => m.id === id)) return;
-    ne.runs[index].model = id;
-    if (state.models.find((m) => m.id === id)?.reasoning === false) ne.runs[index].thinking = "off";
-    close();
-    renderNewExperiment();
-  };
-
-  input.addEventListener("focus", () => {
-    input.select();
-    refilter("");
-  });
-  input.addEventListener("input", () => refilter(input.value));
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (list.classList.contains("hidden")) refilter(input.value);
-      if (!matches.length) return;
-      active = (active + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length;
-      draw();
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      if (matches[active] && !list.classList.contains("hidden")) choose(matches[active].id);
-    } else if (e.key === "Escape") {
-      input.value = ne.runs[index].model;
-      close();
-      input.blur();
-    }
-  });
-  input.addEventListener("blur", () => {
-    input.value = ne.runs[index].model;
-    close();
-  });
-  // mousedown keeps focus in the input until the choice is made.
-  list.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    const li = e.target.closest("li[data-model]");
-    if (li) choose(li.getAttribute("data-model"));
-  });
-}
-
-function renderNewExperimentReview() {
-  const ne = state.newExp;
-  const runs = ne.runs.filter((r) => r.model);
-  const root = ne.checkedRoot;
-  const providers = [...new Set(runs.map((r) => providerOf(r.model)))];
-  const casesDir = "~/.zdx-eval/cases";
-
-  const providerList = providers.join(", ");
-  const untraced = runs.some((r) => providerOf(r.model) === "google-antigravity");
-  const promptLine = ne.prompt.trim().split("\n")[0];
-  const role = ROLES[ne.role];
-  const isHtml = ne.role === "html-artifact-specialist";
-  const total = runs.length * ne.repeats;
-  const blindAvailable = isHtml && runs.length > 1;
-  const factors = [
-    ["model or account", runs.map((r) => r.model)],
-    ["reasoning", runs.map((r) => r.thinking)],
-    ["instructions", runs.map((r) => ne.useSkill ? r.instructions.trim() : null)],
-  ].filter(([, values]) => new Set(values).size > 1).map(([label]) => label);
-  const folder = root ?? (ne.useSkill ? "<run>/root" : "<case>/empty-root");
-
-  els.workspace.innerHTML = `
-    <section class="form-card review-card">
-      <div class="review-head">
-        <h2 class="review-title">${
-          ne.repeats > 1
-            ? `${runs.length} setups × ${ne.repeats} runs = ${total} ${role.noun} runs`
-            : `${runs.length} ${role.noun} run${runs.length > 1 ? "s" : ""}`
-        }</h2>
-        <span class="review-folder mono">${escapeHtml(folder.replace(/^\/Users\/[^/]+/, "~"))}</span>
-      </div>
-      <details class="review-details"><summary>${escapeHtml(promptLine)}</summary><pre class="prompt-pre">${escapeHtml(ne.prompt)}</pre></details>
-      ${runs.length > 1 ? `<div class="variant-note">${factors.length ? `Varied: ${factors.join(", ")}.` : "Identical settings. Only the names differ."} ${factors.length > 1 ? "This comparison cannot isolate a single cause." : ""}</div>` : ""}
-      <ul class="review-runs">
-        ${runs
-          .map(
-            (r) =>
-              `<li><strong>${escapeHtml(r.name)}</strong><span class="mono">${escapeHtml(r.model)}</span><span class="muted">${escapeHtml(r.thinking || "Role default")}</span>
-              ${ne.useSkill ? `<details class="review-details"><summary>${skillLabel(ne, r)}</summary><pre class="prompt-pre">${escapeHtml(r.instructions.trim())}</pre></details>${wordingChange(ne.skill.body, r.instructions)}` : ""}</li>`,
-          )
-          .join("")}
-      </ul>
-      <p>Eval checks the built-in role${isHtml ? " and chosen HTML instructions" : ""} before sending. If an override takes precedence, the trial stops.</p>
-
-      ${blindAvailable ? `<label class="check-row"><input type="checkbox" id="ne-blind" ${ne.blind ? "checked" : ""}><span>Blind review <span class="muted">Shuffle previews and hide setup names and measurements until reveal.</span></span></label>` : ""}
-      <label class="check-row">
-        <input type="checkbox" id="ne-capture" ${ne.capture ? "checked" : ""} />
-        <span>Save requests locally <span class="muted">Optional. May store private file contents. ${ne.useSkill ? "Needed to verify instructions in outgoing requests." : "Shows outgoing settings when available."}</span>${untraced ? ` <span class="warn">Not available for google-antigravity.</span>` : ""}</span>
-      </label>
-
-      <label class="check-row confirm-row">
-        <input type="checkbox" id="ne-confirm" ${ne.confirmed ? "checked" : ""} />
-        <span>${
-          isHtml
-            ? `Send the task, role instructions and tool results to ${escapeHtml(providerList)}. The HTML specialist can read and change files outside the starting folder.`
-            : `Send the task, role instructions and tool results to ${escapeHtml(providerList)}. Explorer can read outside the starting folder.`
-        }</span>
-      </label>
-
-      <p class="local-note">Native roles are not sandboxed. Shell, web, media and helper tools can contact other services and share inputs with them. Providers may charge for these calls. Eval keeps separate local histories.</p>
-      <details class="review-details">
-        <summary>Details</summary>
-        <ul class="review-notes">
-          ${
-            isHtml
-              ? `<li>Command: <span class="mono">zdx --thread zbench-&lt;case&gt;-&lt;run&gt; --root ${escapeHtml(folder)} exec --subagent html-artifact-specialist -m &lt;model&gt;</span>. Each trial has its own thread and artifact folder.</li>
-          <li>Tools: read, write, edit, glob, grep, bash, memory and thread search, web search and fetch, ask_media. Its prompt limits writes to its artifact folder; the root is not a sandbox.</li>
-          <li>Sent: project instructions, safety rules, the specialist’s design and diagram guidance, ${ne.useSkill ? "a private copy of the html-artifacts skill for each run" : "the installed html-artifacts skill"}, your task and tool results.</li>
-          <li>Output: HTML files the run leaves in its artifact folder are copied into the case and shown in an isolated preview (no scripts, no network). The text reply is kept separately. The judge does not score pages.</li>`
-              : `<li>Command: <span class="mono">zdx --no-thread --root ${escapeHtml(root ?? "<case>/empty-root")} exec --subagent explorer -m &lt;model&gt;</span>. Same role, prompt, and tools as a normal Explorer call; not saved as a ZDX thread.</li>
-          <li>Tools: read, grep, glob, bash, web search and fetch, ZDX thread history. The folder is where Explorer starts, not a sandbox.</li>
-          <li>Sent: the Explorer role prompt (no AGENTS.md, memory, or environment block)${providers.some((p) => p.startsWith("claude-cli")) ? " plus claude-cli's Claude Code line" : ""}, your prompt, and every tool result.</li>`
-          }
-          ${total > 1 ? `<li>Fresh calls, no earlier answer passed in. Providers may share caches. Runs for one model are sequential. Different models can overlap.</li>` : ""}
-          <li>Measured: elapsed time, tokens when reported, tool calls, files opened with the read tool (bash, grep, and glob output is not counted). Saved to <span class="mono">${escapeHtml(casesDir)}/&lt;id&gt;/</span>.</li>
-          <li>Saved requests: each request body ZDX sends (system prompt, messages, tool results, tool list), kept owner-only in <span class="mono">&lt;case&gt;/runs/&lt;run&gt;/trace</span>. Response streams are deleted after the run. You can remove the capture later and keep the results.</li>
-        </ul>
-      </details>
-
-      ${ne.launchError ? `<div class="pane-error">${escapeHtml(ne.launchError)}</div>` : ""}
-
-      <div class="form-actions">
-        <button type="button" class="btn" id="ne-back-btn">Back</button>
-        <button type="button" class="btn btn-primary" id="ne-launch-btn" ${ne.confirmed && !ne.launching ? "" : "disabled"}>
-          ${ne.launching ? "Launching..." : `Launch ${total} run${total > 1 ? "s" : ""}`}
-        </button>
-      </div>
-    </section>
-  `;
-
-  document.getElementById("ne-back-btn").addEventListener("click", () => {
-    ne.step = "edit";
-    renderNewExperiment();
-  });
-  document.getElementById("ne-blind")?.addEventListener("change", (e) => { ne.blind = e.target.checked; });
-  document.getElementById("ne-capture").addEventListener("change", (e) => {
-    ne.capture = e.currentTarget.checked;
-  });
-  document.getElementById("ne-confirm").addEventListener("change", (e) => {
-    ne.confirmed = e.currentTarget.checked;
-    renderNewExperiment();
-  });
-  document.getElementById("ne-launch-btn").addEventListener("click", async () => {
-    if (!ne.confirmed || ne.launching) return;
-    ne.launching = true;
-    ne.launchError = null;
-    renderNewExperiment();
-    try {
-      const created = await fetchJson("/api/experiments", {
-        method: "POST",
-        body: JSON.stringify({
-          title: ne.title,
-          prompt: ne.prompt,
-          root: root ?? null,
-          capture_requests: ne.capture === true,
-          repeats: ne.repeats,
-          role: ne.role,
-          blind: blindAvailable && ne.blind,
-          skill_hash: ne.useSkill ? ne.skill.hash : undefined,
-          skill_case: ne.useSkill ? ne.skillCase : undefined,
-          runs: runs.map((r) => ({ name: r.name, model: r.model, thinking: r.thinking, instructions: ne.useSkill ? r.instructions : undefined })),
-          confirm: true,
-        }),
-      });
-      state.newExp = null;
-      const casesResp = await fetchJson("/api/cases");
-      state.cases = casesResp.cases ?? [];
-      els.topbarCaseCount.textContent = String(state.cases.length);
-      await selectCase(created.id);
-    } catch (err) {
-      ne.launching = false;
-      ne.launchError = err instanceof Error ? err.message : String(err);
-      renderNewExperiment();
-    }
-  });
-}
+const THINKING_OPTIONS = ["", "off", "low", "medium", "high", "xhigh", "max"];
 
 function applySynchronizedViewportScale() {
   const stages = Array.from(document.querySelectorAll("[data-stage-pane]"));

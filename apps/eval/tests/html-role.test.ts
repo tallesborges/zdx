@@ -9,6 +9,7 @@ import { ExperimentService, type ModelCatalog } from "../src/runner";
 import { createServer } from "../src/server";
 import { parseModelSpec } from "../src/schema";
 import { buildCallView, requestEvidence } from "../src/trace";
+import { fakeCompletionResolve, fakeResolve, launch } from "./fakes";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -36,6 +37,7 @@ function htmlBackend(zdxHome: string, write: (model: string, dir: string) => Pro
     id: "html-fake",
     env: { ...process.env, ZDX_HOME: zdxHome },
     calls,
+    resolve: fakeResolve,
     async run(req) {
       calls.push({ ...req });
       const dir = path.join(req.runDir, "runtime", "artifacts", "threads", req.threadId!);
@@ -65,10 +67,10 @@ describe("html-artifact-specialist role", () => {
       role: "html-artifact-specialist", root: null, prompt: "Describe the timetable.", repeats: 2, confirm: true, skill_hash: hash,
       runs: [body, "Show a timeline."].map((instructions, i) => ({ name: `Setup ${i}`, instructions, model: "provider-a:model-alpha", thinking: "medium" })),
     };
-    await expect(service.create({ ...input, root: await tmp("zb-project-") })).rejects.toThrow(/no root/);
-    await expect(service.create({ ...input, role: "explorer" })).rejects.toThrow(/HTML specialist/);
-    await expect(service.create({ ...input, runs: [input.runs[0], input.runs[0]] })).rejects.toThrow(/distinct/);
-    const { id } = await service.create(input);
+    await expect(launch(service, { ...input, root: await tmp("zb-project-") })).rejects.toThrow(/no root/);
+    await expect(launch(service, { ...input, role: "explorer" })).rejects.toThrow(/HTML specialist/);
+    await expect(launch(service, { ...input, runs: [input.runs[0], input.runs[0]] })).rejects.toThrow(/distinct/);
+    const { id } = await launch(service, input);
     await service.waitIdle(id);
     expect(new Set(backend.calls.map((c) => c.root)).size).toBe(4);
     for (const [index, call] of backend.calls.entries()) {
@@ -86,8 +88,8 @@ describe("html-artifact-specialist role", () => {
     expect(record.configurations).toEqual(input.runs);
     expect(record.runs[0].settings.instructions).not.toBe(record.runs[2].settings.instructions);
     await fs.writeFile(path.join(dir, "references/charts.md"), "new");
-    await expect(service.create(input)).rejects.toThrow(/changed/);
-    const replay = await service.create({ ...input, repeats: 1, skill_case: id });
+    await expect(launch(service, input)).rejects.toThrow(/changed/);
+    const replay = await launch(service, { ...input, repeats: 1, skill_case: id });
     await service.waitIdle(replay.id);
     expect(replay.id).not.toBe(id);
     expect((await service.htmlSkill(replay.id)).charts).toBe("charts");
@@ -120,7 +122,7 @@ describe("html-artifact-specialist role", () => {
       await fs.writeFile(path.join(dir, "private-name.html"), "<p>Preview</p>");
     });
     const experiments = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await experiments.create({ role: "html-artifact-specialist", root: null, prompt: "Build a page.",
+    const { id } = await launch(experiments, { role: "html-artifact-specialist", root: null, prompt: "Build a page.",
       blind: true, repeats: 2, confirm: true, runs: (await catalog.list()).map((m) => ({ model: m.id, name: m.display_name })) });
     await experiments.waitIdle(id);
     const server = createServer({ dataDir, port: 0, token: "token", experiments });
@@ -169,7 +171,7 @@ describe("html-artifact-specialist role", () => {
       await fs.writeFile(path.join(dir, "page.html"), `<!doctype html><h1>${model}</h1>`);
     });
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({
+    const { id } = await launch(service, {
       prompt: "Make a page.",
       root: null,
       role: "html-artifact-specialist",
@@ -230,12 +232,12 @@ describe("html-artifact-specialist role", () => {
     const zdxHome = await tmp("zb-zdxhome-");
     const backend = htmlBackend(zdxHome, async () => undefined);
     const service = new ExperimentService({ dataDir, backend, catalog });
-    await expect(service.create({ prompt: "p", root: null, role: "oracle", runs: [{ model: "provider-a:model-alpha" }], confirm: true })).rejects.toThrow(/Unsupported role/);
-    const { id } = await service.create({ prompt: "p", root: null, role: "html-artifact-specialist", runs: [{ model: "provider-a:model-alpha" }], confirm: true });
+    await expect(launch(service, { prompt: "p", root: null, role: "reviewer", runs: [{ model: "provider-a:model-alpha" }], confirm: true })).rejects.toThrow(/Unsupported role/);
+    const { id } = await launch(service, { prompt: "p", root: null, role: "html-artifact-specialist", runs: [{ model: "provider-a:model-alpha" }], confirm: true });
     await service.waitIdle(id);
     const json = JSON.parse(await fs.readFile(path.join(dataDir, "cases", id, "case.json"), "utf8"));
     expect(json.runs[0].artifact.status).toBe("no-folder");
-    const judge = new JudgeService({ dataDir, backend: { id: "x", complete: async () => ({ text: "", tokensIn: 0, tokensOut: 0, durationMs: 0 }) }, catalog });
+    const judge = new JudgeService({ dataDir, backend: { id: "x", resolve: fakeCompletionResolve, complete: async () => ({ text: "", tokensIn: 0, tokensOut: 0, durationMs: 0 }) }, catalog });
     await expect(judge.preview(id, { metric_id: "fit", model: "provider-a:model-alpha" })).rejects.toThrow(/rendered pages/);
   });
 

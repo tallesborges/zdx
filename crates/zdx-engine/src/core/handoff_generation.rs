@@ -162,8 +162,24 @@ pub fn seed_title_text(message: &str) -> &str {
 
 /// Builds the prompt for handoff generation.
 fn build_handoff_prompt(thread_content: &str, next_message: &str, capabilities: &str) -> String {
-    crate::assets::bundled()
-        .handoff_prompt_template
+    render_handoff_prompt(
+        crate::assets::bundled().handoff_prompt_template,
+        thread_content,
+        next_message,
+        capabilities,
+    )
+}
+
+/// The handoff helper input from `template`. Production passes the bundled
+/// template; Eval passes the same or an edited copy.
+#[must_use]
+pub fn render_handoff_prompt(
+    template: &str,
+    thread_content: &str,
+    next_message: &str,
+    capabilities: &str,
+) -> String {
+    template
         .replace("{{CAPABILITIES}}", capabilities)
         .replace("{{THREAD_CONTENT}}", thread_content)
         .replace("{{NEXT_MESSAGE}}", next_message)

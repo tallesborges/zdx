@@ -397,7 +397,7 @@ fn thread_lock_path(path: &Path) -> PathBuf {
 }
 
 /// Reads thread events from a file path, with backward compatibility.
-fn read_thread_events(path: &PathBuf) -> Result<Vec<ThreadEvent>> {
+pub(crate) fn read_thread_events(path: &PathBuf) -> Result<Vec<ThreadEvent>> {
     if !path.exists() {
         return Ok(Vec::new());
     }

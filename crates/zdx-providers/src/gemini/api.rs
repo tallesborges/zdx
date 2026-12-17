@@ -126,6 +126,11 @@ pub struct GenerateImageResponse {
 }
 
 impl GeminiClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     pub fn new(config: GeminiConfig) -> Self {
         Self {
             config,

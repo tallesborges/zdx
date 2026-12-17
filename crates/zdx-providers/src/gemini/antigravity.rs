@@ -78,6 +78,11 @@ pub struct AntigravityClient {
 }
 
 impl AntigravityClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        API_ENDPOINT.to_string()
+    }
+
     pub fn new(config: AntigravityConfig) -> Self {
         Self {
             config,

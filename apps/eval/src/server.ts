@@ -16,6 +16,8 @@ import {
 import { NativeExplorerBackend } from "./explorer";
 import { type ExperimentInput, ExperimentService, ZdxModelCatalog } from "./runner";
 import { readTraceCall, readTraceSummary, runTraceDir } from "./trace";
+import { type ThreadInfo, buildImportedTask, previewThread } from "./importer";
+import { normalizeTask } from "./task";
 import { WorkspaceError } from "./workspace";
 
 export const APP_CSP = [
@@ -91,7 +93,7 @@ export function guardRequest(req: Request, port: number, token: string): Respons
   return null;
 }
 
-const PUBLIC_FILES = new Set(["/", "/app.js", "/markdown.js", "/styles.css"]);
+const PUBLIC_FILES = new Set(["/", "/app.js", "/compose.js", "/markdown.js", "/styles.css"]);
 
 const STATIC_MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -144,6 +146,104 @@ export function createServer(options: ServerOptions) {
   const folderPicker = options.folderPicker ?? new MacFolderPicker();
   let pickerOpen = false;
 
+  // Starting points: production settings, explicit thread imports, saved
+  // setups, and the frozen input of a case for a rerun. All private.
+  async function newRoutes(req: Request, pathname: string): Promise<Response | null> {
+    const body = async () => {
+      const value = await req.json().catch(() => null);
+      if (!value || typeof value !== "object") throw new WorkspaceError("Invalid JSON body");
+      return value as Record<string, unknown>;
+    };
+    try {
+      if (pathname === "/api/baseline" && req.method === "GET") {
+        return jsonResponse(await experiments.preparer.ask({ op: "baseline" }));
+      }
+      if (pathname === "/api/prepare/role" && req.method === "POST") {
+        const input = await body();
+        const name = String(input.name ?? "");
+        if (!["explorer", "oracle", "html-artifact-specialist", "orchestrator"].includes(name)) throw new WorkspaceError("Unknown role.");
+        const scratch = path.join(options.dataDir, "empty-root");
+        await fs.mkdir(scratch, { recursive: true, mode: 0o700 });
+        return jsonResponse(await experiments.preparer.ask({
+          op: "role", name, ...(name === "orchestrator" ? { surface: input.surface === "exec" ? "exec" : "telegram" } : { root: scratch }),
+        }));
+      }
+      if (pathname === "/api/import/inspect" && req.method === "POST") {
+        const input = await body();
+        const info = await experiments.preparer.ask<ThreadInfo>({ op: "thread", thread_id: String(input.thread_id ?? "").trim() });
+        return jsonResponse(previewThread(info));
+      }
+      if (pathname === "/api/import" && req.method === "POST") {
+        const input = await body();
+        if (input.confirm !== true) throw new WorkspaceError("Importing needs explicit confirmation.");
+        const info = await experiments.preparer.ask<ThreadInfo>({ op: "thread", thread_id: String(input.thread_id ?? "").trim() });
+        const { task, title } = await buildImportedTask(experiments.preparer, info, {
+          use: String(input.use ?? "") as Parameters<typeof buildImportedTask>[2]["use"],
+          goal: typeof input.goal === "string" ? input.goal : undefined,
+          message_index: typeof input.message_index === "number" ? input.message_index : undefined,
+        });
+        const baseline = task.baseline;
+        const setup = await experiments.setups.save({
+          title,
+          task: task as unknown as Record<string, unknown>,
+          source_task: task as unknown as Record<string, unknown>,
+          configurations: [{ name: "Current ZDX setting", model: baseline?.model ?? "", thinking: baseline?.thinking ?? "" }],
+        });
+        return jsonResponse({ setup }, 201);
+      }
+      if (pathname === "/api/setups" && req.method === "GET") {
+        return jsonResponse({ setups: await experiments.setups.list() });
+      }
+      if (pathname === "/api/setups" && req.method === "POST") {
+        const input = await body();
+        const tools = await experiments.knownTools();
+        const task = normalizeTask(input.task, tools);
+        const id = typeof input.id === "string" ? input.id : undefined;
+        // The label and provenance of a replay come from the import Eval
+        // saved (or the case it reruns), never from the browser.
+        await experiments.provenance(task, id, tools);
+        const configurations = (Array.isArray(input.configurations) ? input.configurations : []).slice(0, 4).map((c) => {
+          const v = (c ?? {}) as Record<string, unknown>;
+          const out: Record<string, unknown> = {
+            name: String(v.name ?? "").slice(0, 60), model: String(v.model ?? "").slice(0, 200), thinking: String(v.thinking ?? "").slice(0, 10),
+          };
+          for (const key of ["system", "template", "instructions"]) if (typeof v[key] === "string") out[key] = (v[key] as string).slice(0, 400_000);
+          return out;
+        });
+        // HTML instruction mode and the baseline it was written against.
+        const html = input.html && typeof input.html === "object" ? input.html as Record<string, unknown> : null;
+        const setup = await experiments.setups.save({
+          id, title: String(input.title ?? ""), task: task as unknown as Record<string, unknown>, configurations,
+          root: typeof input.root === "string" ? input.root.slice(0, 4096) : null,
+          repeats: Number.isInteger(input.repeats) ? Math.min(4, Math.max(1, Number(input.repeats))) : 1,
+          blind: input.blind === true,
+          include_original: input.include_original !== false,
+          html: html && typeof html.skill_hash === "string" && /^[a-f0-9]{64}$/.test(html.skill_hash)
+            ? { skill_hash: html.skill_hash, ...(typeof html.skill_case === "string" && /^[a-f0-9]{32}$/.test(html.skill_case) ? { skill_case: html.skill_case } : {}) }
+            : null,
+        });
+        return jsonResponse({ setup }, id ? 200 : 201);
+      }
+      const setupMatch = pathname.match(/^\/api\/setups\/([a-f0-9]{32})$/);
+      if (setupMatch && req.method === "GET") return jsonResponse({ setup: await experiments.setups.read(setupMatch[1]) });
+      if (setupMatch && req.method === "DELETE") {
+        await experiments.setups.remove(setupMatch[1]);
+        return jsonResponse({ removed: true });
+      }
+      const inputMatch = pathname.match(/^\/api\/cases\/([a-f0-9]{32})\/input$/);
+      if (inputMatch && req.method === "GET") {
+        const record = await loadCase(options.dataDir, inputMatch[1]);
+        if (!record || record.detail.blind) return jsonResponse({ error: "Not available." }, 404);
+        const read = (name: string) => fs.readFile(path.join(record.caseDir, "input", name), "utf8").then(JSON.parse).catch(() => null);
+        return jsonResponse({ task: await read("task.json"), variants: await read("variants.json") });
+      }
+    } catch (err) {
+      if (err instanceof WorkspaceError) return jsonResponse({ error: err.message }, err.status);
+      throw err;
+    }
+    return null;
+  }
+
   const listener = Bun.serve({
     development: false,
     hostname: "127.0.0.1",
@@ -163,6 +263,8 @@ export function createServer(options: ServerOptions) {
       if (!(await ready)) return textResponse("Private store recovery failed. Stop Eval and check permissions.", 503);
 
       try {
+        const routed = await newRoutes(req, pathname);
+        if (routed) return routed;
         if (pathname === "/api/html-skill" && req.method === "GET") {
           try {
             const { body, hash } = await experiments.htmlSkill();
@@ -204,6 +306,17 @@ export function createServer(options: ServerOptions) {
           try {
             const root = body.path.trim() ? await experiments.checkRoot(body.path) : null;
             return jsonResponse({ root });
+          } catch (err) {
+            if (err instanceof WorkspaceError) return jsonResponse({ error: err.message }, err.status);
+            throw err;
+          }
+        }
+
+        if (pathname === "/api/experiments/preview" && req.method === "POST") {
+          const body = await req.json().catch(() => null);
+          if (!body || typeof body !== "object") return jsonResponse({ error: "Invalid JSON body" }, 400);
+          try {
+            return jsonResponse(await experiments.preview(body as ExperimentInput));
           } catch (err) {
             if (err instanceof WorkspaceError) return jsonResponse({ error: err.message }, err.status);
             throw err;
@@ -346,7 +459,11 @@ export function createServer(options: ServerOptions) {
 
           if (record.detail.blind) {
             const run = record.detail.runs.find((r) => r.alias === runId);
-            if (record.detail.active || kind !== "artifact" || run?.status !== "completed") return textResponse("Unavailable in blind review", 404);
+            // A page's text reply can name its setup; blind HTML review shows pages only.
+            const pagesOnly = record.detail.role === "html-artifact-specialist";
+            if (record.detail.active || kind === "source" || (kind === "output" && pagesOnly) || run?.status !== "completed") {
+              return textResponse("Unavailable in blind review", 404);
+            }
             runId = run.id;
           }
           if (kind === "artifact") {
@@ -405,13 +522,20 @@ export function createServer(options: ServerOptions) {
             return jsonResponse({ error: "Invalid JSON body" }, 400);
           }
           if (record.detail.blind) {
-            const { winner, summary } = (body ?? {}) as { winner?: string; summary?: string };
+            const { winner, summary, ratings } = (body ?? {}) as { winner?: string; summary?: string; ratings?: Record<string, unknown> };
             const run = record.detail.runs.find((r) => r.alias === winner);
-            if (record.detail.active || (winner && winner !== "tie" && (!run?.has_artifact || run.status !== "completed"))) {
-              return jsonResponse({ error: "Choose an available preview." }, 400);
+            const shown = record.detail.role === "html-artifact-specialist" ? run?.has_artifact : run?.has_artifact || run?.has_output;
+            if (record.detail.active || (winner && winner !== "tie" && (!shown || run?.status !== "completed"))) {
+              return jsonResponse({ error: "Choose an available result." }, 400);
             }
-            const verdict = await saveCaseVerdict(record, { winner: run?.id ?? winner, summary });
-            return jsonResponse({ verdict: { ...verdict, winner: winner ?? null } });
+            // Ratings come keyed by alias; they are saved under run ids.
+            const byAlias = new Map(record.detail.runs.map((r) => [r.alias, r.id]));
+            const mapped = Object.fromEntries(Object.entries(ratings && typeof ratings === "object" ? ratings : {})
+              .map(([alias, rating]) => [byAlias.get(alias), rating]).filter(([id]) => id));
+            const verdict = await saveCaseVerdict(record, { winner: run?.id ?? winner, summary, ratings: mapped });
+            const back = new Map(record.detail.runs.map((r) => [r.id, r.alias]));
+            return jsonResponse({ verdict: { ...verdict, winner: winner ?? null,
+              ratings: Object.fromEntries(Object.entries(verdict.ratings).map(([id, r]) => [back.get(id), r])) } });
           }
           const updated = await saveCaseVerdict(record, body);
           return jsonResponse({ verdict: updated }, 200);

@@ -18,6 +18,7 @@ mod config_path;
 mod custom_provider_api;
 mod engine;
 mod engine_launch;
+mod eval_prepare;
 mod exec_subagent;
 mod exec_worker;
 mod git_go;

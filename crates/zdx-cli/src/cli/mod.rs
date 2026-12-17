@@ -189,6 +189,26 @@ enum Commands {
         /// a `{"type":"worker_activity",...}` line.
         #[arg(long = "worker-exec", hide = true, value_name = "N")]
         worker_exec: Option<u32>,
+
+        /// Internal: end at the first response that asks for tools, without
+        /// running them (Eval decision runs; the calls are still reported).
+        #[arg(long = "stop-at-tool-calls", hide = true, conflicts_with_all = ["no_tools", "worker_exec"])]
+        stop_at_tool_calls: bool,
+
+        /// Internal (Eval): write what the first request would carry to this
+        /// file and end without contacting the provider.
+        #[arg(long = "eval-resolve", hide = true, value_name = "FILE", conflicts_with_all = ["worker_exec", "eval_expect"])]
+        eval_resolve: Option<PathBuf>,
+
+        /// Internal (Eval): send only when the first request's input has
+        /// this digest (from `--eval-resolve`); otherwise fail before sending.
+        #[arg(
+            long = "eval-expect",
+            hide = true,
+            value_name = "SHA256",
+            conflicts_with = "worker_exec"
+        )]
+        eval_expect: Option<String>,
     },
 
     /// Generate images with Gemini, `OpenAI`, or `OpenAI` Codex image models
@@ -481,6 +501,10 @@ enum Commands {
         #[arg(long)]
         no_open: bool,
     },
+
+    /// Internal: answer one Eval input request from stdin (JSON), read-only
+    #[command(name = "eval-prepare", hide = true)]
+    EvalPrepare,
 
     /// Read-only dashboard: agents, threads, services, jobs, usage, logs,
     /// config (starts the Go monitor, `zdx-go monitor`)
@@ -1409,6 +1433,9 @@ pub fn run() -> Result<()> {
     if let Some(Commands::Eval { port, no_open }) = &cli.command {
         return commands::eval::run(*port, *no_open);
     }
+    if let Some(Commands::EvalPrepare) = &cli.command {
+        return commands::eval::prepare();
+    }
 
     if let Some(value) = cli.debug_trace.as_deref() {
         // set_var is unsafe in Rust 2024 (process-global mutation)
@@ -1623,6 +1650,8 @@ struct ExecCommandInput {
     activity_subagent_name: Option<String>,
     steer_file: Option<PathBuf>,
     worker_exec: Option<u32>,
+    stop_at_tool_calls: bool,
+    eval_input: Option<zdx_engine::core::agent::EvalInputCheck>,
 }
 
 struct ImagineCommandInput {
@@ -1702,6 +1731,8 @@ async fn run_exec_command(context: &DispatchContext<'_>, input: ExecCommandInput
         activity_subagent_name: input.activity_subagent_name.as_deref(),
         steer_file: input.steer_file,
         worker: input.worker_exec.is_some(),
+        stop_at_tool_calls: input.stop_at_tool_calls,
+        eval_input: input.eval_input,
     })
     .await
 }
@@ -1769,7 +1800,11 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
             activity_subagent_name,
             steer_file,
             worker_exec,
+            stop_at_tool_calls,
+            eval_resolve,
+            eval_expect,
         } => {
+            use zdx_engine::core::agent::EvalInputCheck;
             run_exec_command(
                 context,
                 ExecCommandInput {
@@ -1790,6 +1825,10 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
                     activity_subagent_name,
                     steer_file,
                     worker_exec,
+                    stop_at_tool_calls,
+                    eval_input: eval_resolve
+                        .map(EvalInputCheck::Resolve)
+                        .or(eval_expect.map(EvalInputCheck::Expect)),
                 },
             )
             .await
@@ -1945,7 +1984,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
             context,
         ),
         Commands::Models { command } => dispatch_models(command, context).await,
-        Commands::Eval { .. } => unreachable!("handled before logging"),
+        Commands::Eval { .. } | Commands::EvalPrepare => unreachable!("handled before logging"),
         Commands::Monitor { monitor_args } => dispatch_monitor(&monitor_args, context),
         Commands::Git { args } => {
             let root = resolve_root(context.root, context.worktree_id)?;

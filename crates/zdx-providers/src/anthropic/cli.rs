@@ -17,7 +17,9 @@ use crate::shared::{ChatMessage, ProviderStream};
 const PROVIDER_KEY: &str = "claude-cli";
 const API_VERSION: &str = "2023-06-01";
 const BETA_HEADER: &str = "claude-code-20250219,oauth-2025-04-20";
-const CLAUDE_CODE_SYSTEM_PROMPT: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+/// The prelude this route sends before the run's own system prompt.
+pub const CLAUDE_CODE_SYSTEM_PROMPT: &str =
+    "You are Claude Code, Anthropic's official CLI for Claude.";
 
 /// Runtime config for Claude CLI requests.
 #[derive(Debug, Clone)]
@@ -103,6 +105,11 @@ pub struct ClaudeCliClient {
 }
 
 impl ClaudeCliClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     /// Creates a new Claude CLI client with the given configuration.
     pub fn new(config: ClaudeCliConfig) -> Self {
         Self {

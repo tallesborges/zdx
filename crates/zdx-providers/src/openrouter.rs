@@ -62,6 +62,11 @@ pub struct OpenRouterClient {
 }
 
 impl OpenRouterClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: OpenRouterConfig) -> Self {
         let extra_headers = build_openrouter_headers(config.include_openrouter_headers);
         let inner = OpenAIChatCompletionsClient::new(OpenAIChatCompletionsConfig {

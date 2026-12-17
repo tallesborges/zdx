@@ -7,6 +7,7 @@ pub mod background_activity;
 pub mod config;
 pub mod core;
 pub mod custom_commands;
+pub mod eval_inputs;
 pub mod followups;
 pub mod helper_capabilities;
 pub mod job_scheduler;
