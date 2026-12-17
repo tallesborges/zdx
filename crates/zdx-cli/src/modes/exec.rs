@@ -17,7 +17,7 @@ use zdx_engine::core::thread_persistence::{self, Thread, ThreadEvent};
 use zdx_engine::providers::ChatMessage;
 
 /// The exec layer, plus the worker layer on an orchestrator worker's run.
-fn exec_instruction_layers(worker: bool) -> Vec<&'static str> {
+pub(crate) fn exec_instruction_layers(worker: bool) -> Vec<&'static str> {
     let assets = zdx_engine::assets::bundled();
     let worker_layer = worker.then_some(assets.worker_instruction_layer);
     std::iter::once(assets.exec_instruction_layer)

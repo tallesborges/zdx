@@ -23,7 +23,7 @@ pub struct ExecRunOptions<'a> {
     pub config: &'a config::Config,
     pub model_override: Option<&'a str>,
     /// Prebuilt prompt (system prompt plus runtime-context snapshot). Ignored
-    /// when `subagent` is set.
+    /// when a subagent runs (`subagent`, or the thread's worker subagent).
     pub effective_prompt_override: Option<&'a EffectivePrompt>,
     pub tool_timeout_override: Option<u32>,
     pub event_filter_override: Option<&'a str>,
@@ -116,24 +116,31 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
         .resolve(&root_path)
         .context("resolve thread")?;
 
-    let subagent = resolve_subagent(&root_path, options.subagent)?;
+    // A worker thread created as a specialist runs as that subagent on every
+    // exec: its worker runs and direct runs alike.
+    let recorded = match options.thread_opts.thread_id.as_deref() {
+        Some(thread_id) => subagents::thread_worker_subagent(thread_id, &root_path)?,
+        None => None,
+    };
+    let specialist = recorded.is_some();
+    let subagent = match recorded {
+        Some(definition) => {
+            keep_recorded_role(&options, &definition.name)?;
+            Some(definition)
+        }
+        None => resolve_subagent(&root_path, options.subagent)?,
+    };
 
     let config = run_config(&options, subagent.as_ref())?;
 
     let effective_prompt = match subagent.as_ref() {
-        Some(definition) => Some(EffectivePrompt {
-            prompt: Some(
-                subagents::render_prompt(
-                    &config,
-                    &root_path,
-                    definition,
-                    &config.model,
-                    PromptContextInclusion::default(),
-                )
-                .with_context(|| format!("render subagent '{}'", definition.name))?,
-            ),
-            ..EffectivePrompt::default()
-        }),
+        Some(definition) => Some(subagent_prompt(
+            &config,
+            &root_path,
+            definition,
+            specialist,
+            options.worker,
+        )?),
         None => options.effective_prompt_override.cloned(),
     };
 
@@ -163,7 +170,13 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
             },
         )
         .with_background_commands(background_commands)
-        .with_skill_scope(run_skill_scope(&options, subagent.as_ref())),
+        .with_skill_scope(run_skill_scope(&options, subagent.as_ref()))
+        .with_allowed_subagents(
+            subagent
+                .as_ref()
+                .filter(|_| specialist)
+                .and_then(|definition| definition.allowed_subagents.clone()),
+        ),
         event_filter: options
             .event_filter_override
             .map(parse_event_filter)
@@ -219,7 +232,67 @@ fn run_skill_scope(
         .unwrap_or_default()
 }
 
-/// Resolves an explicit `--subagent` name into a definition.
+/// The prompt of a subagent run. A thread's recorded worker subagent keeps
+/// the project's instructions, the safety rules, the exec (and worker)
+/// layers, and the runtime context under its own prompt, as a job with
+/// `subagent:` does; an `invoke_subagent` child (`--subagent`) gets the
+/// profile prompt alone.
+fn subagent_prompt(
+    config: &config::Config,
+    root: &std::path::Path,
+    definition: &SubagentDefinition,
+    recorded: bool,
+    worker: bool,
+) -> Result<EffectivePrompt> {
+    if recorded {
+        let (prompt, runtime_context) = subagents::render_prompt_with_layers(
+            config,
+            root,
+            definition,
+            &config.model,
+            PromptContextInclusion::default(),
+            &modes::exec::exec_instruction_layers(worker),
+        )?;
+        return Ok(EffectivePrompt {
+            prompt: Some(prompt),
+            runtime_context,
+            ..EffectivePrompt::default()
+        });
+    }
+    let prompt = subagents::render_prompt(
+        config,
+        root,
+        definition,
+        &config.model,
+        PromptContextInclusion::default(),
+    )
+    .with_context(|| format!("render subagent '{}'", definition.name))?;
+    Ok(EffectivePrompt {
+        prompt: Some(prompt),
+        ..EffectivePrompt::default()
+    })
+}
+
+/// A thread that records a worker subagent keeps its role: another
+/// `--subagent`, `--tools`, or `--no-system-prompt` is refused rather than
+/// run with other tools or without the profile's prompt.
+fn keep_recorded_role(options: &ExecRunOptions<'_>, recorded: &str) -> Result<()> {
+    if options.subagent.is_some_and(|name| name.trim() != recorded) {
+        anyhow::bail!(
+            "this thread runs as subagent '{recorded}'; --subagent cannot run it as another"
+        );
+    }
+    if options.tools_override.is_some() || options.no_system_prompt {
+        anyhow::bail!(
+            "this thread runs as subagent '{recorded}' with its own prompt and tools; --tools and --no-system-prompt do not apply"
+        );
+    }
+    Ok(())
+}
+
+/// Resolves an explicit `--subagent` name into a definition. A name that
+/// does not resolve in `root` fails the run: it never falls back to the
+/// default agent.
 fn resolve_subagent(
     root: &std::path::Path,
     requested: Option<&str>,

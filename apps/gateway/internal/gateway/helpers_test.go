@@ -86,7 +86,7 @@ func TestServiceHelpersWireShapes(t *testing.T) {
 			case "resume_source":
 				return `{"reply":"catalog","body":{"title":null}}`
 			case "thread_status":
-				return `{"reply":"catalog","body":{"orchestrator":true,"model":"p:m@low","model_source":"topic","thinking":"low","thinking_source":"default","thread_id":"t","root":"/r","context_limit":100,"context_tokens":5,"usage":{"input":1,"output":2,"cache_read":3,"cache_write":4},"pricing":{"kind":"priced","cost":0.5,"savings":0.1,"input":1,"output":2,"cache_read":0.1,"cache_write":1.25},"workers":[{"thread_id":"w","status":"running"}],"parent_orchestrator":"o"}}`
+				return `{"reply":"catalog","body":{"orchestrator":true,"refused":"r","refused_source":"subagent","model":"p:m@low","model_source":"topic","thinking":"low","thinking_source":"default","thread_id":"t","root":"/r","context_limit":100,"context_tokens":5,"usage":{"input":1,"output":2,"cache_read":3,"cache_write":4},"pricing":{"kind":"priced","cost":0.5,"savings":0.1,"input":1,"output":2,"cache_read":0.1,"cache_write":1.25},"workers":[{"thread_id":"w","status":"running"}],"parent_orchestrator":"o"}}`
 			case "custom_commands":
 				return `{"reply":"catalog","body":{"commands":[{"name":"ship","source":"project","content":"go"}]}}`
 			}
@@ -144,7 +144,7 @@ func TestServiceHelpersWireShapes(t *testing.T) {
 		t.Fatal(title, err)
 	}
 	st, err := s.ThreadStatus(ctx, -100, "t")
-	if err != nil || !st.Orchestrator || st.Pricing.Kind != "priced" || st.Pricing.CacheWrite != 1.25 || st.Usage.CacheWrite != 4 || st.Workers[0].Status != "running" || st.ParentOrchestrator != "o" || st.Profile != "" {
+	if err != nil || !st.Orchestrator || st.Pricing.Kind != "priced" || st.Pricing.CacheWrite != 1.25 || st.Usage.CacheWrite != 4 || st.Workers[0].Status != "running" || st.ParentOrchestrator != "o" || st.Profile != "" || st.Refused != "r" || st.RefusedSource != "subagent" {
 		t.Fatalf("status %+v %v", st, err)
 	}
 	c, err := s.CustomCommands(ctx, -100, "", []string{"model"})

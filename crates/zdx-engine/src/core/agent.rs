@@ -128,6 +128,25 @@ impl ToolConfig {
         self
     }
 
+    /// The tools of a run as `definition` (a specialist worker's subagent):
+    /// exactly its declared tools (the default set when it declares none),
+    /// its background policy, its declared skills, and its
+    /// `allowed_subagents`.
+    #[must_use]
+    pub fn for_subagent(
+        registry: ToolRegistry,
+        definition: &crate::subagents::SubagentDefinition,
+    ) -> Self {
+        let selection = definition
+            .tools
+            .clone()
+            .map_or_else(ToolSelection::default, ToolSelection::Explicit);
+        Self::new(registry, selection)
+            .with_background_commands(definition.background_commands)
+            .with_skill_scope(definition.skill_scope(false))
+            .with_allowed_subagents(definition.allowed_subagents.clone())
+    }
+
     #[must_use]
     pub fn with_allowed_subagents(mut self, allowed: Option<Vec<String>>) -> Self {
         self.allowed_subagents = allowed;

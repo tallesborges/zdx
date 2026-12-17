@@ -19,6 +19,8 @@ func sourceLabel(source string) string {
 	switch source {
 	case "orchestrator":
 		return "orchestrator override"
+	case "subagent":
+		return "subagent model"
 	case "topic":
 		return "topic override"
 	}
@@ -37,7 +39,13 @@ func StatusText(s ThreadStatus, heading, miniAppURL string) string {
 	}
 	lines := []string{heading}
 	if s.Refused != "" {
-		lines = append(lines, "⚠️ Turns here are refused: "+esc(s.Refused)+". Pick another model with /model.")
+		// /model replaces the thread's own selection, not a specialist
+		// worker's subagent.
+		fix := "Pick another model with /model."
+		if s.RefusedSource == "subagent" {
+			fix = "Fix the subagent in this root, or start a new worker."
+		}
+		lines = append(lines, "⚠️ Turns here are refused: "+esc(s.Refused)+". "+fix)
 	}
 	if s.Mode != "" {
 		lines = append(lines, "Model: <code>"+esc(s.Model)+"</code> ("+sourceLabel(s.ModelSource)+", <code>"+esc(s.Mode)+"</code>)")

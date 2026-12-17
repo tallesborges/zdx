@@ -66,9 +66,11 @@ enum Backend {
 /// workers, described to `zdx engine thread-op`.
 pub trait WorkerControl: Send + Sync {
     /// Creates a worker thread and queues its first prompt; its id.
+    /// `subagent` is the profile the worker runs as (checked by the caller).
     ///
     /// # Errors
     /// When the worker cannot be created.
+    #[allow(clippy::too_many_arguments)]
     fn create_worker(
         &self,
         owner_thread_id: &str,
@@ -77,6 +79,7 @@ pub trait WorkerControl: Send + Sync {
         title: Option<&str>,
         model: Option<String>,
         thinking_level: Option<crate::config::ThinkingLevel>,
+        subagent: Option<&str>,
     ) -> anyhow::Result<String>;
     fn snapshot(&self, worker_thread_id: &str) -> Option<WorkerSnapshot>;
     fn list_for_owner(&self, owner_thread_id: &str) -> Vec<WorkerSnapshot>;
@@ -289,7 +292,7 @@ fn definition_for(op: Op) -> ToolDefinition {
     match op {
         Op::Create => ToolDefinition {
             name: "Create_Thread".to_string(),
-            description: "Create a new worker thread in an existing project directory and queue its first prompt. Returns the worker thread_id while the worker runs in the background; its history stays available through the link added to your reply. You are notified automatically when its turn finishes. The returned `worker` block is a snapshot taken at creation (usually `queued`) and never updates: for current status use this turn's live worker list or Get_Thread_Status. The worker already has the project's AGENTS.md rules, skills, and memory. Put the user's words under `User message:` and the task you write for the worker under `Orchestrator instructions:`.".to_string(),
+            description: "Create a new worker thread in an existing project directory and queue its first prompt. Returns the worker thread_id while the worker runs in the background; its history stays available through the link added to your reply. You are notified automatically when its turn finishes. The returned `worker` block is a snapshot taken at creation (usually `queued`) and never updates: for current status use this turn's live worker list or Get_Thread_Status. A general worker already has the project's AGENTS.md rules, skills, and memory. Pass `subagent` to make the worker a specialist: it runs with that subagent's prompt, tools, and model on every turn, follow-ups included, plus the project's AGENTS.md rules and memory. Put the user's words under `User message:` and the task you write for the worker under `Orchestrator instructions:`.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -307,7 +310,11 @@ fn definition_for(op: Op) -> ToolDefinition {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override (`provider:model[@thinking]`, or `mode:<name>` for a configured model mode). Omit to inherit configuration."
+                        "description": "Optional model override (`provider:model[@thinking]`, or `mode:<name>` for a configured model mode). Omit to inherit configuration, or the subagent's model when `subagent` is set."
+                    },
+                    "subagent": {
+                        "type": "string",
+                        "description": "Optional subagent the worker runs as, such as `html-artifact-specialist`, `oracle`, or `explorer` (see `# Worker Subagents`, and the subagents listed under the worker's workspace). It must exist in the worker's root. Omit it for a general worker."
                     }
                 },
                 "required": ["prompt"],
@@ -340,7 +347,7 @@ fn definition_for(op: Op) -> ToolDefinition {
         },
         Op::Status => ToolDefinition {
             name: "Get_Thread_Status".to_string(),
-            description: "Report a worker thread's status (queued/running/completed/failed/cancelled), queue depth, and the waiting prompts (`queue`: `prompt_id` + a bounded excerpt, in run order; the running prompt is not listed). The worker's last answer is left out by default because its `[worker update]` already delivered it; pass `include_last_answer: true` to get it as `latest_final_text` (held in memory by this process, so null after a restart or for an unmanaged thread). It is cut at 8000 characters: when `latest_final_text_truncated` is true, `latest_final_text_file` is a temp file with the exact full text (`latest_final_text_total_chars` characters) and the inline text ends in line `latest_final_text_file_resume_line` of that file; use Read on the file with that line as `offset` for the rest, not Read_Thread, which only summarizes. Use Read_Thread for anything older. Every result includes `run`, read from the shared live run file of a turn running in any process (null when no turn runs): `state` (`tool`, `waiting`, `thinking`, `answering`, `retrying`), `label` (e.g. `bash: cargo test (+1 more)`), `turn_elapsed_secs`, `seconds_since_activity` (any agent event, including model streaming), `seconds_since_heartbeat` (the run's process is alive; this does not prove progress), and running/finished tool counts. Managed workers also report `current_tool`, `current_tool_input` (a one-line command/path/pattern preview, at most 200 characters), `seconds_since_last_activity` (tool events only), and `turn_elapsed_seconds`. The name and input belong to the same tool-use id; with concurrent tools, they describe the most recently started unfinished call. Inspect the preview before judging a long wait: a build can be quiet, and activity age alone does not prove a hang. Input is null until available or when the tool has no primary argument. A thread this process does not manage also reports `seconds_since_last_write` from the file mtime. Both paths include `context`: the latest recorded request's input tokens INCLUDING cache reads/writes, its recorded model/provider, context_limit, percent_used, and recorded_at. This estimates context occupancy, not cumulative spend; output tokens are excluded, and it is not an exact count of the next resumed request. Context is null when no input-bearing usage is found in the last 256 KiB or the file cannot be read. Unknown model/provider/limit leaves tokens visible but limit and percentage null. Use percent_used to decide whether to move work to a fresh thread. Omit thread_id to list every worker owned by this orchestrator in the current process.".to_string(),
+            description: "Report a worker thread's status (queued/running/completed/failed/cancelled), queue depth, and the waiting prompts (`queue`: `prompt_id` + a bounded excerpt, in run order; the running prompt is not listed). The worker's last answer is left out by default because its `[worker update]` already delivered it; pass `include_last_answer: true` to get it as `latest_final_text` (held in memory by this process, so null after a restart or for an unmanaged thread). It is cut at 8000 characters: when `latest_final_text_truncated` is true, `latest_final_text_file` is a temp file with the exact full text (`latest_final_text_total_chars` characters) and the inline text ends in line `latest_final_text_file_resume_line` of that file. When you need the exact rest, Read the file with that line as `offset`; Read_Thread answers questions about a thread with a summary, not exact text. Use Read_Thread for anything older. Every result includes `run`, read from the shared live run file of a turn running in any process (null when no turn runs): `state` (`tool`, `waiting`, `thinking`, `answering`, `retrying`), `label` (e.g. `bash: cargo test (+1 more)`), `turn_elapsed_secs`, `seconds_since_activity` (any agent event, including model streaming), `seconds_since_heartbeat` (the run's process is alive; this does not prove progress), and running/finished tool counts. Managed workers also report `current_tool`, `current_tool_input` (a one-line command/path/pattern preview, at most 200 characters), `seconds_since_last_activity` (tool events only), and `turn_elapsed_seconds`. The name and input belong to the same tool-use id; with concurrent tools, they describe the most recently started unfinished call. Inspect the preview before judging a long wait: a build can be quiet, and activity age alone does not prove a hang. Input is null until available or when the tool has no primary argument. A thread this process does not manage also reports `seconds_since_last_write` from the file mtime. Both paths include `context`: the latest recorded request's input tokens INCLUDING cache reads/writes, its recorded model/provider, context_limit, percent_used, and recorded_at. This estimates context occupancy, not cumulative spend; output tokens are excluded, and it is not an exact count of the next resumed request. Context is null when no input-bearing usage is found in the last 256 KiB or the file cannot be read. Unknown model/provider/limit leaves tokens visible but limit and percentage null. Use percent_used to decide whether to move work to a fresh thread. Omit thread_id to list every worker owned by this orchestrator in the current process.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -460,7 +467,7 @@ fn snapshot_json(snapshot: &WorkerSnapshot) -> Value {
     let title = thread_persistence::read_thread_title(&snapshot.thread_id)
         .ok()
         .flatten();
-    json!({
+    let mut worker = json!({
         "thread_id": snapshot.thread_id,
         "title": title,
         "root": snapshot.root.display().to_string(),
@@ -482,7 +489,20 @@ fn snapshot_json(snapshot: &WorkerSnapshot) -> Value {
         "seconds_since_last_activity": snapshot.seconds_since_last_activity,
         "turn_elapsed_seconds": snapshot.turn_elapsed_seconds,
         "steers": snapshot.steers,
-    })
+    });
+    add_worker_subagent(&mut worker, &snapshot.thread_id);
+    worker
+}
+
+/// Adds `subagent`: the profile a worker thread runs as, or null for a
+/// general worker. Read from its meta line, the same field every run of the
+/// worker reads.
+fn add_worker_subagent(worker: &mut Value, thread_id: &str) {
+    worker["subagent"] = json!(
+        thread_persistence::read_thread_worker_subagent(thread_id)
+            .ok()
+            .flatten()
+    );
 }
 
 /// On-disk JSONL path for a thread id.
@@ -504,13 +524,15 @@ fn unmanaged_thread_json(thread_id: &str) -> Value {
         .and_then(|modified| modified.elapsed().ok())
         .map(|elapsed| elapsed.as_secs());
 
-    json!({
+    let mut worker = json!({
         "thread_id": thread_id,
         "title": title,
         "managed": false,
         "seconds_since_last_write": seconds_since_last_write,
         "note": "Not a managed worker in this process: queue and last answer are unavailable. `run` shows a turn running in any process (null when none); `seconds_since_last_write` is the thread file's mtime, which lags a running tool round.",
-    })
+    });
+    add_worker_subagent(&mut worker, thread_id);
+    worker
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -587,6 +609,57 @@ fn resolve_worker_model_spec(root: &Path, model: &str) -> Result<String, ToolOut
     Ok(config.model_selection())
 }
 
+/// Resolves the subagent a worker runs as in the worker's root, the same
+/// lookup each of its runs makes, and returns its name. A name the root
+/// does not define, or the reserved `orchestrator`, is refused with
+/// `unknown_subagent`; a profile whose model or skills do not resolve in the
+/// root is refused with `invalid_subagent`. Nothing falls back to a general
+/// worker.
+fn resolve_worker_subagent(root: &Path, name: &str) -> Result<String, ToolOutput> {
+    let definition = crate::subagents::load_by_name(root, name).map_err(|err| {
+        let available = crate::subagents::list_summaries(root)
+            .map(|summaries| {
+                summaries
+                    .into_iter()
+                    .map(|summary| format!("`{}`", summary.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        ToolOutput::failure(
+            "unknown_subagent",
+            format!("{err:#} for worker root {}", root.display()),
+            Some(format!(
+                "Pass a subagent this root defines ({available}), or omit `subagent` for a general worker."
+            )),
+        )
+    })?;
+    let config =
+        crate::config::Config::load_layered(&crate::config::paths::config_layer_paths_for(root))
+            .map_err(|err| {
+                ToolOutput::failure(
+                    "invalid_config",
+                    format!(
+                        "Cannot check subagent {name:?}: the config for {} failed to load: {err:#}",
+                        root.display()
+                    ),
+                    None,
+                )
+            })?;
+    crate::subagents::check_runnable(&config, root, &definition).map_err(|err| {
+        ToolOutput::failure(
+            "invalid_subagent",
+            format!(
+                "Subagent '{}' cannot run in worker root {}: {err:#}",
+                definition.name,
+                root.display()
+            ),
+            None,
+        )
+    })?;
+    Ok(definition.name)
+}
+
 /// Resolves the root a worker runs in.
 ///
 /// An explicit `root` always wins and keeps the handling it has always had: it
@@ -646,12 +719,37 @@ fn create_thread(
         },
         None => (None, None),
     };
+    let subagent = match input.get("subagent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if !name.trim().is_empty() => {
+            match resolve_worker_subagent(&root, name.trim()) {
+                Ok(name) => Some(name),
+                Err(failure) => return failure,
+            }
+        }
+        // A blank or non-string name is not an omitted one: refused, never
+        // read as a general worker.
+        Some(other) => {
+            return ToolOutput::failure(
+                "invalid_input",
+                format!("`subagent` must be a subagent's name, got {other}"),
+                Some("Omit `subagent` for a general worker.".to_string()),
+            );
+        }
+    };
 
     // The resolved root is what gets persisted on the worker, so a default is
     // never invisible: it is reported back below.
     let prompt = frame_worker_prompt(owner, prompt);
-    let worker_id = match manager.create_worker(owner, &root, &prompt, title, model, thinking_level)
-    {
+    let worker_id = match manager.create_worker(
+        owner,
+        &root,
+        &prompt,
+        title,
+        model,
+        thinking_level,
+        subagent.as_deref(),
+    ) {
         Ok(worker_id) => worker_id,
         Err(err) => {
             return ToolOutput::failure("create_thread_failed", format!("{err:#}"), None);
@@ -662,6 +760,7 @@ fn create_thread(
             "thread_id": worker_id,
             "root": root.display().to_string(),
             "root_source": root_source,
+            "subagent": subagent,
             "worker": snapshot_json(&snapshot),
             "worker_snapshot": CREATION_SNAPSHOT_NOTE,
         })),
@@ -669,6 +768,7 @@ fn create_thread(
             "thread_id": worker_id,
             "root": root.display().to_string(),
             "root_source": root_source,
+            "subagent": subagent,
         })),
     }
 }
@@ -1021,7 +1121,8 @@ mod tests {
     /// describes it: `status`, nothing queued, and its last answer.
     fn described(root: &Path, status: WorkerStatus, last_answer: Option<&str>) -> WorkerSnapshot {
         let thread_id =
-            crate::core::workers::write_worker_thread("owner", root, None, None, None).unwrap();
+            crate::core::workers::write_worker_thread("owner", root, None, None, None, None)
+                .unwrap();
         WorkerSnapshot {
             thread_id,
             owner_thread_id: "owner".into(),
@@ -1039,6 +1140,116 @@ mod tests {
             turn_elapsed_seconds: None,
             steers: Vec::new(),
         }
+    }
+
+    /// A worker's subagent must resolve in the worker's root: an undefined
+    /// name and the reserved orchestrator are `unknown_subagent`, a profile
+    /// whose model mode the root lacks is `invalid_subagent`, and nothing
+    /// is created then. A created specialist records its profile (not a
+    /// persistent profile) and its status shows it; a general worker's is
+    /// null.
+    #[test]
+    fn worker_subagent_is_checked_in_its_root_and_recorded() {
+        let _home = crate::test_support::temp_zdx_home();
+        let root = tempfile::tempdir().unwrap();
+        let subagents = root.path().join(".zdx/subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(
+            subagents.join("auditor.md"),
+            "---\nname: auditor\ndescription: Audit release notes.\ntools:\n  - read\n---\nAudit.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            subagents.join("moody.md"),
+            "---\nname: moody\ndescription: Needs a mode.\nmodel: mode:missing\ntools:\n  - read\n---\nBody.\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_worker_subagent(root.path(), "auditor").unwrap(),
+            "auditor"
+        );
+        assert_eq!(
+            resolve_worker_subagent(root.path(), "html-artifact-specialist").unwrap(),
+            "html-artifact-specialist"
+        );
+        for name in ["missing", "orchestrator"] {
+            let text =
+                serde_json::to_string(&resolve_worker_subagent(root.path(), name).unwrap_err())
+                    .unwrap();
+            assert!(text.contains("unknown_subagent"), "{text}");
+            assert!(
+                text.contains("`auditor`") && text.contains("`oracle`"),
+                "{text}"
+            );
+            assert!(!text.contains("`orchestrator`"), "{text}");
+        }
+        let text =
+            serde_json::to_string(&resolve_worker_subagent(root.path(), "moody").unwrap_err())
+                .unwrap();
+        assert!(text.contains("invalid_subagent"), "{text}");
+
+        let control = workers(Vec::new());
+        let ctx = ToolContext::new(root.path().to_path_buf(), None);
+        let refused = create_thread(
+            control.as_ref(),
+            "owner",
+            &json!({"root": root.path(), "prompt": "go", "subagent": "missing"}),
+            &ctx,
+        );
+        assert!(!refused.is_ok());
+        // A blank or non-string name is refused too, never read as a
+        // general worker.
+        for invalid in [
+            json!(""),
+            json!("   "),
+            json!(7),
+            json!(["oracle"]),
+            json!(true),
+        ] {
+            let refused = create_thread(
+                control.as_ref(),
+                "owner",
+                &json!({"root": root.path(), "prompt": "go", "subagent": invalid}),
+                &ctx,
+            );
+            let text = serde_json::to_string(&refused).unwrap();
+            assert!(text.contains("invalid_input"), "{text}");
+        }
+        assert!(control.list_for_owner("owner").is_empty());
+
+        let created = create_thread(
+            control.as_ref(),
+            "owner",
+            &json!({"root": root.path(), "prompt": "go", "subagent": "auditor"}),
+            &ctx,
+        );
+        let data = created.data().unwrap();
+        assert_eq!(data["subagent"], "auditor");
+        assert_eq!(data["worker"]["subagent"], "auditor");
+        let id = data["thread_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            thread_persistence::read_thread_worker_subagent(&id)
+                .unwrap()
+                .as_deref(),
+            Some("auditor")
+        );
+        assert_eq!(
+            thread_persistence::read_persistent_profile(&id).unwrap(),
+            None
+        );
+        let status = get_thread_status(control.as_ref(), "owner", &json!({"thread_id": id}), None);
+        assert_eq!(status.data().unwrap()["worker"]["subagent"], "auditor");
+
+        let general = create_thread(
+            control.as_ref(),
+            "owner",
+            &json!({"root": root.path(), "prompt": "go"}),
+            &ctx,
+        );
+        let data = general.data().unwrap();
+        assert!(data["subagent"].is_null());
+        assert!(data["worker"]["subagent"].is_null());
     }
 
     /// A worker on `mode:<name>` keeps the reference when its root defines
@@ -1156,7 +1367,7 @@ mod tests {
         let home = crate::test_support::temp_zdx_home_in_env();
         let control = workers(Vec::new());
         let id = control
-            .create_worker("owner", home.path(), "go", None, None, None)
+            .create_worker("owner", home.path(), "go", None, None, None, None)
             .unwrap();
         let empty = get_thread_status(control.as_ref(), "owner", &json!({"thread_id": id}), None);
         assert!(empty.data().unwrap()["worker"]["context"].is_null());

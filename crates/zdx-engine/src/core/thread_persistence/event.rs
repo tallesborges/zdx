@@ -127,6 +127,12 @@ pub enum ThreadEvent {
         /// in-process turn (the worker child process owns the aliased JSONL).
         #[serde(default, skip_serializing_if = "is_false")]
         worker_topic: bool,
+        /// Subagent profile an orchestrator worker runs as (e.g.
+        /// `"html-artifact-specialist"`): every worker run of the thread uses
+        /// that profile's prompt, tools, and model. Not a persistent profile
+        /// (`subagent_name`), so the thread stays an ordinary worker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_subagent: Option<String>,
         ts: String,
     },
 
@@ -332,6 +338,7 @@ impl ThreadEvent {
             pending_topic_title: false,
             alias_to: None,
             worker_topic: false,
+            worker_subagent: None,
             ts: chrono_timestamp(),
         }
     }
@@ -354,6 +361,7 @@ impl ThreadEvent {
             pending_topic_title: false,
             alias_to: None,
             worker_topic: false,
+            worker_subagent: None,
             ts: chrono_timestamp(),
         }
     }
@@ -379,6 +387,7 @@ impl ThreadEvent {
             pending_topic_title: false,
             alias_to: None,
             worker_topic: false,
+            worker_subagent: None,
             ts: chrono_timestamp(),
         }
     }

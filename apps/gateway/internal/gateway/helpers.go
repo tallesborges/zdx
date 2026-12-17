@@ -207,6 +207,7 @@ func (s serviceHelpers) ThreadStatus(ctx context.Context, chat int64, threadID s
 		ConfigError    string `json:"config_error"`
 		Orchestrator   bool   `json:"orchestrator"`
 		Refused        string `json:"refused"`
+		RefusedSource  string `json:"refused_source"`
 		Model          string `json:"model"`
 		ModelSource    string `json:"model_source"`
 		Mode           string `json:"mode"`
@@ -244,7 +245,7 @@ func (s serviceHelpers) ThreadStatus(ctx context.Context, chat int64, threadID s
 		return commands.ThreadStatus{}, err
 	}
 	st := commands.ThreadStatus{
-		ConfigError: body.ConfigError, Orchestrator: body.Orchestrator, Refused: body.Refused,
+		ConfigError: body.ConfigError, Orchestrator: body.Orchestrator, Refused: body.Refused, RefusedSource: body.RefusedSource,
 		Model: body.Model, ModelSource: body.ModelSource, Mode: body.Mode, Thinking: body.Thinking, ThinkingSource: body.ThinkingSource,
 		ThreadID: body.ThreadID, Root: body.Root, Branch: body.Branch, ContextLimit: body.ContextLimit, ContextTokens: body.ContextTokens,
 		Usage: commands.Usage{Input: body.Usage.Input, Output: body.Usage.Output, CacheRead: body.Usage.CacheRead, CacheWrite: body.Usage.CacheWrite},

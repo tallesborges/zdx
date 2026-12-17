@@ -1135,6 +1135,7 @@ mod tests {
                 pending_topic_title: false,
                 alias_to: None,
                 worker_topic: false,
+                worker_subagent: None,
                 ts: "2026-08-24T10:00:00Z".to_string(),
             },
             ThreadEvent::Reasoning {

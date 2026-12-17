@@ -132,6 +132,68 @@ fn is_orchestrator(thread_id: &str) -> bool {
         == Some(ORCHESTRATOR_SUBAGENT_NAME)
 }
 
+/// A thread's profile layer as its turns apply it: the source it is
+/// reported as, the models it applied, and why it does not apply.
+struct ProfileLayer {
+    source: SelectionSource,
+    models: Vec<String>,
+    error: Option<String>,
+}
+
+/// Applies the profile layer of `thread_id` to `config`, as its turns do:
+/// the orchestrator override, or a specialist worker's subagent model and
+/// `[subagents.overrides.<name>]` (resolved in `root`). An ordinary thread
+/// has none. A layer that does not apply lists no models, so nothing is
+/// attributed to it.
+fn profile_layer(
+    config: &mut Config,
+    thread_id: &str,
+    root: &Path,
+    orchestrator: bool,
+) -> ProfileLayer {
+    let override_model = |config: &Config, name: &str| {
+        config
+            .subagents
+            .overrides
+            .get(name)
+            .and_then(|over| over.model.clone())
+    };
+    let (source, models, applied) = if orchestrator {
+        let models = override_model(config, ORCHESTRATOR_SUBAGENT_NAME)
+            .into_iter()
+            .collect();
+        let applied = apply_orchestrator_override(config);
+        (SelectionSource::Orchestrator, models, applied)
+    } else {
+        match crate::subagents::thread_worker_subagent(thread_id, root) {
+            Ok(None) => (SelectionSource::Default, Vec::new(), Ok(())),
+            Ok(Some(definition)) => {
+                let models = definition
+                    .model
+                    .clone()
+                    .into_iter()
+                    .chain(override_model(config, &definition.name))
+                    .collect();
+                let applied = crate::subagents::apply_persistent_profile_model(config, &definition);
+                (SelectionSource::Subagent, models, applied)
+            }
+            Err(err) => (SelectionSource::Subagent, Vec::new(), Err(err)),
+        }
+    };
+    match applied {
+        Ok(()) => ProfileLayer {
+            source,
+            models,
+            error: None,
+        },
+        Err(err) => ProfileLayer {
+            source,
+            models: Vec::new(),
+            error: Some(format!("{err:#}")),
+        },
+    }
+}
+
 /// What a model picker targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -601,6 +663,9 @@ pub fn resume_source(source: &str) -> Result<Option<String>> {
 pub enum SelectionSource {
     Default,
     Orchestrator,
+    /// A specialist worker's subagent: its `model` or
+    /// `[subagents.overrides.<name>]`.
+    Subagent,
     Topic,
 }
 
@@ -610,22 +675,28 @@ impl SelectionSource {
         match self {
             Self::Default => "workspace/global default",
             Self::Orchestrator => "orchestrator override",
+            Self::Subagent => "subagent model",
             Self::Topic => "topic override",
         }
     }
 }
 
-/// Which layer set a topic's model and thinking level.
+/// Which layer set a topic's model and thinking level. `profile_models` are
+/// the models the thread's profile layer applied before the topic's own
+/// selection (the orchestrator override, or a specialist's subagent model
+/// and override), reported as `profile_source`; empty when it applied none,
+/// so an inherited default is never attributed to it.
 #[must_use]
 pub fn selection_sources(
-    orchestrator_model: Option<&str>,
+    profile_source: SelectionSource,
+    profile_models: &[String],
     topic_model: Option<&str>,
     legacy_topic_thinking: Option<ThinkingLevel>,
 ) -> (SelectionSource, SelectionSource) {
     let model_source = if topic_model.is_some() {
         SelectionSource::Topic
-    } else if orchestrator_model.is_some() {
-        SelectionSource::Orchestrator
+    } else if !profile_models.is_empty() {
+        profile_source
     } else {
         SelectionSource::Default
     };
@@ -637,8 +708,8 @@ pub fn selection_sources(
     let thinking_source =
         if legacy_topic_thinking.is_some() || topic_model.is_some_and(sets_thinking) {
             SelectionSource::Topic
-        } else if orchestrator_model.is_some_and(sets_thinking) {
-            SelectionSource::Orchestrator
+        } else if profile_models.iter().any(|model| sets_thinking(model)) {
+            profile_source
         } else {
             SelectionSource::Default
         };
@@ -704,6 +775,11 @@ pub struct ThreadStatus {
     /// Why the stored selection does not resolve here (turns are refused).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The layer that does not resolve: `topic` (the thread's own
+    /// selection, which `/model` replaces), `orchestrator`, or `subagent`
+    /// (a specialist worker's subagent, which `/model` cannot fix).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused_source: Option<SelectionSource>,
     pub model: String,
     pub model_source: SelectionSource,
     /// `mode:<name>` when the selection is a mode.
@@ -769,6 +845,7 @@ pub fn thread_status(
         config_error: Some(error),
         orchestrator,
         refused: None,
+        refused_source: None,
         model: String::new(),
         model_source: SelectionSource::Default,
         mode: None,
@@ -791,23 +868,12 @@ pub fn thread_status(
     if let Err(err) = config.use_modes_of(chat_root, &root) {
         return Ok(blank(format!("{err:#}")));
     }
-    let orchestrator_model = orchestrator
-        .then(|| {
-            config
-                .subagents
-                .overrides
-                .get(ORCHESTRATOR_SUBAGENT_NAME)
-                .and_then(|over| over.model.clone())
-        })
-        .flatten();
-    let profile_error = orchestrator
-        .then(|| apply_orchestrator_override(&mut config).err())
-        .flatten()
-        .map(|err| format!("{err:#}"));
+    let profile = profile_layer(&mut config, thread_id, &root, orchestrator);
     let model_override = thread_persistence::read_thread_model_override(thread_id)?;
     let thinking_override = thread_persistence::read_thread_thinking_override(thread_id)?;
     let (model_source, thinking_source) = selection_sources(
-        orchestrator_model.as_deref(),
+        profile.source,
+        &profile.models,
         model_override.as_deref(),
         thinking_override,
     );
@@ -863,7 +929,14 @@ pub fn thread_status(
     Ok(ThreadStatus {
         config_error: None,
         orchestrator,
-        refused: profile_error.or_else(|| unresolved.map(|err| err.to_string())),
+        refused_source: match (&profile.error, &unresolved) {
+            (Some(_), _) => Some(profile.source),
+            (None, Some(_)) => Some(SelectionSource::Topic),
+            (None, None) => None,
+        },
+        refused: profile
+            .error
+            .or_else(|| unresolved.map(|err| err.to_string())),
         mode: config.mode_selection(),
         thinking: crate::models::effective_thinking_level(&config.model, config.thinking_level)
             .display_name()
@@ -1026,22 +1099,122 @@ mod tests {
 
     #[test]
     fn selection_sources_name_the_layer() {
+        let none: &[String] = &[];
+        let fast = ["mode:fast".to_string()];
         assert_eq!(
-            selection_sources(None, Some("openai:m@high"), None),
+            selection_sources(SelectionSource::Default, none, Some("openai:m@high"), None),
             (SelectionSource::Topic, SelectionSource::Topic)
         );
         assert_eq!(
-            selection_sources(Some("mode:fast"), None, None),
+            selection_sources(SelectionSource::Orchestrator, &fast, None, None),
             (SelectionSource::Orchestrator, SelectionSource::Orchestrator)
         );
         assert_eq!(
-            selection_sources(None, Some("openai:m"), Some(ThinkingLevel::Low)),
+            selection_sources(
+                SelectionSource::Default,
+                none,
+                Some("openai:m"),
+                Some(ThinkingLevel::Low)
+            ),
             (SelectionSource::Topic, SelectionSource::Topic)
         );
         assert_eq!(
-            selection_sources(None, None, None),
+            selection_sources(SelectionSource::Default, none, None, None),
             (SelectionSource::Default, SelectionSource::Default)
         );
+        // A specialist's subagent model: its own layer, its thinking only
+        // when it sets one; a topic model still wins, a suffixless one
+        // keeps the subagent's level. A subagent that inherits claims
+        // nothing.
+        let high = ["openai:m@high".to_string()];
+        let plain = ["openai:m".to_string()];
+        assert_eq!(
+            selection_sources(SelectionSource::Subagent, &high, None, None),
+            (SelectionSource::Subagent, SelectionSource::Subagent)
+        );
+        assert_eq!(
+            selection_sources(SelectionSource::Subagent, &plain, None, None),
+            (SelectionSource::Subagent, SelectionSource::Default)
+        );
+        assert_eq!(
+            selection_sources(SelectionSource::Subagent, &high, Some("openai:n"), None),
+            (SelectionSource::Topic, SelectionSource::Subagent)
+        );
+        assert_eq!(
+            selection_sources(SelectionSource::Subagent, none, None, None),
+            (SelectionSource::Default, SelectionSource::Default)
+        );
+        assert_eq!(SelectionSource::Subagent.label(), "subagent model");
+        assert_eq!(
+            serde_json::to_value(SelectionSource::Subagent).unwrap(),
+            "subagent"
+        );
+    }
+
+    /// A specialist worker's status card names the model its turns run and
+    /// where it comes from: its subagent's model, a thread model over it,
+    /// the default when the subagent inherits; a subagent that no longer
+    /// resolves is refused at the subagent layer, which `/model` cannot fix.
+    #[test]
+    fn specialist_status_names_the_subagent_layer() {
+        let home = crate::test_support::temp_zdx_home();
+        let root = home.path().join("project");
+        let subagents = root.join(".zdx/subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(
+            subagents.join("pinned.md"),
+            "---\nname: pinned\ndescription: Has a model.\nmodel: anthropic:claude-opus-5-5@high\ntools:\n  - read\n---\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            subagents.join("inherits.md"),
+            "---\nname: inherits\ndescription: No model.\ntools:\n  - read\n---\nBody.\n",
+        )
+        .unwrap();
+        let worker = |model: Option<&str>, subagent: &str| {
+            crate::core::workers::write_worker_thread(
+                "owner",
+                &root,
+                None,
+                model,
+                None,
+                Some(subagent),
+            )
+            .unwrap()
+        };
+
+        let status = thread_status(&root, &worker(None, "pinned"), None).unwrap();
+        assert!(
+            status.model.starts_with("anthropic:claude-opus-5-5"),
+            "{status:?}"
+        );
+        assert_eq!(status.model_source, SelectionSource::Subagent);
+        assert_eq!(status.thinking_source, SelectionSource::Subagent);
+        assert!(status.refused.is_none() && status.refused_source.is_none());
+
+        let explicit = worker(Some("anthropic:claude-sonnet-5-5"), "pinned");
+        let status = thread_status(&root, &explicit, None).unwrap();
+        assert!(
+            status.model.starts_with("anthropic:claude-sonnet-5-5"),
+            "{status:?}"
+        );
+        assert_eq!(status.model_source, SelectionSource::Topic);
+        assert_eq!(status.thinking_source, SelectionSource::Subagent);
+
+        let status = thread_status(&root, &worker(None, "inherits"), None).unwrap();
+        assert_eq!(status.model_source, SelectionSource::Default);
+        assert_eq!(status.thinking_source, SelectionSource::Default);
+
+        let status = thread_status(&root, &worker(None, "gone"), None).unwrap();
+        assert!(
+            status
+                .refused
+                .as_deref()
+                .is_some_and(|r| r.contains("'gone'")),
+            "{status:?}"
+        );
+        assert_eq!(status.refused_source, Some(SelectionSource::Subagent));
+        assert_eq!(status.model_source, SelectionSource::Default);
     }
 
     #[test]
@@ -1242,6 +1415,7 @@ mod tests {
                 .is_some_and(|r| r.contains("mode:gone")),
             "{status:?}"
         );
+        assert_eq!(status.refused_source, Some(SelectionSource::Topic));
     }
 
     /// A model without reasoning offers no thinking level, and reports `off`,

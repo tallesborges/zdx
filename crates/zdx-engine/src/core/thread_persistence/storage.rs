@@ -39,6 +39,8 @@ pub struct Thread {
     subagent_name: Option<String>,
     /// Marks a Telegram mirror topic for a managed worker thread.
     worker_topic: bool,
+    /// Subagent profile an orchestrator worker runs as.
+    worker_subagent: Option<String>,
 }
 
 impl Thread {
@@ -106,6 +108,7 @@ impl Thread {
             parent_thread_id: None,
             subagent_name: None,
             worker_topic: false,
+            worker_subagent: None,
         })
     }
 
@@ -135,6 +138,7 @@ impl Thread {
             parent_thread_id: None,
             subagent_name: None,
             worker_topic: false,
+            worker_subagent: None,
         })
     }
 
@@ -181,6 +185,14 @@ impl Thread {
         self.worker_topic = true;
     }
 
+    /// Records the subagent profile an orchestrator worker runs as.
+    ///
+    /// Only effective before the meta event is written (i.e. on a new
+    /// thread), like [`Thread::set_origin`].
+    pub fn set_worker_subagent(&mut self, subagent: Option<String>) {
+        self.worker_subagent = subagent;
+    }
+
     /// Ensures the meta event is written for new threads.
     ///
     /// The check and the write happen under the thread lock, so a thread
@@ -199,13 +211,14 @@ impl Thread {
                 self.parent_thread_id.clone(),
                 self.subagent_name.clone(),
             );
-            if self.worker_topic
-                && let ThreadEvent::Meta {
-                    ref mut worker_topic,
-                    ..
-                } = meta
+            if let ThreadEvent::Meta {
+                ref mut worker_topic,
+                ref mut worker_subagent,
+                ..
+            } = meta
             {
-                *worker_topic = true;
+                *worker_topic = self.worker_topic;
+                worker_subagent.clone_from(&self.worker_subagent);
             }
             self.write_line(&meta)?;
             self.is_new = false;
@@ -748,6 +761,7 @@ pub(crate) struct ThreadMeta {
     pending_topic_title: bool,
     alias_to: Option<String>,
     worker_topic: bool,
+    worker_subagent: Option<String>,
 }
 
 /// Reads and parses the meta line from a thread file (single open + parse).
@@ -789,6 +803,7 @@ pub(crate) fn read_meta(path: &PathBuf) -> Result<Option<ThreadMeta>> {
         pending_topic_title,
         alias_to,
         worker_topic,
+        worker_subagent,
         ..
     } = parsed
     {
@@ -804,6 +819,7 @@ pub(crate) fn read_meta(path: &PathBuf) -> Result<Option<ThreadMeta>> {
             pending_topic_title,
             alias_to,
             worker_topic,
+            worker_subagent,
         }))
     } else {
         Ok(None)
@@ -1366,6 +1382,16 @@ pub fn read_thread_alias(id: &str) -> Result<Option<String>> {
 pub fn read_thread_worker_topic(id: &str) -> Result<bool> {
     let path = threads_dir().join(format!("{id}.jsonl"));
     Ok(read_meta(&path)?.is_some_and(|m| m.worker_topic))
+}
+
+/// Reads the subagent profile an orchestrator worker thread runs as
+/// (`worker_subagent`); `None` for a general worker or any other thread.
+///
+/// # Errors
+/// Returns an error if the operation fails.
+pub fn read_thread_worker_subagent(id: &str) -> Result<Option<String>> {
+    let path = threads_dir().join(format!("{id}.jsonl"));
+    Ok(read_meta(&path)?.and_then(|m| m.worker_subagent))
 }
 
 /// Lists every persisted worker mirror topic as `(mirror_thread_id,

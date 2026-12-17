@@ -415,15 +415,24 @@ pub async fn run_ordinary(turn: OrdinaryTurn) {
         OrdinaryLayer::Zdit => ZDIT_ACTIVITY_KIND,
         OrdinaryLayer::Exec => ACTIVITY_KIND,
     };
+    // A specialist worker thread keeps its subagent's tools, skills,
+    // background policy, and reachable subagents on every surface.
+    let tool_config = match &prepared.specialist {
+        Some(definition) => ToolConfig::for_subagent(ToolRegistry::builtins(), definition),
+        None => ToolConfig::new(ToolRegistry::builtins(), ToolSelection::default()),
+    };
     let options = AgentOptions {
         conversation_id: None,
         root: prepared.run_root,
-        tool_config: ToolConfig::new(ToolRegistry::builtins(), ToolSelection::default()),
+        tool_config,
         surface: Some(surface.to_string()),
         text_verbosity: route.map(|_| TextVerbosity::Low),
         activity_kind: Some(surface.to_string()),
         activity_parent_thread_id: None,
-        activity_subagent_name: None,
+        activity_subagent_name: prepared
+            .specialist
+            .as_ref()
+            .map(|definition| definition.name.clone()),
         tool_timeout: None,
         steer: Some(steer),
         run_lease: Some(prepared.run_lease),
@@ -458,6 +467,8 @@ pub(super) struct ReadyOrdinaryTurn {
     config: Config,
     run_root: PathBuf,
     system_prompt: Option<String>,
+    /// The subagent a specialist worker thread runs as.
+    specialist: Option<subagents::SubagentDefinition>,
     thread: Thread,
     messages: Vec<crate::providers::ChatMessage>,
 }
@@ -486,11 +497,18 @@ pub(super) fn prepare_ordinary_turn(
                 "thread '{thread_id}' runs the '{profile}' persistent profile, not as an ordinary thread"
             );
         }
+        // A specialist worker thread runs as its subagent here too, as
+        // every `zdx exec` of it does; a name that no longer resolves fails
+        // the turn.
+        let specialist = subagents::thread_worker_subagent(thread_id, &run_root)?;
         let mut config = load_config(config_root)?;
         // A thread stored in another project than the submitting root keeps
         // the modes of the root it runs in.
         if stored_root.is_some() {
             config.use_modes_of(config_root, &run_root)?;
+        }
+        if let Some(definition) = &specialist {
+            subagents::apply_persistent_profile_model(&mut config, definition)?;
         }
         config
             .apply_thread_model_override(
@@ -501,8 +519,13 @@ pub(super) fn prepare_ordinary_turn(
         // Tools get the run's ZDX_* values from their context; never the
         // process environment, which concurrent turns share.
         let _ = crate::skills::ensure_bundled_skills_materialized();
-        let prompt = super::prompt::prepare_ordinary_turn(&config, &run_root, layer)?;
-        Ok((config, prompt))
+        let prompt = match &specialist {
+            Some(definition) => {
+                super::prompt::prepare_specialist_turn(&config, &run_root, definition, layer)?
+            }
+            None => super::prompt::prepare_ordinary_turn(&config, &run_root, layer)?,
+        };
+        Ok((config, prompt, specialist))
     })();
     if stored_root.is_none() {
         thread.set_root_path(&run_root)?;
@@ -517,7 +540,7 @@ pub(super) fn prepare_ordinary_turn(
             prepared
                 .as_ref()
                 .ok()
-                .and_then(|(_, prompt)| prompt.runtime_context.as_ref()),
+                .and_then(|(_, prompt, _)| prompt.runtime_context.as_ref()),
             replay.trailing_note.as_deref(),
             None,
         )?;
@@ -525,12 +548,13 @@ pub(super) fn prepare_ordinary_turn(
     if let Err(err) = &prepared {
         record_failure(&mut thread, err);
     }
-    let (config, prompt) = prepared?;
+    let (config, prompt, specialist) = prepared?;
     Ok(ReadyOrdinaryTurn {
         run_lease,
         config,
         run_root,
         system_prompt: prompt.system_prompt,
+        specialist,
         thread,
         messages,
     })

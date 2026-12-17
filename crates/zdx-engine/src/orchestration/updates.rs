@@ -10,8 +10,8 @@ use crate::providers::{ChatContentBlock, ChatMessage, MessageContent};
 
 /// Longest worker final text or error, in Unicode characters, kept inline in
 /// a `[worker update]` and in `get_thread_status`'s `latest_final_text`.
-/// Longer text is spilled whole to a temp file that the orchestrator reads
-/// with `Read`.
+/// Longer text is spilled whole to a temp file that the orchestrator can read
+/// with `Read` when it needs the exact rest.
 pub const MAX_WORKER_TEXT_CHARS: usize = 8000;
 
 /// A worker's final text or error, cut to [`MAX_WORKER_TEXT_CHARS`].
@@ -69,7 +69,7 @@ fn worker_text_for_prompt(text: &str) -> String {
     );
     match bounded.file {
         Some(path) => format!(
-            "{}…\n[truncated: {shown}. The exact full text is in `{path}`. The inline text ends in line {}; use Read on that file with offset {} for the rest.]",
+            "{}…\n[truncated: {shown}. The exact full text is in `{path}`; the inline text ends in line {}. If you need the exact rest, use Read on that file with offset {}.]",
             bounded.head,
             bounded.resume_line.unwrap_or(1),
             bounded.resume_line.unwrap_or(1),
@@ -384,7 +384,9 @@ mod tests {
         );
         assert!(prompt.contains("status: failed"));
         assert!(prompt.contains("[truncated: showing the first 8000 of 10000 characters"));
-        assert!(prompt.contains("ends in line 1; use Read on that file with offset 1"));
+        assert!(prompt.contains(
+            "the inline text ends in line 1. If you need the exact rest, use Read on that file with offset 1."
+        ));
         assert!(prompt.chars().count() < MAX_WORKER_TEXT_CHARS + 1100);
         let path = spill_path(&prompt);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x".repeat(10_000));
@@ -411,11 +413,9 @@ mod tests {
         assert!(!prompt.contains("tail marker"));
         // 8000 chars of 12-char lines: 666 full lines, then the cut lands
         // inside line 667.
-        assert!(
-            prompt.contains(
-                "The inline text ends in line 667; use Read on that file with offset 667"
-            )
-        );
+        assert!(prompt.contains(
+            "the inline text ends in line 667. If you need the exact rest, use Read on that file with offset 667."
+        ));
         let path = spill_path(&prompt);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         let _ = std::fs::remove_file(path);
