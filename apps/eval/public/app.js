@@ -52,6 +52,10 @@ function freshJudgeUi() {
 }
 
 const els = {
+  app: document.getElementById("app"),
+  topbar: document.getElementById("topbar"),
+  themeBtn: document.getElementById("theme-btn"),
+  searchHint: document.getElementById("search-hint"),
   casesDrawerBtn: document.getElementById("cases-drawer-btn"),
   newExperimentBtn: document.getElementById("new-experiment-btn"),
   topbarCaseCount: document.getElementById("topbar-case-count"),
@@ -205,18 +209,101 @@ function getRunVariedSummary(run, variedKeys, detail) {
   return parts.join(" · ") || run.model;
 }
 
+// Desktop keeps the case list on screen; smaller screens open it as a drawer.
+const wideLayout = window.matchMedia("(min-width: 1024px)");
+let drawerReturn = null;
+
+function drawerPanel(which) {
+  return { cases: els.casesDrawer, details: els.detailsDrawer, verdict: els.verdictDrawer, requests: els.requestsDrawer }[which] ?? null;
+}
+
 function setDrawer(which) {
+  if (which === "cases" && wideLayout.matches) {
+    if (state.activeDrawer) setDrawer(null);
+    focusCaseSearch();
+    return;
+  }
+  const previous = state.activeDrawer;
+  if (which && !previous) drawerReturn = document.activeElement;
   state.activeDrawer = which;
   els.casesDrawer.classList.toggle("hidden", which !== "cases");
   els.detailsDrawer.classList.toggle("hidden", which !== "details");
   els.verdictDrawer.classList.toggle("hidden", which !== "verdict");
   els.requestsDrawer.classList.toggle("hidden", which !== "requests");
   els.scrim.classList.toggle("hidden", !which);
-  els.casesDrawerBtn.setAttribute("aria-expanded", String(which === "cases"));
+  syncCasesButton();
   els.detailsDrawerBtn.setAttribute("aria-expanded", String(which === "details"));
   els.verdictDrawerBtn.setAttribute("aria-expanded", String(which === "verdict"));
+  // An open drawer is modal: the rest of the page cannot take focus.
+  const panel = drawerPanel(which);
+  for (const name of ["cases", "details", "verdict", "requests"]) {
+    const el = drawerPanel(name);
+    const modal = el === panel || (name !== "cases" || !wideLayout.matches);
+    if (modal) {
+      el.setAttribute("role", "dialog");
+      el.setAttribute("aria-modal", "true");
+    } else {
+      el.removeAttribute("role");
+      el.removeAttribute("aria-modal");
+    }
+    el.inert = Boolean(which) && el !== panel;
+  }
+  els.topbar.inert = Boolean(which);
+  els.workspace.inert = Boolean(which);
   if (which === "details") renderDetailsDrawer();
   if (which === "verdict") renderVerdictDrawer();
+  if (panel && which !== previous) {
+    if (which === "cases") els.searchInput.focus();
+    else panel.querySelector(".drawer-header .icon-btn")?.focus();
+  } else if (!which && previous) {
+    if (drawerReturn?.isConnected) drawerReturn.focus();
+    drawerReturn = null;
+  }
+}
+
+function syncCasesButton() {
+  if (wideLayout.matches) {
+    els.casesDrawerBtn.removeAttribute("aria-expanded");
+    els.casesDrawer.removeAttribute("role");
+    els.casesDrawer.removeAttribute("aria-modal");
+  } else {
+    els.casesDrawerBtn.setAttribute("aria-expanded", String(state.activeDrawer === "cases"));
+  }
+}
+
+function focusCaseSearch() {
+  els.searchInput.focus();
+  els.searchInput.select();
+}
+
+function openCaseSearch() {
+  if (wideLayout.matches) setDrawer("cases");
+  else if (state.activeDrawer === "cases") focusCaseSearch();
+  else {
+    if (state.activeDrawer) setDrawer(null);
+    setDrawer("cases");
+  }
+}
+
+wideLayout.addEventListener("change", () => {
+  if (state.activeDrawer === "cases" && wideLayout.matches) setDrawer(null);
+  else setDrawer(state.activeDrawer);
+});
+
+function applyTheme(theme, remember = true) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  if (remember) sessionStorage.setItem("eval-theme", light ? "light" : "dark");
+  els.themeBtn.setAttribute("aria-pressed", String(light));
+  els.themeBtn.title = light ? "Switch to dark theme" : "Switch to light theme";
+}
+
+async function loadTheme() {
+  try {
+    applyTheme((await fetchJson("/api/preferences")).theme);
+  } catch {
+    // The theme is cosmetic; the tab keeps the one it shows.
+  }
 }
 
 async function loadAll(preserveSelection = true) {
@@ -302,35 +389,34 @@ function renderErrors(errors) {
       .join("");
 }
 
+function caseStatus(c) {
+  if (c.active) return ["running", "running"];
+  if (c.verdict_status === "decided") return ["decided", c.winner_label ? `${c.winner_label} picked` : "decided"];
+  if (c.verdict_status === "tie") return ["tie", "tie"];
+  return ["pending", "undecided"];
+}
+
 function renderCaseList() {
   const filtered = getFilteredCases();
   if (!filtered.length) {
-    els.caseList.innerHTML = `<div style="padding:12px;color:var(--ink-muted)">No matching cases.</div>`;
+    els.caseList.innerHTML = `<div class="case-empty">No matching cases.</div>`;
     return;
   }
+  const focusedId = document.activeElement?.closest?.("#case-list [data-case-id]")?.dataset.caseId;
 
   els.caseList.innerHTML = filtered
     .map((c) => {
-      const active = c.id === state.selectedCaseId;
-      const statusBadge =
-        c.verdict_status === "decided"
-          ? `<span class="badge badge-picked">${escapeHtml(c.winner_label ?? "decided")}</span>`
-          : c.verdict_status === "tie"
-            ? `<span class="badge badge-tie">tie</span>`
-            : `<span class="badge badge-pending">undecided</span>`;
-
+      const active = state.view === "case" && c.id === state.selectedCaseId;
+      const [statusClass, statusLabel] = caseStatus(c);
       return `
-        <button type="button" class="case-item ${active ? "active" : ""}" data-case-id="${escapeHtml(c.id)}">
-          <div class="case-item-title">${escapeHtml(c.title)}</div>
-          <div class="case-item-meta">
-            <span class="badge badge-role">${escapeHtml(c.role)}</span>
-            <span class="badge badge-kind">${c.run_count} runs</span>
-            ${statusBadge}
-          </div>
+        <button type="button" class="case-item ${active ? "active" : ""}" data-case-id="${escapeHtml(c.id)}" title="${escapeHtml(c.title)}"${active ? ` aria-current="true"` : ""}>
+          <span class="case-item-title">${escapeHtml(c.title)}</span>
+          <span class="case-item-meta">${escapeHtml(c.role)} · ${c.run_count} run${c.run_count === 1 ? "" : "s"} · <span class="case-status ${statusClass}">${escapeHtml(statusLabel)}</span></span>
         </button>
       `;
     })
     .join("");
+  if (focusedId) els.caseList.querySelector(`[data-case-id="${CSS.escape(focusedId)}"]`)?.focus();
 }
 
 async function selectCase(caseId) {
@@ -736,6 +822,7 @@ function renderJudgeStrip(detail) {
   return `
     <section class="judge-strip" aria-label="Judge">
       <span class="exp-label">Judge</span>
+      <div class="js-metrics">
       <div class="segmented" id="judge-metrics" role="tablist" aria-label="Metric">
         ${judgeMetrics(detail)
           .map(
@@ -745,6 +832,7 @@ function renderJudgeStrip(detail) {
           .join("")}
       </div>
       <button type="button" class="icon-btn" data-judge-act="add" title="Add a metric" aria-label="Add a metric">${ICONS.plus}</button>
+      </div>
       <div class="js-right">
         ${status}
         <select class="select-input mono judge-model" id="judge-model" aria-label="Judge model">
@@ -1273,6 +1361,7 @@ function renderWorkspace() {
     ${canJudge(detail) ? renderJudgeStrip(detail) : ""}
 
     <section class="runs-card" aria-label="Runs">
+      <div class="runs-scroll" tabindex="0" aria-label="Runs table, scrolls sideways">
       <table class="runs-table">
         <thead>
           ${
@@ -1308,6 +1397,8 @@ function renderWorkspace() {
           ${runsRowsHtml}
         </tbody>
       </table>
+      </div>
+      <button type="button" class="runs-more hidden" data-runs-more></button>
     </section>
 
   `;
@@ -1477,6 +1568,7 @@ function renderWorkspace() {
   });
 
   requestAnimationFrame(applySynchronizedViewportScale);
+  bindRunsScroll();
   if (detail.legacy) {
     for (const el of els.workspace.querySelectorAll("[data-judge-act='refresh'],[data-judge-act='add'],#reveal-btn,#cancel-experiment-btn")) el.disabled = true;
   }
@@ -1929,6 +2021,7 @@ function renderReadsMatrix(runs) {
   const readBy = (r, p) => (r.files_read ?? []).some((f) => f.path === p);
   return `
     <section class="runs-card" aria-label="Files read per run">
+      <div class="runs-scroll" tabindex="0" aria-label="Files read table, scrolls sideways">
       <table class="runs-table reads-matrix">
         <thead>
           <tr><th>File read</th>${runs.map((r) => `<th>${escapeHtml(r.label)}</th>`).join("")}</tr>
@@ -1944,6 +2037,8 @@ function renderReadsMatrix(runs) {
             .join("")}
         </tbody>
       </table>
+      </div>
+      <button type="button" class="runs-more hidden" data-runs-more></button>
     </section>
   `;
 }
@@ -1969,9 +2064,11 @@ const composer = createComposer({
     els.topbarTitle.textContent = text;
   },
   onLaunched: async (id) => {
-    const casesResp = await fetchJson("/api/cases");
+    const [status, casesResp] = await Promise.all([fetchJson("/api/status"), fetchJson("/api/cases")]);
+    state.status = status;
     state.cases = casesResp.cases ?? [];
     els.topbarCaseCount.textContent = String(state.cases.length);
+    renderRolePills();
     await selectCase(id);
   },
 });
@@ -1985,6 +2082,7 @@ function enterComposer() {
   nextUrl.searchParams.set("new", "1");
   window.history.replaceState(null, "", nextUrl);
   renderTopbar();
+  renderCaseList();
   ensureModels().then(() => {
     if (state.view === "new") composer.render();
   });
@@ -2114,6 +2212,45 @@ els.searchInput.addEventListener("input", () => {
   renderCaseList();
 });
 
+// From the search field: Enter opens the first match, Down moves into the
+// list, Esc clears the filter. Up and Down move between cases.
+els.searchInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    const first = getFilteredCases()[0];
+    if (!first) return;
+    e.preventDefault();
+    setDrawer(null);
+    selectCase(first.id);
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    els.caseList.querySelector("[data-case-id]")?.focus();
+  } else if (e.key === "Escape" && !state.activeDrawer && els.searchInput.value) {
+    els.searchInput.value = "";
+    state.searchQuery = "";
+    renderCaseList();
+  }
+});
+
+els.caseList.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = [...els.caseList.querySelectorAll("[data-case-id]")];
+  const idx = items.indexOf(document.activeElement);
+  if (idx === -1) return;
+  e.preventDefault();
+  if (e.key === "ArrowUp" && idx === 0) els.searchInput.focus();
+  else items[Math.min(items.length - 1, Math.max(0, idx + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+});
+
+els.themeBtn.addEventListener("click", async () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  applyTheme(next);
+  try {
+    await fetchJson("/api/preferences", { method: "PUT", body: JSON.stringify({ theme: next }) });
+  } catch {
+    els.themeBtn.title = "Could not save the theme for the next start";
+  }
+});
+
 els.rolePills.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-role]");
   if (!btn) return;
@@ -2142,9 +2279,51 @@ els.caseList.addEventListener("click", (e) => {
 
 window.addEventListener("resize", () => {
   requestAnimationFrame(applySynchronizedViewportScale);
+  requestAnimationFrame(() => els.workspace.querySelectorAll(".runs-card").forEach(syncRunsScroll));
 });
 
+// A runs table wider than its card scrolls inside the card. The first two
+// columns stay put, and a button names how many columns are out of view.
+function syncRunsScroll(card) {
+  const scroller = card.querySelector(".runs-scroll");
+  const more = card.querySelector("[data-runs-more]");
+  if (!scroller) return;
+  const overflows = scroller.scrollWidth > scroller.clientWidth + 1;
+  const atEnd = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 1;
+  card.classList.toggle("overflows", overflows);
+  card.classList.toggle("scrolled", overflows && scroller.scrollLeft > 0);
+  card.classList.toggle("at-end", !overflows || atEnd);
+  const first = scroller.querySelector("tr th, tr td");
+  if (first) card.style.setProperty("--first-col", `${first.getBoundingClientRect().width}px`);
+  if (!more) return;
+  more.classList.toggle("hidden", !overflows);
+  if (!overflows) return;
+  const edge = scroller.getBoundingClientRect().right;
+  const hidden = [...scroller.querySelectorAll("thead tr:first-child th")].filter((th) => th.getBoundingClientRect().right > edge + 1).length;
+  more.textContent = atEnd ? "\u2190 Back to the first columns" : `${hidden} more column${hidden === 1 ? "" : "s"} \u2192`;
+  more.setAttribute("aria-label", atEnd ? "Scroll the table back to the first columns" : `Scroll the table to show ${hidden} more column${hidden === 1 ? "" : "s"}`);
+}
+
+function bindRunsScroll() {
+  for (const card of els.workspace.querySelectorAll(".runs-card")) {
+    const scroller = card.querySelector(".runs-scroll");
+    scroller?.addEventListener("scroll", () => syncRunsScroll(card), { passive: true });
+    card.querySelector("[data-runs-more]")?.addEventListener("click", () => {
+      const atEnd = card.classList.contains("at-end");
+      const pinned = [...scroller.querySelectorAll("thead tr:first-child th")].slice(0, 2).reduce((w, th) => w + th.getBoundingClientRect().width, 0);
+      scroller.scrollBy({ left: atEnd ? -scroller.scrollWidth : Math.max(120, scroller.clientWidth - pinned - 24), behavior: "smooth" });
+    });
+    requestAnimationFrame(() => syncRunsScroll(card));
+  }
+}
+
 window.addEventListener("keydown", (e) => {
+  if (els.app.classList.contains("hidden")) return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openCaseSearch();
+    return;
+  }
   if (e.key === "Escape" && state.activeDrawer) {
     setDrawer(null);
     return;
@@ -2176,12 +2355,19 @@ async function start() {
     sessionStorage.setItem("eval-session", apiToken);
   }
   if (!apiToken) return;
+  await loadTheme();
   await loadAll(false);
   document.getElementById("locked").remove();
   document.getElementById("app").classList.remove("hidden");
 }
 
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) els.searchHint.textContent = "Ctrl K";
+applyTheme(document.documentElement.dataset.theme, false);
+setDrawer(null);
+
 start().catch(() => {
   sessionStorage.removeItem("eval-session");
   document.querySelector("#locked p").textContent = "Could not open the private store. Check its permissions and restart zdx eval for a fresh link.";
+}).finally(() => {
+  delete document.documentElement.dataset.themePending;
 });

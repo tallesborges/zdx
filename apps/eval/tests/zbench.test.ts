@@ -71,6 +71,30 @@ describe("Eval local server", () => {
       expect((await fetch(`${base}/bad%2Fhealthy`, { headers })).status).toBe(404);
     } finally { await server.stop(true); }
   });
+  test("keeps only the theme preference, owner-only, across restarts on new ports", async () => {
+    const dataDir = await makeTempDir("eval-prefs-");
+    const write = (port: number, body: unknown, token = "t") => fetch(`http://127.0.0.1:${port}/api/preferences`, {
+      method: "PUT", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", Origin: `http://127.0.0.1:${port}`, "X-Zbench-Token": token },
+    });
+    const first = createServer({ dataDir, port: 0, token: "t" });
+    try {
+      const base = `http://127.0.0.1:${first.port}/api/preferences`;
+      expect((await fetch(base)).status).toBe(403);
+      expect(await (await fetch(base, { headers })).json()).toEqual({ theme: "dark" });
+      expect((await write(first.port, { theme: "light" }, "wrong")).status).toBe(403);
+      expect((await write(first.port, { theme: "sepia" })).status).toBe(400);
+      expect((await write(first.port, { theme: "light", extra: "x" })).status).toBe(200);
+    } finally { await first.stop(true); }
+    const file = path.join(dataDir, "preferences.json");
+    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ theme: "light" });
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    const second = createServer({ dataDir, port: 0, token: "t" });
+    try {
+      expect(await (await fetch(`http://127.0.0.1:${second.port}/api/preferences`, { headers })).json()).toEqual({ theme: "light" });
+      expect((await fetch(`http://127.0.0.1:${second.port}/theme.js`)).status).toBe(200);
+    } finally { await second.stop(true); }
+  });
   test("serves useful empty status when data dir does not exist", async () => {
     const tmpBase = await makeTempDir("zbench-empty-");
     const missingDir = path.join(tmpBase, "does-not-exist");

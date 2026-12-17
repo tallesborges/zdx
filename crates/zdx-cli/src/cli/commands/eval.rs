@@ -16,6 +16,7 @@ const APP: &[(&str, &[u8])] = files![
     "public/compose.js",
     "public/markdown.js",
     "public/styles.css",
+    "public/theme.js",
     "src/artifacts.ts",
     "src/backend.ts",
     "src/cli.ts",

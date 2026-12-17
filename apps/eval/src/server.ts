@@ -93,7 +93,30 @@ export function guardRequest(req: Request, port: number, token: string): Respons
   return null;
 }
 
-const PUBLIC_FILES = new Set(["/", "/app.js", "/compose.js", "/markdown.js", "/styles.css"]);
+const PUBLIC_FILES = new Set(["/", "/app.js", "/compose.js", "/markdown.js", "/styles.css", "/theme.js"]);
+
+const THEMES = new Set(["dark", "light"]);
+
+// The only UI preference Eval keeps: the theme, owner-only in the store,
+// so it survives restarts on a new port.
+async function readTheme(dataDir: string): Promise<string> {
+  try {
+    const file = path.join(dataDir, "preferences.json");
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.uid !== process.getuid!()) return "dark";
+    const theme = JSON.parse(await fs.readFile(file, "utf8"))?.theme;
+    return THEMES.has(theme) ? theme : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+async function writeTheme(dataDir: string, theme: string) {
+  await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dataDir, `.preferences.${randomBytes(6).toString("hex")}`);
+  await fs.writeFile(tmp, JSON.stringify({ theme }) + "\n", { mode: 0o600, flag: "wx" });
+  await fs.rename(tmp, path.join(dataDir, "preferences.json"));
+}
 
 const STATIC_MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -265,6 +288,15 @@ export function createServer(options: ServerOptions) {
       try {
         const routed = await newRoutes(req, pathname);
         if (routed) return routed;
+        if (pathname === "/api/preferences" && req.method === "GET") {
+          return jsonResponse({ theme: await readTheme(options.dataDir) });
+        }
+        if (pathname === "/api/preferences" && req.method === "PUT") {
+          const body = (await req.json().catch(() => null)) as { theme?: unknown } | null;
+          if (typeof body?.theme !== "string" || !THEMES.has(body.theme)) return jsonResponse({ error: "Expected { theme: \"dark\" | \"light\" }" }, 400);
+          await writeTheme(options.dataDir, body.theme);
+          return jsonResponse({ theme: body.theme });
+        }
         if (pathname === "/api/html-skill" && req.method === "GET") {
           try {
             const { body, hash } = await experiments.htmlSkill();
