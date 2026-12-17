@@ -1,6 +1,6 @@
 # zdx share Worker
 
-Public links for HTML artifacts. A Cloudflare Worker in your own Cloudflare account serves a snapshot of an HTML file from a private R2 bucket to anyone with its link, without login, while the Mac is off. The Mini App's Share sheet creates, re-times, and revokes links through the ZDX gateway. Contract: `docs/SPEC.md` §23.
+Public links for HTML artifacts. A Cloudflare Worker in your own Cloudflare account serves a snapshot of an HTML file from a private R2 bucket to anyone with its link, without login, while the Mac is off. The Mini App's Share sheet creates, updates (Update shared version, same address and expiry), re-times, and revokes links through the ZDX gateway. Contract: `docs/SPEC.md` §23.
 
 ```
 Mini App (Share sheet) ──initData──▶ gateway ──Bearer ADMIN_TOKEN──▶ Worker /api/v1/... ──▶ R2 (private)
@@ -41,6 +41,8 @@ Useful flags (`zdx share setup --help` lists all):
 
 Run it again to finish an interrupted setup, or after a zdx upgrade to update the Worker. It reuses the bucket, Worker, address, and admin token it made, which it records in `$ZDX_HOME/state/share-setup.json` (it knows its Worker by a tag on the versions it deploys, and its bucket by the bucket's creation time). It refuses a Worker, bucket, or hostname it did not make, and it does not change a `[telegram.share]` it did not write, unless you pass `--replace-config` (the config file is backed up first). It never replaces the Worker's token on its own.
 
+Update shared version needs a Worker from the same zdx build or later. Until you rerun setup, the Share sheet says the service cannot update links yet and changes nothing; existing links keep working. Links made by an earlier Worker keep their address and can be updated in place after the rerun.
+
 To remove it: revoke the links in the Mini App, set `enabled = false` under `[telegram.share]` and restart the bot, delete the Worker and empty and delete the bucket in the Cloudflare dashboard, then delete `$ZDX_HOME/state/share-setup.json`.
 
 ## Manual setup (share.zdx.dev)
@@ -69,6 +71,8 @@ This manual deploy has been run: `share.zdx.dev` is live from this folder. It ne
    ```
 8. Install the ZDX build that has sharing and restart the bot (`just safe-deploy`, or `just deploy`). The gateway log says `Artifact sharing is enabled`. Open an HTML artifact in the Mini App and tap Share.
 
+When a change to `src/index.ts` adds an admin route (Update shared version is `PUT`), deploy the Worker (`bunx wrangler deploy`) before or with the ZDX build that calls it. A gateway that is newer than the Worker gets `405` for the new route and tells the user the service cannot do it yet; nothing changes. Do not roll the Worker back below Update shared version once a link was updated: the earlier Worker answers `404` for it (never the replaced version) but also shows it as not shared, so a revoke there ends nothing and a new link there replaces it. Roll forward first, then revoke.
+
 To turn sharing off, set `enabled = false` and restart the bot; existing links keep working until they expire or you revoke them. A link whose file was deleted can still be revoked from its row in the Artifacts tab (Public link). If the thread is gone too, list the active links and revoke one by its `ref`:
 
 ```sh
@@ -87,7 +91,7 @@ To remove everything: revoke links in the Mini App, empty the bucket, and `bunx 
 - Only the file the engine resolves inside the thread's artifact dir (no symlink out of it) or a file the agent sent is shared, read with `O_NOFOLLOW`. A local process that swaps a directory inside the artifact dir in the moment between the check and the read is not stopped; such a process could send the file out directly anyway.
 - The admin token can publish anything. Any process that can read the bot's config or environment can read it, and that includes an agent with a shell. Rotate it with `zdx share setup --rotate-token` (or, for a manual setup, `wrangler secret put ADMIN_TOKEN` and the config change); links stay as they are.
 - R2 holds each active link's token with its state, so someone with access to the Cloudflare account can open active links. Request logs are off (`observability.enabled = false`) because URLs hold tokens.
-- Cost: one Worker request and two R2 reads per page view; storage is the snapshots (at most 25 MiB each). Check Cloudflare's current Workers and R2 pricing for your volume.
+- Cost: one Worker request and two R2 reads per page view (three or four for a link that was updated); storage is the snapshots (at most 25 MiB each; a replaced one stays about an hour to a day). Check Cloudflare's current Workers and R2 pricing for your volume.
 
 ## Develop
 

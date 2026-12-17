@@ -45,8 +45,8 @@ func TestRefIsAStableHashOfThePath(t *testing.T) {
 }
 
 type recorded struct {
-	method, path, query, auth, contentType, digest, linkID string
-	body                                                   []byte
+	method, path, query, auth, contentType, digest, linkID, replaces string
+	body                                                             []byte
 }
 
 func fakeWorker(t *testing.T, answer func(r recorded) (int, any)) (*Client, *[]recorded, *httptest.Server) {
@@ -54,7 +54,7 @@ func fakeWorker(t *testing.T, answer func(r recorded) (int, any)) (*Client, *[]r
 	var calls []recorded
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		rec := recorded{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), r.Header.Get("X-Zdx-Sha256"), r.Header.Get("X-Zdx-Link-Id"), body}
+		rec := recorded{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), r.Header.Get("X-Zdx-Sha256"), r.Header.Get("X-Zdx-Link-Id"), r.Header.Get("X-Zdx-Replaces"), body}
 		calls = append(calls, rec)
 		status, out := answer(rec)
 		w.Header().Set("Content-Type", "application/json")
@@ -160,6 +160,73 @@ func TestExpiryAndRevokeNameTheLinkTheUserSaw(t *testing.T) {
 	}
 }
 
+// An update names the link and the snapshot the user saw, and sends the
+// new bytes with their digest; only an answer showing that link with those
+// bytes counts as done.
+func TestUpdateNamesTheLinkAndTheVersionItReplaces(t *testing.T) {
+	t.Parallel()
+	html := []byte("<p>second version</p>")
+	sum := sha256.Sum256(html)
+	digest := hex.EncodeToString(sum[:])
+	token := strings.Repeat("A", 43)
+	var origin string
+	answer := func() any {
+		status := activeStatus(origin)
+		link := status["share"].(map[string]any)
+		link["sha256"] = digest
+		link["updated_at"] = "2026-12-17T09:00:00Z"
+		return status
+	}
+	reply := func(recorded) (int, any) { return http.StatusOK, answer() }
+	client, calls, srv := fakeWorker(t, func(r recorded) (int, any) { return reply(r) })
+	origin = srv.URL
+	ref := Ref("/tmp/u.html")
+	link := origin + "/s/" + token
+	replaces := strings.Repeat("a", 64)
+
+	status, err := client.Update(context.Background(), ref, link, replaces, html)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Link == nil || status.Link.URL != link || status.Link.UpdatedAt == nil || !status.Link.UpdatedAt.Equal(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("status %+v", status)
+	}
+	idSum := sha256.Sum256([]byte(token))
+	got := (*calls)[0]
+	if got.method != http.MethodPut || got.path != "/api/v1/artifacts/"+ref+"/share" || got.query != "" || got.auth != "Bearer "+testToken ||
+		got.contentType != "text/html" || got.digest != digest || got.linkID != hex.EncodeToString(idSum[:]) || got.replaces != replaces || string(got.body) != string(html) {
+		t.Fatalf("request %+v", got)
+	}
+
+	// An answer that shows another version, or another link, is not believed.
+	reply = func(recorded) (int, any) { return http.StatusOK, activeStatus(origin) }
+	if _, err := client.Update(context.Background(), ref, link, replaces, html); !errors.Is(err, ErrNoAnswer) {
+		t.Fatalf("other version: %v", err)
+	}
+	// A Worker from before updates answers 405 and changed nothing.
+	reply = func(recorded) (int, any) { return http.StatusMethodNotAllowed, "Method not allowed\n" }
+	if _, err := client.Update(context.Background(), ref, link, replaces, html); !errors.Is(err, ErrUpdateUnsupported) {
+		t.Fatalf("old worker: %v", err)
+	}
+	reply = func(recorded) (int, any) {
+		return http.StatusConflict, map[string]any{"error": "version_changed", "message": "x", "status": activeStatus(origin)}
+	}
+	var refused *Error
+	if _, err := client.Update(context.Background(), ref, link, replaces, html); !errors.As(err, &refused) || refused.Code != CodeVersionChanged || refused.Current == nil {
+		t.Fatalf("stale: %v", err)
+	}
+	calls0 := len(*calls)
+	if _, err := client.Update(context.Background(), ref, link, "not-a-hash", html); err == nil {
+		t.Fatal("bad replaces sent")
+	}
+	if _, err := client.Update(context.Background(), ref, "https://evil.example/s/"+token, replaces, html); !errors.Is(err, ErrForeignLink) {
+		t.Fatalf("foreign link: %v", err)
+	}
+	if len(*calls) != calls0 {
+		t.Fatalf("%d calls", len(*calls))
+	}
+}
+
 // A success that does not show the change is not believed, and an answer
 // without both members is not read as "not shared".
 func TestAnswersMustShowTheChange(t *testing.T) {
@@ -182,6 +249,12 @@ func TestAnswersMustShowTheChange(t *testing.T) {
 	answer = activeStatus(origin)
 	if _, err := client.Revoke(context.Background(), ref, link); !errors.Is(err, ErrNoAnswer) {
 		t.Errorf("revoke answered an active link: %v", err)
+	}
+	// An older Worker that cannot read an updated link answers "never
+	// shared" and ends nothing: not a revoke.
+	answer = none
+	if _, err := client.Revoke(context.Background(), ref, link); !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("revoke answered no record of an end: %v", err)
 	}
 	for _, bad := range []any{"{}", "null", map[string]any{"share": nil}, map[string]any{"share": nil, "ended": map[string]any{"reason": "revoked"}}} {
 		answer = bad

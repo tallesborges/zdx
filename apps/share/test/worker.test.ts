@@ -102,8 +102,30 @@ function revoke(ref: string, link?: string) {
   return api(ref, { method: "DELETE", headers: { "X-Zdx-Link-Id": linkIdOf(link) } });
 }
 
+/** Replaces the snapshot of `link`, which the caller saw show `replaces`. */
+function update(ref: string, html: string | Uint8Array, link: string | undefined, replaces: string, headers: Record<string, string> = {}) {
+  return api(ref, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "text/html",
+      "X-Zdx-Sha256": sha(html),
+      "X-Zdx-Link-Id": linkIdOf(link),
+      "X-Zdx-Replaces": replaces,
+      ...headers,
+    },
+    body: html,
+  });
+}
+
 type Status = {
-  share: { url: string; created_at: string; expires_at: string | null; sha256: string; size_bytes: number } | null;
+  share: {
+    url: string;
+    created_at: string;
+    expires_at: string | null;
+    sha256: string;
+    size_bytes: number;
+    updated_at: string | null;
+  } | null;
   ended: { reason: string; at: string } | null;
 };
 
@@ -122,6 +144,32 @@ async function contentKeys(): Promise<string[]> {
   const bucket = await mf.getR2Bucket("SHARES");
   const listed = await bucket.list({ prefix: "content/" });
   return listed.objects.map((object) => object.key);
+}
+
+/** The link id of a public link: the SHA-256 of its token. */
+function idOf(link: string): string {
+  return sha(link.split("/s/")[1]);
+}
+
+/** Every object the bucket holds for one link: snapshots and index. */
+async function objectsOf(id: string): Promise<string[]> {
+  const bucket = await mf.getR2Bucket("SHARES");
+  const keys: string[] = [];
+  for (const prefix of [`content/${id}`, `versions/${id}/`, `links/${id}`]) {
+    keys.push(...(await bucket.list({ prefix })).objects.map((object) => object.key));
+  }
+  return keys.sort();
+}
+
+/** Runs the daily sweep as if it ran `laterMs` from now. */
+async function sweepAt(laterMs: number): Promise<void> {
+  const worker = await mf.getWorker();
+  await worker.scheduled({ cron: "17 3 * * *", scheduledTime: new Date(Date.now() + laterMs) });
+}
+
+async function body(link: string): Promise<{ status: number; text: string }> {
+  const res = await call(link);
+  return { status: res.status, text: await res.text() };
 }
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Report</title></head><body><h1>Résumé</h1><script>document.title = "ran"</script></body></html>`;
@@ -408,9 +456,308 @@ describe("link lifecycle", () => {
   });
 });
 
+describe("update in place", () => {
+  const V2 = `<!doctype html><html><body><h1>Second version</h1><p>${"revised ".repeat(200)}</p></body></html>`;
+  const V3 = "<!doctype html><html><body><h1>Third version</h1></body></html>";
+
+  test("keeps the address, creation time, and expiry, and serves only the new version", async () => {
+    const ref = newRef();
+    const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    expect(link.updated_at).toBeNull();
+
+    const before = Date.now();
+    const res = await update(ref, V2, link.url, sha(PAGE));
+    expect(res.status).toBe(200);
+    const updated = ((await res.json()) as Status).share!;
+    expect(updated).toEqual({
+      ...link,
+      sha256: sha(V2),
+      size_bytes: new TextEncoder().encode(V2).length,
+      updated_at: updated.updated_at,
+    });
+    expect(Date.parse(updated.updated_at!)).toBeGreaterThanOrEqual(before - 1000);
+    expect((await status(ref)).share).toEqual(updated);
+    const page = await call(link.url);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toBe(V2);
+    expect(page.headers.get("Content-Security-Policy")).toBe(SANDBOX);
+    expect(page.headers.get("Cache-Control")).toBe("no-store, max-age=0");
+    expect((await call(link.url, { method: "HEAD" })).status).toBe(200);
+
+    // Never stays never through an update.
+    expect((await setExpiry(ref, "never", link.url)).status).toBe(200);
+    const third = ((await (await update(ref, V3, link.url, sha(V2))).json()) as Status).share!;
+    expect(third.url).toBe(link.url);
+    expect(third.expires_at).toBeNull();
+    expect(third.created_at).toBe(link.created_at);
+    expect((await body(link.url)).text).toBe(V3);
+
+    // A retry after a lost answer, and an update to what the link already
+    // shows, answer the state and write nothing.
+    const versions = await objectsOf(idOf(link.url));
+    for (const replaces of [sha(V2), sha(V3)]) {
+      const again = await update(ref, V3, link.url, replaces);
+      expect(again.status).toBe(200);
+      expect(((await again.json()) as Status).share).toEqual(third);
+    }
+    expect(await objectsOf(idOf(link.url))).toEqual(versions);
+
+    // The admin list shows the update too.
+    const { shares } = (await (await call(`${ORIGIN}/api/v1/shares`, { headers: admin })).json()) as { shares: Status["share"][] };
+    expect(shares).toContainEqual({ ref, ...third });
+
+    expect((await revoke(ref, link.url)).status).toBe(200);
+    expect((await call(link.url)).status).toBe(404);
+    // Revoke deletes every version and the index before it answers.
+    expect(await objectsOf(idOf(link.url))).toEqual([]);
+  });
+
+  test("a stale tab cannot overwrite a version it did not see", async () => {
+    const ref = newRef();
+    const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    // Another device published V2 first.
+    expect((await update(ref, V2, link.url, sha(PAGE))).status).toBe(200);
+    const kept = await objectsOf(idOf(link.url));
+    // This tab still thinks the link shows PAGE.
+    const stale = await update(ref, V3, link.url, sha(PAGE));
+    expect(stale.status).toBe(409);
+    const refused = (await stale.json()) as { error: string; status: Status };
+    expect(refused.error).toBe("version_changed");
+    expect(refused.status.share?.sha256).toBe(sha(V2));
+    expect((await body(link.url)).text).toBe(V2);
+    expect(await objectsOf(idOf(link.url))).toEqual(kept);
+    expect((await revoke(ref, link.url)).status).toBe(200);
+  });
+
+  test("an update aimed at a revoked, replaced, or expired link changes nothing", async () => {
+    const ref = newRef();
+    const first = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    expect((await revoke(ref, first.url)).status).toBe(200);
+    const gone = await update(ref, V2, first.url, sha(PAGE));
+    expect(gone.status).toBe(409);
+    expect(((await gone.json()) as { error: string }).error).toBe("not_shared");
+    expect((await call(first.url)).status).toBe(404);
+    expect(await objectsOf(idOf(first.url))).toEqual([]);
+
+    const second = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    const replaced = await update(ref, V2, first.url, sha(PAGE));
+    expect(replaced.status).toBe(409);
+    const body409 = (await replaced.json()) as { error: string; status: Status };
+    expect(body409.error).toBe("replaced");
+    expect(body409.status.share).toEqual(second);
+    expect((await body(second.url)).text).toBe(PAGE);
+    expect(await objectsOf(idOf(first.url))).toEqual([]);
+
+    // Requests that do not say what they replace, or whose body is wrong,
+    // are refused before anything is written.
+    const bad: Response[] = [
+      await update(ref, V2, second.url, "nope"),
+      await update(ref, V2, second.url, sha(PAGE), { "X-Zdx-Sha256": sha("other") }),
+      await update(ref, V2, second.url, sha(PAGE), { "Content-Type": "image/svg+xml" }),
+      await api(ref, { method: "PUT", headers: { "Content-Type": "text/html", "X-Zdx-Sha256": sha(V2), "X-Zdx-Replaces": sha(PAGE) }, body: V2 }),
+    ];
+    expect(bad.map((res) => res.status)).toEqual([400, 400, 415, 400]);
+    const big = "a".repeat(25 * 1024 * 1024 + 1);
+    expect((await update(ref, big, second.url, sha(PAGE))).status).toBe(413);
+    expect(await objectsOf(idOf(second.url))).toEqual([`content/${idOf(second.url)}`]);
+    expect((await body(second.url)).text).toBe(PAGE);
+
+    // Expired: refused, and the snapshot stays for the sweep to end.
+    const bucket = await mf.getR2Bucket("SHARES");
+    const slot = (await bucket.head(`slots/${ref}`))!;
+    await bucket.put(`slots/${ref}`, "x", { customMetadata: { ...slot.customMetadata, expires_at: String(Date.now() - 1000) } });
+    const expired = await update(ref, V2, second.url, sha(PAGE));
+    expect(expired.status).toBe(409);
+    expect(((await expired.json()) as { error: string }).error).toBe("not_shared");
+    expect((await call(second.url)).status).toBe(404);
+    expect(await objectsOf(idOf(second.url))).toEqual([`content/${idOf(second.url)}`]);
+  });
+
+  test("concurrent updates: one version wins, the rest leave nothing, readers get whole snapshots", async () => {
+    const ref = newRef();
+    const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    const pages = Array.from({ length: 6 }, (_, i) => `<p>${`version ${i} `.repeat(4000)}</p>`);
+    const known = new Set([PAGE, ...pages]);
+    let reading = true;
+    const seen: string[] = [];
+    const readers = Array.from({ length: 3 }, async () => {
+      while (reading) {
+        const res = await call(link.url);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        expect(known.has(text)).toBe(true);
+        seen.push(text);
+      }
+    });
+    const answers = await Promise.all(pages.map((page) => update(ref, page, link.url, sha(PAGE))));
+    reading = false;
+    await Promise.all(readers);
+
+    const codes = answers.map((res) => res.status);
+    expect(codes.filter((code) => code === 200)).toHaveLength(1);
+    expect(codes.filter((code) => code === 409)).toHaveLength(pages.length - 1);
+    for (const res of answers.filter((r) => r.status === 409)) {
+      expect(["version_changed", "conflict"]).toContain(((await res.json()) as { error: string }).error);
+    }
+    const winner = pages[codes.indexOf(200)];
+    expect((await status(ref)).share?.sha256).toBe(sha(winner));
+    expect((await body(link.url)).text).toBe(winner);
+    expect(seen.every((text) => text === PAGE || text === winner)).toBe(true);
+    // The first snapshot (kept for readers), the winner, and the index.
+    const objects = await objectsOf(idOf(link.url));
+    expect(objects.filter((key) => key.startsWith("versions/"))).toHaveLength(1);
+    expect(objects).toContain(`content/${idOf(link.url)}`);
+    expect(objects).toContain(`links/${idOf(link.url)}`);
+    expect((await revoke(ref, link.url)).status).toBe(200);
+  });
+
+  test("an update racing a change of expiry keeps both, or the expiry change asks to retry", async () => {
+    for (let round = 0; round < 6; round++) {
+      const ref = newRef();
+      const link = ((await (await create(ref, PAGE, "24h")).json()) as Status).share!;
+      const [updated, expiry] = await Promise.all([update(ref, V2, link.url, sha(PAGE)), setExpiry(ref, "never", link.url)]);
+      expect(updated.status).toBe(200);
+      const now = (await status(ref)).share!;
+      expect(now.url).toBe(link.url);
+      expect(now.sha256).toBe(sha(V2));
+      expect((await body(link.url)).text).toBe(V2);
+      if (expiry.status === 200) expect(now.expires_at).toBeNull();
+      else {
+        expect(expiry.status).toBe(409);
+        expect(now.expires_at).toBe(link.expires_at);
+      }
+      await revoke(ref, link.url);
+    }
+  });
+
+  test("an update racing a revoke leaves the link ended and no bytes behind", async () => {
+    for (let round = 0; round < 6; round++) {
+      const ref = newRef();
+      const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+      const [updated, revoked] = await Promise.all([update(ref, V2, link.url, sha(PAGE)), revoke(ref, link.url)]);
+      expect(revoked.status).toBe(200);
+      expect([200, 409]).toContain(updated.status);
+      expect((await status(ref)).ended?.reason).toBe("revoked");
+      expect((await call(link.url)).status).toBe(404);
+      expect(await objectsOf(idOf(link.url))).toEqual([]);
+    }
+  });
+
+  test("links made before updates existed keep working and update in place", async () => {
+    // Exactly what the Worker wrote before it could update a link.
+    const ref = newRef();
+    const token = "legacyToken0123456789_legacyToken0123456789".slice(0, 43);
+    const id = sha(token);
+    const url = `${ORIGIN}/s/${token}`;
+    const created = Date.now() - 3 * 24 * 3600 * 1000;
+    const bucket = await mf.getR2Bucket("SHARES");
+    await bucket.put(`content/${id}`, PAGE, { httpMetadata: { contentType: "text/html; charset=utf-8" }, customMetadata: { ref } });
+    await bucket.put(`slots/${ref}`, "0123456789abcdef0123456789abcdef", {
+      customMetadata: {
+        v: "1",
+        state: "active",
+        id,
+        token,
+        created_at: String(created),
+        expires_at: "never",
+        sha256: sha(PAGE),
+        size: String(new TextEncoder().encode(PAGE).length),
+      },
+    });
+    const legacy = (await status(ref)).share!;
+    expect(legacy).toEqual({
+      url,
+      created_at: new Date(created).toISOString(),
+      expires_at: null,
+      sha256: sha(PAGE),
+      size_bytes: new TextEncoder().encode(PAGE).length,
+      updated_at: null,
+    });
+    expect((await body(url)).text).toBe(PAGE);
+
+    expect((await update(ref, V2, url, sha(PAGE))).status).toBe(200);
+    expect((await body(url)).text).toBe(V2);
+    const meta = (await bucket.head(`slots/${ref}`))!.customMetadata!;
+    expect(meta.v).toBe("2");
+    expect(meta.expires_at).toBe("never");
+    expect(meta.created_at).toBe(String(created));
+
+    // The first snapshot stays an hour for reads that started before; after
+    // that the link resolves through its index.
+    await sweepAt(0);
+    expect(await objectsOf(id)).toContain(`content/${id}`);
+    await sweepAt(2 * 3600 * 1000);
+    expect(await objectsOf(id)).not.toContain(`content/${id}`);
+    expect(await objectsOf(id)).toContain(`links/${id}`);
+    expect((await body(url)).text).toBe(V2);
+    expect((await status(ref)).share?.url).toBe(url);
+    expect((await revoke(ref, url)).status).toBe(200);
+    expect(await objectsOf(id)).toEqual([]);
+  });
+
+  test("a new link keeps the format older Workers read until it is updated", async () => {
+    const ref = newRef();
+    const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    const bucket = await mf.getR2Bucket("SHARES");
+    const meta = (await bucket.head(`slots/${ref}`))!.customMetadata!;
+    expect(Object.keys(meta).sort()).toEqual(["created_at", "expires_at", "id", "sha256", "size", "state", "token", "v"]);
+    expect(meta.v).toBe("1");
+    expect(await objectsOf(idOf(link.url))).toEqual([`content/${idOf(link.url)}`]);
+    // A change of expiry keeps it so.
+    await setExpiry(ref, "30d", link.url);
+    expect((await bucket.head(`slots/${ref}`))!.customMetadata!.v).toBe("1");
+    // Updated, it names its snapshot, which an older Worker does not read.
+    await update(ref, V2, link.url, sha(PAGE));
+    const updated = (await bucket.head(`slots/${ref}`))!.customMetadata!;
+    expect(updated.v).toBe("2");
+    expect(updated.snapshot).toMatch(/^[0-9a-f]{32}$/);
+    await setExpiry(ref, "7d", link.url);
+    expect((await bucket.head(`slots/${ref}`))!.customMetadata!.snapshot).toBe(updated.snapshot);
+    expect((await body(link.url)).text).toBe(V2);
+    await revoke(ref, link.url);
+  });
+
+  test("the sweep keeps replaced versions for an hour, then deletes them and orphans", async () => {
+    const ref = newRef();
+    const link = ((await (await create(ref, PAGE)).json()) as Status).share!;
+    const id = idOf(link.url);
+    await update(ref, V2, link.url, sha(PAGE));
+    await update(ref, V3, link.url, sha(V2));
+    const bucket = await mf.getR2Bucket("SHARES");
+    const current = (await bucket.head(`slots/${ref}`))!.customMetadata!.snapshot;
+    // An upload whose update never switched the slot (it failed after the upload).
+    const orphan = `versions/${id}/${"f".repeat(32)}`;
+    await bucket.put(orphan, "<p>never linked</p>", { customMetadata: { ref } });
+
+    await sweepAt(30 * 60 * 1000);
+    expect((await objectsOf(id)).length).toBe(5);
+    await sweepAt(2 * 3600 * 1000);
+    expect(await objectsOf(id)).toEqual([`links/${id}`, `versions/${id}/${current}`].sort());
+    expect((await body(link.url)).text).toBe(V3);
+
+    // Expired: the sweep ends it and deletes every object of the link.
+    const slot = (await bucket.head(`slots/${ref}`))!;
+    await bucket.put(`slots/${ref}`, "y", { customMetadata: { ...slot.customMetadata, expires_at: String(Date.now() - 1000) } });
+    await sweepAt(0);
+    expect((await bucket.head(`slots/${ref}`))!.customMetadata!.state).toBe("ended");
+    expect(await objectsOf(id)).toEqual([]);
+    expect((await call(link.url)).status).toBe(404);
+  });
+});
+
 describe("public surface", () => {
   test("unknown links, paths, and methods reveal nothing", async () => {
-    for (const path of ["/s/", "/s/short", `/s/${"A".repeat(43)}`, `/s/${"A".repeat(43)}/x`, "/", "/content/x", "/slots/x"]) {
+    for (const path of [
+      "/s/",
+      "/s/short",
+      `/s/${"A".repeat(43)}`,
+      `/s/${"A".repeat(43)}/x`,
+      "/",
+      "/content/x",
+      "/slots/x",
+      "/versions/x",
+      "/links/x",
+    ]) {
       const res = await call(`${ORIGIN}${path}`);
       expect(res.status).toBe(404);
       expect(res.headers.get("Content-Security-Policy")).toContain("sandbox");

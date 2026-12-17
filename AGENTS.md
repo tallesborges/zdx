@@ -89,7 +89,7 @@ All common tasks are available via `just` (see `justfile`). Run `just` to list a
 - `bun test apps/web/sent-message.test.mjs` (worker prompt split: orchestrator sender, user message, orchestrator instructions, the older request and notes labels, plain-text fallback)
 - `bun test apps/web/cache-view.test.mjs` (Trajectory Cache tab: request order, flagged-row ranking, unknown-value formats)
 - `bun test apps/web/secret-seal.test.mjs` (secret relay form: sealing round trip, `startapp=s_` ids, framing)
-- `bun test apps/web/share.test.mjs` (Share sheet: expiry choices, countdown and day words, expired-while-open, status shape check)
+- `bun test apps/web/share.test.mjs` (Share sheet: expiry choices, countdown and day words, created/updated line, expired-while-open, status shape check)
 - `just share-check` (share Worker in `apps/share`: install, Miniflare tests with local R2, type check, local bundle; never contacts Cloudflare) / `just share-dev TOKEN` (the Worker on `127.0.0.1:8789` with local R2)
 
 ## Verification

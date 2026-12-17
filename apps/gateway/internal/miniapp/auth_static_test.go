@@ -244,7 +244,7 @@ func TestServesEveryPathTheFrontendCalls(t *testing.T) {
 		}
 		path := strings.ReplaceAll(match[1], "${encodeURIComponent(id)}", "telegram-1")
 		method := http.MethodGet
-		for _, suffix := range []string{"/feedback", "/answer", "/share/create", "/share/expiry", "/share/revoke"} {
+		for _, suffix := range []string{"/feedback", "/answer", "/share/create", "/share/update", "/share/expiry", "/share/revoke"} {
 			if strings.HasSuffix(path, suffix) {
 				method = http.MethodPost
 			}

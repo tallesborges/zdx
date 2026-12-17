@@ -232,3 +232,89 @@ func TestRealShareWorkerConcurrentCreates(t *testing.T) {
 		}
 	}
 }
+
+// Update shared version against the real Worker: the same address and
+// expiry show the version on screen only after the update; a file that
+// changed again, a stale tab, and an ended link publish nothing.
+func TestRealShareWorkerUpdate(t *testing.T) {
+	client := realShareClient(t)
+	page := filepath.Join(t.TempDir(), "revised-"+time.Now().Format("150405.000000")+".html")
+	write := func(html string) {
+		t.Helper()
+		if err := os.WriteFile(page, []byte(html), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1, v2, v3, v4 := "<p>first</p>", "<p>second</p>", "<p>third</p>", "<p>fourth</p>"
+	write(v1)
+	engine := &fakeEngine{resolve: func(string, string) (ResolvedArtifact, error) {
+		return ResolvedArtifact{Path: page, Mime: "text/html", Filename: "revised.html"}, nil
+	}}
+	ts := newTestServer(t, engine, func(cfg *Config) { cfg.Shares = client })
+	base := "/api/threads/telegram-1/artifacts/share"
+	q := "?path=revised.html"
+	created := decodeStatus(t, ts.post(base+"/create"+q, `{"expires":"7d","sha256":"`+digest(v1)+`"}`))
+	link := created.Share.URL
+	if never := decodeStatus(t, ts.post(base+"/expiry"+q, `{"expires":"never","url":"`+link+`"}`)); never.Share == nil || never.Share.ExpiresAt != nil {
+		t.Fatalf("never %+v", never)
+	}
+	body := func(onScreen, linkShows string) string {
+		return `{"url":"` + link + `","sha256":"` + digest(onScreen) + `","replaces":"` + digest(linkShows) + `"}`
+	}
+	shows := func(want string) {
+		t.Helper()
+		if status, _, got := publicGet(t, link); status != http.StatusOK || got != want {
+			t.Fatalf("link shows %d %q, want %q", status, got, want)
+		}
+	}
+
+	// The file was revised in place to v2 and the preview updated to it, but
+	// the file changed again to v3 before the user confirmed.
+	write(v3)
+	expect(t, ts.post(base+"/update"+q, body(v2, v1)), http.StatusPreconditionFailed, "")
+	shows(v1)
+	write(v2)
+	updated := decodeStatus(t, ts.post(base+"/update"+q, body(v2, v1)))
+	if updated.Share == nil || updated.Share.URL != link || updated.Share.ExpiresAt != nil || updated.Share.SHA256 != digest(v2) {
+		t.Fatalf("updated %+v", updated)
+	}
+	shows(v2)
+
+	// A tab that still thinks the link shows v1 publishes nothing.
+	write(v3)
+	expect(t, ts.post(base+"/update"+q, body(v3, v1)), http.StatusConflict,
+		"The link now shows another version, maybe updated from another device. Nothing was changed. Check the link, then update again if you still want to.")
+	shows(v2)
+	expect(t, ts.post(base+"/update"+q, body(v3, v2)), http.StatusOK, "")
+	shows(v3)
+
+	// Several gateways update to the same version at once: all end on it.
+	write(v4)
+	var wg sync.WaitGroup
+	codes := make([]int, 5)
+	for i := range codes {
+		srv := newTestServer(t, engine, func(cfg *Config) { cfg.Shares = client })
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = srv.post(base+"/update"+q, body(v4, v3)).status
+		}()
+	}
+	wg.Wait()
+	for _, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("codes %v", codes)
+		}
+	}
+	shows(v4)
+	if now := decodeStatus(t, ts.get(base+q)); now.Share == nil || now.Share.URL != link || now.Share.ExpiresAt != nil {
+		t.Fatalf("after updates %+v", now)
+	}
+
+	expect(t, ts.post(base+"/revoke"+q, `{"url":"`+link+`"}`), http.StatusOK, "")
+	write(v1)
+	expect(t, ts.post(base+"/update"+q, body(v1, v4)), http.StatusConflict, "This link is no longer active.")
+	if status, _, _ := publicGet(t, link); status != http.StatusNotFound {
+		t.Fatal("an update brought a revoked link back")
+	}
+}

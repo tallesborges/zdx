@@ -110,6 +110,15 @@
   let panel = $state<Panel>("none");
   let helperReady = $state(false);
   let bridgeLost = $state(false);
+  /** The id of the `settle` sent after the frame's last load, and whether
+   *  the bridge of this build answered exactly it. Only then is the
+   *  artifact's page what the frame shows, so only then can Share publish
+   *  `sha`: after Update the user has not seen the new version before that,
+   *  and a page that navigated away never answers. An earlier load's late
+   *  answer carries an older id. */
+  let frameSettleId: number | null = null;
+  let frameShown = $state(false);
+  const publishableSha = $derived(frameShown ? sha : null);
   let lastViewport = $state<PageViewport | null>(null);
   let unresolved = $state<number[]>([]);
   let hint = $state("");
@@ -301,6 +310,8 @@
     if (frameUrl) URL.revokeObjectURL(frameUrl);
     nonce = newNonce();
     helperReady = false;
+    frameShown = false;
+    frameSettleId = null;
     bridgeLost = false;
     frameUrl = URL.createObjectURL(new Blob([injectHelper(pageHtml, nonce)], { type: "text/html;charset=utf-8" }));
   }
@@ -383,6 +394,10 @@
       return;
     }
     if (parsed.viewport) lastViewport = parsed.viewport;
+    if (parsed.type === "settled") {
+      if (parsed.id === frameSettleId) frameShown = true;
+      return;
+    }
     if (parsed.type === "ready") {
       helperReady = true;
       bridgeLost = false;
@@ -442,9 +457,12 @@
     // Every load (including the page navigating itself away) starts without a
     // bridge until this load's bridge answers.
     helperReady = false;
+    frameShown = false;
+    frameSettleId = ++requestSeq;
     selection = null;
     pendingPick = null;
     toFrame({ type: "ping" });
+    toFrame({ type: "settle", id: frameSettleId });
     if (readyTimer) clearTimeout(readyTimer);
     readyTimer = setTimeout(() => {
       if (!helperReady) {
@@ -1016,9 +1034,11 @@
   /** The preview closed while an update was loading: show nothing. */
   let destroyed = false;
 
-  async function checkVersion() {
+  /** `force`: the gateway just said the file is not the version on screen
+   *  (a refused publish), so the banner should not wait for the next poll. */
+  async function checkVersion(force = false) {
     const now = Date.now();
-    if (versionInFlight || now - lastVersionCheck < VERSION_MIN_GAP_MS) return;
+    if (versionInFlight || (!force && now - lastVersionCheck < VERSION_MIN_GAP_MS)) return;
     versionInFlight = true;
     lastVersionCheck = now;
     try {
@@ -1857,7 +1877,14 @@
       {/if}
     </section>
   {:else if panel === "share" && !isImage}
-    <ArtifactShareSheet {threadId} path={artifact.path} {sha} onclose={() => (panel = "none")} onstatus={onShareStatus} />
+    <ArtifactShareSheet
+      {threadId}
+      path={artifact.path}
+      sha={publishableSha}
+      onclose={() => (panel = "none")}
+      onstatus={onShareStatus}
+      onfilechanged={() => void checkVersion(true)}
+    />
   {/if}
 
   {#if drafts.length > 0 || sendState !== "idle"}

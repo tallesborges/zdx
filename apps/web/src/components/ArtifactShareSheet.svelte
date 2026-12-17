@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick as afterRender } from "svelte";
   import { api, ApiError, formatBytes } from "$lib/api";
   import {
     DEFAULT_EXPIRY,
     SHARE_EXPIRIES,
-    clock,
     endedLine,
     expiryLine,
+    historyLine,
     pastExpiryHere,
     type ShareExpiry,
     type ShareStatus,
@@ -18,7 +18,9 @@
     /** The concrete thread id (never `active`): writes go to it. */
     threadId: string;
     path: string;
-    /** SHA-256 of the bytes on screen: the version a new link publishes. */
+    /** SHA-256 of the bytes on screen: the version a new link, or Update
+     *  shared version, publishes. `null` while the artifact's page is not
+     *  what the preview shows (still loading, or the page moved away). */
     sha: string | null;
     /** The file is no longer on the bot host: its link can still be read and
      *  revoked, nothing else. */
@@ -26,16 +28,19 @@
     onclose: () => void;
     /** Every state read or written, so the toolbar can mark an active link. */
     onstatus?: (status: ShareStatus) => void;
+    /** A publish was refused because the file is no longer the version on
+     *  screen (412): the preview checks for the new version now. */
+    onfilechanged?: () => void;
   }
 
-  let { threadId, path, sha, gone = false, onclose, onstatus }: Props = $props();
+  let { threadId, path, sha, gone = false, onclose, onstatus, onfilechanged }: Props = $props();
 
   /** The Worker's answer; `null` until the first read. */
   let status = $state<ShareStatus | null>(null);
   let loadError = $state("");
   /** Sharing is not set up on this server (503): nothing to retry here. */
   let unavailable = $state(false);
-  let busy = $state<null | "load" | "create" | "expiry" | "revoke">("load");
+  let busy = $state<null | "load" | "create" | "update" | "expiry" | "revoke">("load");
   let error = $state("");
   let notice = $state("");
   let choice = $state<ShareExpiry>(DEFAULT_EXPIRY);
@@ -43,6 +48,7 @@
   let copied = $state(false);
   let now = $state(Date.now());
   let linkInput = $state<HTMLInputElement | null>(null);
+  let sheet = $state<HTMLElement | null>(null);
   let destroyed = false;
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   let tick: ReturnType<typeof setInterval> | null = null;
@@ -105,7 +111,11 @@
 
   /** One write at a time. After a failure the state is read again: the
    *  write may have happened, or another device may have changed the link. */
-  async function write(kind: "create" | "expiry" | "revoke", action: () => Promise<ShareStatus>, done: string): Promise<boolean> {
+  async function write(
+    kind: "create" | "update" | "expiry" | "revoke",
+    action: () => Promise<ShareStatus>,
+    done: string,
+  ): Promise<boolean> {
     if (busy) return false;
     busy = kind;
     error = "";
@@ -124,11 +134,23 @@
       if (destroyed) return false;
       error = e instanceof ApiError ? e.message : String(e);
       notify("error");
+      if (e instanceof ApiError && e.status === 412) onfilechanged?.();
       await load(true);
       return false;
     } finally {
-      if (!destroyed) busy = null;
+      if (!destroyed) {
+        busy = null;
+        void revealMessage();
+      }
     }
+  }
+
+  /** The outcome line is at the end of the sheet, which scrolls on a phone:
+   *  scroll the sheet itself to it (never `scrollIntoView`, which also
+   *  scrolls the app around the frame). */
+  async function revealMessage() {
+    await afterRender();
+    if (sheet && (error || notice)) sheet.scrollTop = sheet.scrollHeight;
   }
 
   function create() {
@@ -148,6 +170,26 @@
     if (await write("expiry", () => api.setArtifactShareExpiry(threadId, path, url, next), "Expiration updated.")) {
       newExpiry = null;
     }
+  }
+
+  /** Publishes the version on screen at the same link, only after the user
+   *  confirms. It names what they saw when they tapped (the link, the version
+   *  it showed, the version on screen): a change that arrives while the
+   *  question is open is refused rather than overwritten. */
+  async function updateShared() {
+    const url = link?.url;
+    const replaces = link?.sha256;
+    const version = sha;
+    if (busy || !url || !replaces || !version) return;
+    const ok = await confirmAction(
+      "Update the shared page? Everyone with this link will see the version on screen. The link and its expiration stay the same. Notes are not included.",
+    );
+    if (!ok) return;
+    await write(
+      "update",
+      () => api.updateArtifactShare(threadId, path, { url, sha256: version, replaces }),
+      "Shared version updated. Everyone with the link now sees the version on screen.",
+    );
   }
 
   async function revoke() {
@@ -210,7 +252,13 @@
   });
 </script>
 
-<section class="share-sheet" aria-label="Share" data-share-sheet data-share-state={link ? "active" : status ? "none" : "unknown"}>
+<section
+  bind:this={sheet}
+  class="share-sheet"
+  aria-label="Share"
+  data-share-sheet
+  data-share-state={link ? "active" : status ? "none" : "unknown"}
+>
   <div class="head">
     <span class="head-icon" class:live={link !== null}><Icon name="globe" /></span>
     <p class="title">{link || gone ? "Public link" : "Share a public link"}</p>
@@ -249,16 +297,30 @@
       <Icon name="clock" size="0.75rem" />
       <span>{expiryLine(link, now)}</span>
     </p>
-    <p class="meta">Created {clock(link.created_at, now)} · {formatBytes(link.size_bytes)} snapshot</p>
+    <p class="meta" data-share-history>{historyLine(link, now)} · {formatBytes(link.size_bytes)} snapshot</p>
     {#if gone}
       <p class="callout warn" role="note" data-share-gone>
         The file is gone from the bot host, but this link still shows its copy. Revoke it to take the page down.
       </p>
     {:else if changed}
-      <p class="callout warn" role="note" data-share-changed>
-        The file changed after you shared it. This link still shows the earlier version. To share this version, revoke
-        the link and create a new one.
-      </p>
+      <div class="callout warn" role="note" data-share-changed>
+        <Icon name="triangle-alert" />
+        <div class="callout-body">
+          <p>
+            <b>This link shows another version.</b> The file on screen changed after the link's copy was made. Update
+            the shared version to show the version on screen at the same link, with the same expiration.
+          </p>
+          <button
+            type="button"
+            class="act-btn primary self-start"
+            onclick={updateShared}
+            disabled={busy !== null || !sha}
+            data-share-update
+          >
+            <Icon name="cloud-upload" /><span>{busy === "update" ? "Updating…" : "Update shared version"}</span>
+          </button>
+        </div>
+      </div>
     {/if}
     {#if !gone}
     <div class="group" role="radiogroup" aria-label="Change expiration">
@@ -304,7 +366,7 @@
       <Icon name="triangle-alert" />
       <p>
         <b>Anyone with the link can open this page</b>, without logging in. The link shows a copy of the version on
-        screen. Your notes and later changes are not included.
+        screen. Your notes are not included, and later changes only when you update the shared version.
       </p>
     </div>
     {#if status.ended}<p class="meta" data-share-ended>{endedLine(status.ended, now)}</p>{/if}
@@ -332,6 +394,13 @@
         <Icon name="link" /><span>{busy === "create" ? "Creating…" : "Create link"}</span>
       </button>
     </div>
+  {/if}
+
+  {#if status !== null && !gone && !sha}
+    <p class="meta" data-share-waiting>
+      Sharing works only while the artifact's page is on screen. Wait for it to load; a page that moves away from it
+      cannot be shared.
+    </p>
   {/if}
 
   {#if error}
@@ -439,12 +508,19 @@
     margin: 0;
   }
 
+  .callout-body {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
   .callout.warn {
     border-color: var(--color-warning-border);
     background: color-mix(in srgb, var(--color-warning) 8%, transparent);
   }
 
-  .callout.warn :global(svg) {
+  .callout.warn > :global(svg) {
     margin-top: 0.1rem;
     color: var(--color-warning);
   }

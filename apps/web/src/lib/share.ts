@@ -2,8 +2,8 @@
  * Public links for HTML artifacts: the link state the gateway answers
  * (`/api/threads/{id}/artifacts/share`, from the share Worker), the expiry
  * choices, and how the Share sheet words times. The Worker owns every rule
- * (expiry, revocation, one link per file); this file only reads its answers.
- * No `$lib` imports; tested by `share.test.mjs`.
+ * (expiry, revocation, one link per file, which version a link shows); this
+ * file only reads its answers. No `$lib` imports; tested by `share.test.mjs`.
  */
 
 export type ShareExpiry = "24h" | "7d" | "30d" | "never";
@@ -26,6 +26,9 @@ export interface ShareLink {
   /** SHA-256 of the snapshot: the version of the file the link shows. */
   sha256: string;
   size_bytes: number;
+  /** When Update shared version last replaced the snapshot; `null` (or
+   *  missing) when never. */
+  updated_at?: string | null;
 }
 
 export interface ShareEnded {
@@ -57,7 +60,8 @@ export function isShareStatus(value: unknown): value is ShareStatus {
       (link.expires_at !== null && (typeof link.expires_at !== "string" || Number.isNaN(Date.parse(link.expires_at)))) ||
       typeof link.sha256 !== "string" ||
       !HEX64.test(link.sha256) ||
-      typeof link.size_bytes !== "number"
+      typeof link.size_bytes !== "number" ||
+      (link.updated_at != null && (typeof link.updated_at !== "string" || Number.isNaN(Date.parse(link.updated_at))))
     ) {
       return false;
     }
@@ -120,6 +124,13 @@ export function expiryLine(link: ShareLink, now: number): string {
   if (link.expires_at === null) return "Never expires. It works until you revoke it.";
   if (pastExpiryHere(link, now)) return `Expiry time reached (${clock(link.expires_at, now)}). Checking the link…`;
   return `Expires ${remaining(link.expires_at, now)} · ${clock(link.expires_at, now)}`;
+}
+
+/** When the link was made, and when Update shared version last changed
+ *  what it shows: `Created today 09:00 · updated today 14:30`. */
+export function historyLine(link: ShareLink, now: number): string {
+  const created = `Created ${clock(link.created_at, now)}`;
+  return link.updated_at ? `${created} · updated ${clock(link.updated_at, now)}` : created;
 }
 
 /** Why the last link stopped working, for the not-shared state. `canShare`:

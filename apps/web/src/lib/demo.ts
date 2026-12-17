@@ -2075,9 +2075,9 @@ const DEMO_SHARE_SPAN: Record<ShareExpiry, number | null> = {
 };
 
 export async function demoShare(
-  op: "status" | "create" | "expiry" | "revoke",
+  op: "status" | "create" | "update" | "expiry" | "revoke",
   path: string,
-  req?: { expires?: ShareExpiry; sha256?: string; url?: string },
+  req?: { expires?: ShareExpiry; sha256?: string; url?: string; replaces?: string },
 ): Promise<ShareStatus> {
   const w = window as unknown as {
     __zdxDemoShareFail?: { op: string; status: number; message: string };
@@ -2119,9 +2119,27 @@ export async function demoShare(
           expires_at: expiry(req!.expires!),
           sha256: req!.sha256!,
           size_bytes: blob.size,
+          updated_at: null,
         },
         ended: null,
       };
+      break;
+    }
+    case "update": {
+      if (!current.share) throw new ApiError("This link is no longer active.", 409);
+      if (current.share.url !== req!.url) throw new ApiError("This link was replaced by a newer one.", 409);
+      if (current.share.sha256 === req!.sha256) break;
+      if (current.share.sha256 !== req!.replaces) {
+        throw new ApiError("The link now shows another version, maybe updated from another device. Nothing was changed.", 409);
+      }
+      const blob = await demoArtifactBlob(path);
+      const onDisk = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())))
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+      if (onDisk !== req!.sha256) {
+        throw new ApiError("The file changed again after the version on screen. Update the preview, check the new version, then update the shared version.", 412);
+      }
+      current = { share: { ...current.share, sha256: onDisk, size_bytes: blob.size, updated_at: iso(now) }, ended: null };
       break;
     }
     case "expiry":

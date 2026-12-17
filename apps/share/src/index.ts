@@ -6,8 +6,8 @@
  * Mac is contacted.
  *
  * Admin: `/api/v1/artifacts/<ref>/share` (Bearer `ADMIN_TOKEN`) is what the
- * ZDX gateway calls to read, create, re-time, and revoke the one link of an
- * artifact. `GET /api/v1/shares` lists the active links, to find and revoke
+ * ZDX gateway calls to read, create, update, re-time, and revoke the one link
+ * of an artifact. `GET /api/v1/shares` lists the active links, to find and revoke
  * one whose file is gone. `<ref>` is an opaque 64-hex id the gateway derives; no local
  * path reaches this Worker.
  *
@@ -18,10 +18,20 @@
  *   win and an artifact never has two active links. R2's etag is the MD5 of
  *   the body only, so each write stores a fresh random revision as the body:
  *   with an empty body every state would have the same etag and the
- *   conditions would always pass.
- * - `content/<id>`: the snapshot, `id` = SHA-256 of the link token, custom
- *   metadata `ref`. A snapshot is served only while its slot is active and
- *   names the same id, so expiry and revocation hold on every request.
+ *   conditions would always pass. A link that was never updated keeps the
+ *   `v: "1"` metadata older Workers read; an updated one is `v: "2"` and
+ *   names its current snapshot, which an older Worker does not read (it
+ *   answers 404 rather than serve an earlier version).
+ * - `content/<id>`: the link's first snapshot, `id` = SHA-256 of the link
+ *   token, custom metadata `ref`.
+ * - `versions/<id>/<snapshot>`: a later snapshot of the same link (an
+ *   update), custom metadata `ref`.
+ * - `links/<id>`: the `ref` of an updated link, so its address still resolves
+ *   after its first snapshot is deleted.
+ * A snapshot is served only while its slot is active and names it, so
+ * expiry, revocation, and updates hold on every request. Snapshots are never
+ * changed: an update writes a new one and switches the slot to it with one
+ * conditional write, so a reader gets the old or the new one, whole.
  */
 
 export interface Env {
@@ -46,8 +56,12 @@ const MIN_ADMIN_TOKEN = 32;
 const TOKEN_BYTES = 32;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const SNAPSHOT_RE = /^[0-9a-f]{32}$/;
 /** Orphan snapshots (an upload whose slot write lost or never ran) are swept after this. */
 const ORPHAN_AGE = HOUR;
+/** A snapshot an update replaced stays this long, so a read that began
+ *  before the switch can finish; the daily sweep deletes it after that. */
+const REPLACED_KEEP = HOUR;
 
 /**
  * The snapshot runs in an opaque origin: no cookies, storage, or service
@@ -69,12 +83,23 @@ type ActiveSlot = {
   expires_at: number | null;
   sha256: string;
   size: number;
+  /** Both set once the link was updated: its snapshot is
+   *  `versions/<id>/<snapshot>`. Both null: `content/<id>`. */
+  snapshot: string | null;
+  updated_at: number | null;
 };
 type EndedSlot = { state: "ended"; reason: "revoked" | "expired"; ended_at: number; last_id: string };
 type Slot = ActiveSlot | EndedSlot;
 
 export interface StatusBody {
-  share: { url: string; created_at: string; expires_at: string | null; sha256: string; size_bytes: number } | null;
+  share: {
+    url: string;
+    created_at: string;
+    expires_at: string | null;
+    sha256: string;
+    size_bytes: number;
+    updated_at: string | null;
+  } | null;
   ended: { reason: "revoked" | "expired"; at: string } | null;
 }
 
@@ -88,8 +113,8 @@ export default {
     return unavailable(request);
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    await sweep(env, Date.now());
+  async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await sweep(env, controller.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;
 
@@ -99,20 +124,27 @@ async function servePublic(request: Request, env: Env, ctx: ExecutionContext, to
   if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET, HEAD");
   if (!TOKEN_RE.test(token)) return unavailable(request);
   const id = await sha256Hex(token);
-  const content = await env.SHARES.get(contentKey(id));
-  if (!content) return unavailable(request);
-  const ref = content.customMetadata?.ref ?? "";
+  // The first snapshot names the ref; an updated link may have lost it and
+  // is found through its index.
+  const first = await env.SHARES.get(contentKey(id));
+  const ref = first?.customMetadata?.ref ?? (await env.SHARES.head(linkKey(id)))?.customMetadata?.ref ?? "";
   const slot = HEX64_RE.test(ref) ? parseSlot((await env.SHARES.head(slotKey(ref)))?.customMetadata) : null;
   const now = Date.now();
   if (!slot || slot.state !== "active" || slot.id !== id || isExpired(slot, now)) {
-    await content.body.cancel();
-    // A snapshot its slot no longer names can never be served again: ids are
+    await first?.body.cancel();
+    // A link its slot no longer names can never be served again: ids are
     // random and a slot only moves to new ones. An expired but still active
     // slot is left to the sweep, which ends it by a conditional write first,
     // so a change of expiry made at that moment cannot lose its snapshot.
-    if (slot && (slot.state === "ended" || slot.id !== id)) ctx.waitUntil(env.SHARES.delete(contentKey(id)));
+    if (slot && (slot.state === "ended" || slot.id !== id)) ctx.waitUntil(purgeLink(env, id));
     return unavailable(request);
   }
+  let content = first;
+  if (slot.snapshot !== null) {
+    await first?.body.cancel();
+    content = await env.SHARES.get(versionKey(id, slot.snapshot));
+  }
+  if (!content) return unavailable(request);
   const headers = new Headers();
   privateHeaders(headers);
   headers.set("Content-Type", content.httpMetadata?.contentType ?? "text/html");
@@ -167,6 +199,9 @@ const ADMIN_PATH = /^\/api\/v1\/artifacts\/([^/]+)\/share$/;
 /** The link a change is meant for (SHA-256 of its token): a change never
  *  lands on a link that replaced the one the user saw. */
 const LINK_HEADER = "X-Zdx-Link-Id";
+/** The snapshot an update replaces (its SHA-256, as the user saw the link
+ *  show it): an update never overwrites a version it did not see. */
+const REPLACES_HEADER = "X-Zdx-Replaces";
 
 async function serveAdmin(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   const auth = await authorize(request, env);
@@ -188,12 +223,14 @@ async function serveAdmin(request: Request, env: Env, ctx: ExecutionContext, url
       return json(200, statusOf((await readSlot(env, ref)).slot, Date.now(), origin));
     case "POST":
       return createShare(request, env, ctx, ref, url, origin);
+    case "PUT":
+      return updateShare(request, env, ref, origin);
     case "PATCH":
       return changeExpiry(request, env, ref, origin);
     case "DELETE":
       return revokeShare(request, env, ref, origin);
     default:
-      return methodNotAllowed("GET, POST, PATCH, DELETE");
+      return methodNotAllowed("GET, POST, PUT, PATCH, DELETE");
   }
 }
 
@@ -217,14 +254,8 @@ async function createShare(
 ): Promise<Response> {
   const expires = url.searchParams.get("expires") ?? "";
   if (!isExpiry(expires)) return apiError(400, "invalid", "expires must be one of 24h, 7d, 30d, never.");
-  const declared = (request.headers.get("X-Zdx-Sha256") ?? "").toLowerCase();
-  if (!HEX64_RE.test(declared)) return apiError(400, "invalid", "X-Zdx-Sha256 must be the body's SHA-256 in hex.");
-  if (!(request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("text/html")) {
-    return apiError(415, "unsupported", "Only text/html snapshots are accepted.");
-  }
-  const lengthHeader = request.headers.get("Content-Length");
-  if (lengthHeader === null || !/^\d+$/.test(lengthHeader)) return apiError(411, "length_required", "Content-Length is required.");
-  if (Number(lengthHeader) > MAX_BYTES) return tooLarge();
+  const upload = uploadHeaders(request);
+  if (upload instanceof Response) return upload;
 
   const { slot: current, etag } = await readSlot(env, ref);
   const now = Date.now();
@@ -232,18 +263,12 @@ async function createShare(
     return apiError(409, "already_shared", "This artifact already has an active link.", statusOf(current, now, origin));
   }
 
-  const body = await request.arrayBuffer();
-  if (body.byteLength > MAX_BYTES) return tooLarge();
-  if (body.byteLength !== Number(lengthHeader)) return apiError(400, "invalid", "The body does not match Content-Length.");
-  const digest = hex(await crypto.subtle.digest("SHA-256", body));
-  if (digest !== declared) return apiError(400, "invalid", "The body does not match X-Zdx-Sha256.");
+  const body = await readUpload(request, upload);
+  if (body instanceof Response) return body;
 
   const token = newToken();
   const id = await sha256Hex(token);
-  await env.SHARES.put(contentKey(id), body, {
-    httpMetadata: { contentType: isUtf8(body) ? "text/html; charset=utf-8" : "text/html" },
-    customMetadata: { ref },
-  });
+  await env.SHARES.put(contentKey(id), body, snapshotOptions(body, ref));
   const duration = EXPIRIES[expires];
   const created = Date.now();
   const next: ActiveSlot = {
@@ -252,8 +277,10 @@ async function createShare(
     token,
     created_at: created,
     expires_at: duration === null ? null : created + duration,
-    sha256: digest,
+    sha256: upload.sha256,
     size: body.byteLength,
+    snapshot: null,
+    updated_at: null,
   };
   const written = await writeSlot(env, ref, next, etag);
   if (!written) {
@@ -265,11 +292,93 @@ async function createShare(
       ? apiError(409, "already_shared", "This artifact already has an active link.", status)
       : apiError(409, "conflict", "The link changed at the same time. Try again.", status);
   }
-  if (current) {
-    const old = current.state === "active" ? current.id : current.last_id;
-    ctx.waitUntil(env.SHARES.delete(contentKey(old)));
-  }
+  if (current) ctx.waitUntil(purgeLink(env, current.state === "active" ? current.id : current.last_id));
   return json(201, statusOf(next, Date.now(), origin));
+}
+
+/**
+ * Replaces the snapshot of the link the caller saw with the body. The
+ * address, creation time, and expiry stay. `X-Zdx-Replaces` names the
+ * snapshot the caller saw that link show: when the link shows another one
+ * (another device updated it), nothing changes (409 `version_changed`), so a
+ * stale tab never overwrites a newer version. When the link already shows
+ * the body (a retry after a lost answer), the answer is its state.
+ *
+ * The new snapshot is uploaded to its own key first, then one conditional
+ * write switches the slot to it: until then readers get the old snapshot,
+ * after it the new one, and a failed or refused update leaves the link as it
+ * was. The slot is checked again right before each switch (expiry is a time,
+ * not a write, so the etag alone does not catch it), and a slot changed in
+ * between (a change of expiry) is read again, checked again, and its expiry
+ * kept. The replaced snapshot stays for `REPLACED_KEEP`, so a read that
+ * began before the switch can finish.
+ */
+async function updateShare(request: Request, env: Env, ref: string, origin: string): Promise<Response> {
+  const link = linkId(request);
+  if (!link) return apiError(400, "invalid", `${LINK_HEADER} must name the link to update.`);
+  const replaces = (request.headers.get(REPLACES_HEADER) ?? "").toLowerCase();
+  if (!HEX64_RE.test(replaces)) {
+    return apiError(400, "invalid", `${REPLACES_HEADER} must be the SHA-256 of the snapshot the link showed.`);
+  }
+  const upload = uploadHeaders(request);
+  if (upload instanceof Response) return upload;
+
+  let read = await readSlot(env, ref);
+  const first = checkUpdate(read.slot, read.etag, link, replaces, upload.sha256, Date.now(), origin);
+  if (first instanceof Response) return first;
+  const body = await readUpload(request, upload);
+  if (body instanceof Response) return body;
+
+  const snapshot = newSnapshotId();
+  const key = versionKey(link, snapshot);
+  await env.SHARES.put(key, body, snapshotOptions(body, ref));
+  await env.SHARES.put(linkKey(link), "", { customMetadata: { ref } });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // Read after the upload: a change of expiry may have landed meanwhile.
+    read = await readSlot(env, ref);
+    const checked = checkUpdate(read.slot, read.etag, link, replaces, upload.sha256, Date.now(), origin);
+    if (checked instanceof Response) {
+      // Refused after the upload: this snapshot is never linked. The index
+      // goes too only when the link can never be live again (ended, or
+      // replaced by a new link): an expired but active slot can still be
+      // given a new expiry by a change that read it before it expired.
+      const over = read.slot !== null && (read.slot.state === "ended" || read.slot.id !== link);
+      await env.SHARES.delete(over ? [key, linkKey(link)] : [key]);
+      return checked;
+    }
+    const next: ActiveSlot = { ...checked.slot, sha256: upload.sha256, size: body.byteLength, snapshot, updated_at: Date.now() };
+    if (await writeSlot(env, ref, next, checked.etag)) {
+      const status = statusOf(next, Date.now(), origin);
+      if (status.share) return json(200, status);
+      // Past the expiry it carried by now. A change of expiry may have given
+      // it a new one since: answer what the link is, not what was written.
+      const latest = statusOf((await readSlot(env, ref)).slot, Date.now(), origin);
+      return latest.share ? json(200, latest) : apiError(409, "not_shared", "This artifact has no active link.", latest);
+    }
+  }
+  await env.SHARES.delete(key);
+  return apiError(409, "conflict", "The link kept changing. Try again.", statusOf((await readSlot(env, ref)).slot, Date.now(), origin));
+}
+
+/** The slot an update may switch, or the answer that ends it. */
+function checkUpdate(
+  slot: Slot | null,
+  etag: string | null,
+  link: string,
+  replaces: string,
+  sha256: string,
+  now: number,
+  origin: string,
+): { slot: ActiveSlot; etag: string } | Response {
+  if (!slot || slot.state !== "active" || isExpired(slot, now) || etag === null) {
+    return apiError(409, "not_shared", "This artifact has no active link.", statusOf(slot, now, origin));
+  }
+  if (slot.id !== link) return apiError(409, "replaced", "This link was replaced by a newer one.", statusOf(slot, now, origin));
+  if (slot.sha256 === sha256) return json(200, statusOf(slot, now, origin));
+  if (slot.sha256 !== replaces) {
+    return apiError(409, "version_changed", "The link shows another version than the one this update replaces.", statusOf(slot, now, origin));
+  }
+  return { slot, etag };
 }
 
 async function changeExpiry(request: Request, env: Env, ref: string, origin: string): Promise<Response> {
@@ -304,7 +413,7 @@ async function changeExpiry(request: Request, env: Env, ref: string, origin: str
  * a newer link replaced it, nothing changes (409 `replaced`). Every outcome
  * that leaves the link ended is written: an expired link is ended by the
  * same conditional write, so a change of expiry racing this revoke cannot
- * bring it back, and a retry deletes the snapshot again in case the first
+ * bring it back, and a retry deletes the snapshots again in case the first
  * delete failed.
  */
 async function revokeShare(request: Request, env: Env, ref: string, origin: string): Promise<Response> {
@@ -315,7 +424,7 @@ async function revokeShare(request: Request, env: Env, ref: string, origin: stri
     const now = Date.now();
     if (!slot || etag === null) return json(200, statusOf(slot, now, origin));
     if (slot.state === "ended") {
-      if (slot.last_id === expected) await env.SHARES.delete(contentKey(expected));
+      if (slot.last_id === expected) await purgeLink(env, expected);
       return json(200, statusOf(slot, now, origin));
     }
     if (slot.id !== expected) {
@@ -325,8 +434,9 @@ async function revokeShare(request: Request, env: Env, ref: string, origin: stri
       ? { state: "ended", reason: "expired", ended_at: slot.expires_at ?? now, last_id: slot.id }
       : { state: "ended", reason: "revoked", ended_at: now, last_id: slot.id };
     if (await writeSlot(env, ref, ended, etag)) {
-      // Removed before answering: once the gateway hears "revoked", the bytes are gone.
-      await env.SHARES.delete(contentKey(slot.id));
+      // Removed before answering: once the gateway hears "revoked", the bytes
+      // of every version are gone.
+      await purgeLink(env, slot.id);
       return json(200, statusOf(ended, now, origin));
     }
   }
@@ -336,9 +446,12 @@ async function revokeShare(request: Request, env: Env, ref: string, origin: stri
 // ---------------------------------------------------------------- sweep
 
 /**
- * Daily: an expired link's slot becomes `ended`/`expired` and its snapshot is
- * deleted; snapshots that no slot points to (older than an hour) are deleted.
- * Serving never depends on this; it only removes bytes no request can reach.
+ * Daily: an expired link's slot becomes `ended`/`expired` and its snapshots
+ * are deleted; snapshots and indexes that no active slot names (older than an
+ * hour) are deleted, and so is a snapshot an update replaced, once
+ * `REPLACED_KEEP` has passed since the update. Serving never depends on
+ * this; it only removes bytes no request can reach. `now` is the scheduled
+ * time, so a test can run it later than the real clock.
  */
 async function sweep(env: Env, now: number): Promise<void> {
   let cursor: string | undefined;
@@ -349,21 +462,39 @@ async function sweep(env: Env, now: number): Promise<void> {
       if (!slot || slot.state !== "active" || !isExpired(slot, now)) continue;
       const ended: EndedSlot = { state: "ended", reason: "expired", ended_at: slot.expires_at ?? now, last_id: slot.id };
       const written = await writeSlot(env, object.key.slice("slots/".length), ended, object.etag);
-      if (written) await env.SHARES.delete(contentKey(slot.id));
+      if (written) await purgeLink(env, slot.id);
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
+  // Each object is kept while its slot names its link as active, expired or
+  // not: only the conditional write above ends a link, and only then are
+  // its snapshots deleted.
+  const replacedLately = (slot: ActiveSlot) => slot.updated_at !== null && now - slot.updated_at < REPLACED_KEEP;
+  await sweepObjects(env, "content/", now, (rest, slot) => slot.id === rest && (slot.snapshot === null || replacedLately(slot)));
+  await sweepObjects(env, "versions/", now, (rest, slot) => {
+    const [id, snapshot] = rest.split("/");
+    return slot.id === id && (slot.snapshot === snapshot || replacedLately(slot));
+  });
+  await sweepObjects(env, "links/", now, (rest, slot) => slot.id === rest);
+}
+
+/** Deletes each object under `prefix` uploaded more than `ORPHAN_AGE` ago
+ *  unless its slot is active and `keep` says the slot still needs it. */
+async function sweepObjects(
+  env: Env,
+  prefix: string,
+  now: number,
+  keep: (rest: string, slot: ActiveSlot) => boolean,
+): Promise<void> {
+  let cursor: string | undefined;
   do {
-    const page = await env.SHARES.list({ prefix: "content/", cursor, include: ["customMetadata"] });
+    const page = await env.SHARES.list({ prefix, cursor, include: ["customMetadata"] });
     for (const object of page.objects) {
       if (now - object.uploaded.getTime() < ORPHAN_AGE) continue;
-      const id = object.key.slice("content/".length);
       const ref = object.customMetadata?.ref ?? "";
       const slot = HEX64_RE.test(ref) ? parseSlot((await env.SHARES.head(slotKey(ref)))?.customMetadata) : null;
-      // Kept while its slot names it as active, expired or not: only the
-      // conditional write above ends a link, and only then is it deleted.
-      if (slot?.state === "active" && slot.id === id) continue;
+      if (slot?.state === "active" && keep(object.key.slice(prefix.length), slot)) continue;
       await env.SHARES.delete(object.key);
     }
     cursor = page.truncated ? page.cursor : undefined;
@@ -378,6 +509,29 @@ function slotKey(ref: string): string {
 
 function contentKey(id: string): string {
   return `content/${id}`;
+}
+
+function versionKey(id: string, snapshot: string): string {
+  return `versions/${id}/${snapshot}`;
+}
+
+function linkKey(id: string): string {
+  return `links/${id}`;
+}
+
+/**
+ * Deletes every object of a link that ended or was replaced by a new link:
+ * its first snapshot, its later ones, and its index. Link ids are random and
+ * never reused, so none of them can be served again.
+ */
+async function purgeLink(env: Env, id: string): Promise<void> {
+  await env.SHARES.delete([contentKey(id), linkKey(id)]);
+  let cursor: string | undefined;
+  do {
+    const page = await env.SHARES.list({ prefix: `versions/${id}/`, cursor });
+    if (page.objects.length > 0) await env.SHARES.delete(page.objects.map((object) => object.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
 }
 
 /**
@@ -426,7 +580,7 @@ function isExpired(slot: ActiveSlot, now: number): boolean {
 
 function slotMetadata(slot: Slot): Record<string, string> {
   if (slot.state === "active") {
-    return {
+    const meta: Record<string, string> = {
       v: "1",
       state: "active",
       id: slot.id,
@@ -436,31 +590,47 @@ function slotMetadata(slot: Slot): Record<string, string> {
       sha256: slot.sha256,
       size: String(slot.size),
     };
+    if (slot.snapshot === null || slot.updated_at === null) return meta;
+    return { ...meta, v: "2", snapshot: slot.snapshot, updated_at: String(slot.updated_at) };
   }
   return { v: "1", state: "ended", reason: slot.reason, ended_at: String(slot.ended_at), last_id: slot.last_id };
 }
 
 /** A slot that does not parse counts as no link; the next write replaces it (by etag). */
 function parseSlot(meta: Record<string, string> | undefined): Slot | null {
-  if (!meta || meta.v !== "1") return null;
+  if (!meta) return null;
   const time = (value: string | undefined) => (value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN);
-  if (meta.state === "active") {
+  if (meta.state === "active" && (meta.v === "1" || meta.v === "2")) {
     const created = time(meta.created_at);
     const expires = meta.expires_at === "never" ? null : time(meta.expires_at);
     const size = time(meta.size);
+    const snapshot = meta.v === "2" ? (meta.snapshot ?? "") : null;
+    const updated = meta.v === "2" ? time(meta.updated_at) : null;
     if (
       !HEX64_RE.test(meta.id ?? "") ||
       !TOKEN_RE.test(meta.token ?? "") ||
       !HEX64_RE.test(meta.sha256 ?? "") ||
       Number.isNaN(created) ||
       Number.isNaN(size) ||
-      (expires !== null && Number.isNaN(expires))
+      (expires !== null && Number.isNaN(expires)) ||
+      (snapshot !== null && !SNAPSHOT_RE.test(snapshot)) ||
+      (updated !== null && Number.isNaN(updated))
     ) {
       return null;
     }
-    return { state: "active", id: meta.id, token: meta.token, created_at: created, expires_at: expires, sha256: meta.sha256, size };
+    return {
+      state: "active",
+      id: meta.id,
+      token: meta.token,
+      created_at: created,
+      expires_at: expires,
+      sha256: meta.sha256,
+      size,
+      snapshot,
+      updated_at: updated,
+    };
   }
-  if (meta.state === "ended") {
+  if (meta.state === "ended" && meta.v === "1") {
     const at = time(meta.ended_at);
     if ((meta.reason !== "revoked" && meta.reason !== "expired") || Number.isNaN(at) || !HEX64_RE.test(meta.last_id ?? "")) {
       return null;
@@ -481,9 +651,47 @@ function statusOf(slot: Slot | null, now: number, origin: string): StatusBody {
       expires_at: slot.expires_at === null ? null : iso(slot.expires_at),
       sha256: slot.sha256,
       size_bytes: slot.size,
+      updated_at: slot.updated_at === null ? null : iso(slot.updated_at),
     },
     ended: null,
   };
+}
+
+// ---------------------------------------------------------------- uploads
+
+/** The headers of a snapshot upload (create or update): its SHA-256,
+ *  `text/html`, and a length within the limit. Checked before the body is read. */
+function uploadHeaders(request: Request): { sha256: string; length: number } | Response {
+  const sha256 = (request.headers.get("X-Zdx-Sha256") ?? "").toLowerCase();
+  if (!HEX64_RE.test(sha256)) return apiError(400, "invalid", "X-Zdx-Sha256 must be the body's SHA-256 in hex.");
+  if (!(request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("text/html")) {
+    return apiError(415, "unsupported", "Only text/html snapshots are accepted.");
+  }
+  const length = request.headers.get("Content-Length");
+  if (length === null || !/^\d+$/.test(length)) return apiError(411, "length_required", "Content-Length is required.");
+  if (Number(length) > MAX_BYTES) return tooLarge();
+  return { sha256, length: Number(length) };
+}
+
+/** Reads the snapshot and checks it against its headers. */
+async function readUpload(request: Request, upload: { sha256: string; length: number }): Promise<ArrayBuffer | Response> {
+  const body = await request.arrayBuffer();
+  if (body.byteLength > MAX_BYTES) return tooLarge();
+  if (body.byteLength !== upload.length) return apiError(400, "invalid", "The body does not match Content-Length.");
+  const digest = hex(await crypto.subtle.digest("SHA-256", body));
+  if (digest !== upload.sha256) return apiError(400, "invalid", "The body does not match X-Zdx-Sha256.");
+  return body;
+}
+
+function snapshotOptions(body: ArrayBuffer, ref: string): R2PutOptions {
+  return {
+    httpMetadata: { contentType: isUtf8(body) ? "text/html; charset=utf-8" : "text/html" },
+    customMetadata: { ref },
+  };
+}
+
+function newSnapshotId(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
 }
 
 // ---------------------------------------------------------------- helpers

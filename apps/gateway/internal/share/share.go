@@ -1,11 +1,11 @@
 // Package share is the gateway's client for the zdx share Worker
-// (`apps/share`): it reads, creates, re-times, and revokes the one public
-// link of an HTML artifact. The Worker is the only place a link's state
-// lives; this package keeps nothing on disk.
+// (`apps/share`): it reads, creates, updates, re-times, and revokes the one
+// public link of an HTML artifact. The Worker is the only place a link's
+// state lives; this package keeps nothing on disk.
 //
 // Only the gateway's authenticated Mini App routes call it. No agent tool or
 // CLI command publishes, and nothing is shared without a user's explicit
-// Create.
+// Create, or updated without their confirmed Update shared version.
 package share
 
 import (
@@ -64,6 +64,9 @@ type Link struct {
 	// SHA256 is the snapshot's hash: the version of the file the link shows.
 	SHA256    string `json:"sha256"`
 	SizeBytes int64  `json:"size_bytes"`
+	// UpdatedAt is when the snapshot was last replaced in place, nil when
+	// never (or when the Worker predates updates).
+	UpdatedAt *time.Time `json:"updated_at"`
 }
 
 // Ended says why the last link stopped working.
@@ -77,11 +80,14 @@ const (
 	CodeAlreadyShared = "already_shared"
 	CodeNotShared     = "not_shared"
 	// CodeReplaced: the change named a link that a newer one replaced.
-	CodeReplaced      = "replaced"
-	CodeConflict      = "conflict"
-	CodeTooLarge      = "too_large"
-	CodeUnauthorized  = "unauthorized"
-	CodeNotConfigured = "not_configured"
+	CodeReplaced = "replaced"
+	// CodeVersionChanged: an update named a snapshot the link no longer
+	// shows (another device updated it).
+	CodeVersionChanged = "version_changed"
+	CodeConflict       = "conflict"
+	CodeTooLarge       = "too_large"
+	CodeUnauthorized   = "unauthorized"
+	CodeNotConfigured  = "not_configured"
 )
 
 // Error is a refusal the Worker answered.
@@ -105,6 +111,10 @@ var ErrForeignLink = errors.New("not a link of this share service")
 // timeout, unreadable reply). A write may still have happened: read the
 // status again before saying what the link is.
 var ErrNoAnswer = errors.New("share worker did not answer")
+
+// ErrUpdateUnsupported is a Worker deployed before links could be updated
+// (it answers 405 to the update). It changed nothing.
+var ErrUpdateUnsupported = errors.New("the share worker cannot update links")
 
 // Client talks to the Worker's admin API.
 type Client struct {
@@ -170,7 +180,10 @@ type expect int
 const (
 	anyState expect = iota
 	activeLink
-	noLink
+	// endedLink: no active link and a record of how it ended. A Worker that
+	// does not read the link's state (an older Worker after an update) answers
+	// "never shared" without ending anything; that is not a revoke.
+	endedLink
 )
 
 // Status reads the artifact's link state.
@@ -189,6 +202,41 @@ func (c *Client) Create(ctx context.Context, ref string, html []byte, expires st
 	headers.Set("Content-Type", "text/html")
 	headers.Set("X-Zdx-Sha256", hex.EncodeToString(sum[:]))
 	return c.do(ctx, http.MethodPost, ref, url.Values{"expires": {expires}}, headers, html, uploadTimeout, activeLink)
+}
+
+// Update replaces the snapshot of link, the active link the user saw, with
+// html. The address and expiry stay. replaces is the SHA-256 of the snapshot
+// the user saw that link show: the Worker changes nothing when the link shows
+// another one ([CodeVersionChanged]), no longer is active ([CodeNotShared]),
+// or was replaced by a newer link ([CodeReplaced]). When the link already
+// shows html, it answers the state, so a retry is safe.
+func (c *Client) Update(ctx context.Context, ref, link, replaces string, html []byte) (Status, error) {
+	if !hexPattern.MatchString(replaces) {
+		return Status{}, fmt.Errorf("invalid snapshot hash %q", replaces)
+	}
+	id, err := c.LinkID(link)
+	if err != nil {
+		return Status{}, err
+	}
+	sum := sha256.Sum256(html)
+	digest := hex.EncodeToString(sum[:])
+	headers := http.Header{}
+	headers.Set("Content-Type", "text/html")
+	headers.Set("X-Zdx-Sha256", digest)
+	headers.Set("X-Zdx-Link-Id", id)
+	headers.Set("X-Zdx-Replaces", replaces)
+	status, err := c.do(ctx, http.MethodPut, ref, nil, headers, html, uploadTimeout, activeLink)
+	var refused *Error
+	if errors.As(err, &refused) && refused.HTTPStatus == http.StatusMethodNotAllowed {
+		return Status{}, ErrUpdateUnsupported
+	}
+	if err != nil {
+		return Status{}, err
+	}
+	if status.Link.URL != link || status.Link.SHA256 != digest {
+		return Status{}, fmt.Errorf("%w: the answer does not show the update", ErrNoAnswer)
+	}
+	return status, nil
 }
 
 // SetExpiry moves the expiry of link, the active link the user saw, to
@@ -210,9 +258,10 @@ func (c *Client) SetExpiry(ctx context.Context, ref, link, expires string) (Stat
 }
 
 // Revoke ends link, the active link the user saw, and deletes its
-// snapshot. When that link is no longer active it answers the state, so a
+// snapshots. When that link is no longer active it answers the state, so a
 // retry is safe; when a newer link replaced it, it fails with [CodeReplaced]
-// and changes nothing.
+// and changes nothing. Only an answer that records how the link ended
+// counts as done.
 func (c *Client) Revoke(ctx context.Context, ref, link string) (Status, error) {
 	id, err := c.LinkID(link)
 	if err != nil {
@@ -220,7 +269,7 @@ func (c *Client) Revoke(ctx context.Context, ref, link string) (Status, error) {
 	}
 	headers := http.Header{}
 	headers.Set("X-Zdx-Link-Id", id)
-	return c.do(ctx, http.MethodDelete, ref, nil, headers, nil, callTimeout, noLink)
+	return c.do(ctx, http.MethodDelete, ref, nil, headers, nil, callTimeout, endedLink)
 }
 
 // LinkID is what the Worker names a link by in a change: the SHA-256 of its
@@ -276,7 +325,7 @@ func (c *Client) do(ctx context.Context, method, ref string, query url.Values, h
 		}
 		// A success that does not show what the call did is not believed:
 		// the caller reads the state again rather than report it done.
-		if (want == activeLink && status.Link == nil) || (want == noLink && status.Link != nil) {
+		if (want == activeLink && status.Link == nil) || (want == endedLink && (status.Link != nil || status.Ended == nil)) {
 			return Status{}, fmt.Errorf("%w: the answer does not show the change", ErrNoAnswer)
 		}
 		return status, nil
@@ -333,7 +382,7 @@ func (c *Client) check(status Status) error {
 		if !strings.HasPrefix(link.URL, prefix) || !tokenPattern.MatchString(strings.TrimPrefix(link.URL, prefix)) {
 			return errors.New("link is not a share link of the configured origin")
 		}
-		if !hexPattern.MatchString(link.SHA256) || link.CreatedAt.IsZero() || link.SizeBytes < 0 {
+		if !hexPattern.MatchString(link.SHA256) || link.CreatedAt.IsZero() || link.SizeBytes < 0 || (link.UpdatedAt != nil && link.UpdatedAt.IsZero()) {
 			return errors.New("malformed link")
 		}
 	}

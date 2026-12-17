@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { clock, endedLine, expiryLine, isShareStatus, pastExpiryHere, remaining, SHARE_EXPIRIES } from "./src/lib/share.ts";
+import { clock, endedLine, expiryLine, historyLine, isShareStatus, pastExpiryHere, remaining, SHARE_EXPIRIES } from "./src/lib/share.ts";
 
 const NOW = new Date(2026, 11, 16, 14, 30).getTime();
 const at = (y, m, d, h = 12, min = 0) => new Date(y, m - 1, d, h, min).toISOString();
@@ -9,6 +9,7 @@ const link = (expires_at) => ({
   expires_at,
   sha256: "a".repeat(64),
   size_bytes: 1200,
+  updated_at: null,
 });
 
 test("the expiry choices are the Worker's, 7 days in the middle", () => {
@@ -49,9 +50,18 @@ test("lines for an active and an ended link", () => {
   expect(endedLine({ reason: "revoked", at: at(2026, 12, 16, 10, 0) }, NOW, false)).toMatch(/^Your last link was revoked today \d[^.]*\.$/);
 });
 
+test("the history line adds when the shared version was last updated", () => {
+  expect(historyLine(link(null), NOW)).toMatch(/^Created today \d[^·]*$/);
+  expect(historyLine({ ...link(null), updated_at: at(2026, 12, 16, 13, 5) }, NOW)).toMatch(/^Created today \d.* · updated today \d/);
+});
+
 test("only the gateway's shape counts as a status", () => {
   expect(isShareStatus({ share: null, ended: null })).toBe(true);
   expect(isShareStatus({ share: link(null), ended: null })).toBe(true);
+  expect(isShareStatus({ share: { ...link(null), updated_at: at(2026, 12, 16, 13, 5) }, ended: null })).toBe(true);
+  expect(isShareStatus({ share: { ...link(null), updated_at: undefined }, ended: null })).toBe(true);
+  expect(isShareStatus({ share: { ...link(null), updated_at: "yesterday" }, ended: null })).toBe(false);
+  expect(isShareStatus({ share: { ...link(null), updated_at: 5 }, ended: null })).toBe(false);
   expect(isShareStatus({ share: null, ended: { reason: "revoked", at: at(2026, 12, 1) } })).toBe(true);
   expect(isShareStatus({ share: link(null), ended: { reason: "revoked", at: at(2026, 12, 1) } })).toBe(false);
   expect(isShareStatus({ share: { ...link(null), url: "javascript:alert(1)" }, ended: null })).toBe(false);

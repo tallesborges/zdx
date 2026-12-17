@@ -27,6 +27,10 @@ import (
 type Shares interface {
 	Status(ctx context.Context, ref string) (share.Status, error)
 	Create(ctx context.Context, ref string, html []byte, expires string) (share.Status, error)
+	// Update replaces the snapshot of link with html; replaces is the
+	// snapshot the user saw that link show ([share.CodeVersionChanged] when it
+	// shows another one now).
+	Update(ctx context.Context, ref, link, replaces string, html []byte) (share.Status, error)
 	// SetExpiry and Revoke name link, the link the user saw; they refuse a
 	// link that is not the Worker's ([share.ErrForeignLink]) and change
 	// nothing when a newer link replaced it ([share.CodeReplaced]).
@@ -83,40 +87,11 @@ func (s *server) postShareCreate(w http.ResponseWriter, r *http.Request, c call)
 		writeText(w, http.StatusBadRequest, "Choose an expiry (24h, 7d, 30d, never) and name the version on screen.")
 		return
 	}
-	// The upload slot first, then resolve and read with no wait between:
-	// the file is read right after the engine names it.
-	select {
-	case s.sharePermits <- struct{}{}:
-	case <-r.Context().Done():
-		return
-	}
-	defer func() { <-s.sharePermits }()
-	file, ok := s.resolveShareable(r.Context(), w, id, path)
+	ref, html, done, ok := s.snapshotOnScreen(w, r, id, path, req.SHA256, "The file changed after you opened it. Update the preview first, then share.")
 	if !ok {
 		return
 	}
-	ref := share.Ref(file.Path)
-	release, ok := s.lockShare(w, ref)
-	if !ok {
-		return
-	}
-	defer release()
-
-	html, status := readSnapshot(file.Path)
-	if status != 0 {
-		switch status {
-		case http.StatusRequestEntityTooLarge:
-			writeText(w, status, "This file is too large to share (the limit is "+strconv.Itoa(share.MaxBytes>>20)+" MiB).")
-		default:
-			writeText(w, http.StatusNotFound, "Artifact not found")
-		}
-		return
-	}
-	sum := sha256.Sum256(html)
-	if hex.EncodeToString(sum[:]) != req.SHA256 {
-		writeText(w, http.StatusPreconditionFailed, "The file changed after you opened it. Update the preview first, then share.")
-		return
-	}
+	defer done()
 	// The Worker call outlives a client that leaves, so the next read of the
 	// state sees what happened.
 	created, err := s.shares.Create(detached(r.Context()), ref, html, req.Expires)
@@ -125,6 +100,89 @@ func (s *server) postShareCreate(w http.ResponseWriter, r *http.Request, c call)
 		return
 	}
 	writeShare(w, http.StatusCreated, created)
+}
+
+// postShareUpdate replaces what the active link shows with the version on
+// the user's screen, after they confirmed Update shared version. The
+// address and expiry stay. The body names the link on screen, the SHA-256 of
+// the version on screen, and the SHA-256 of the version the link showed:
+// when the file changed again since, nothing is published (412), and when
+// the link shows another version now (another device updated it), the Worker
+// changes nothing (409).
+func (s *server) postShareUpdate(w http.ResponseWriter, r *http.Request, c call) {
+	var req struct {
+		URL      string `json:"url"`
+		SHA256   string `json:"sha256"`
+		Replaces string `json:"replaces"`
+	}
+	id, path, ok := s.shareWrite(w, r, c, &req)
+	if !ok {
+		return
+	}
+	if req.URL == "" || !sha256Hex.MatchString(req.SHA256) || !sha256Hex.MatchString(req.Replaces) {
+		writeText(w, http.StatusBadRequest, "Name the link, the version on screen, and the version the link shows.")
+		return
+	}
+	ref, html, done, ok := s.snapshotOnScreen(w, r, id, path, req.SHA256,
+		"The file changed again after the version on screen. Update the preview, check the new version, then update the shared version.")
+	if !ok {
+		return
+	}
+	defer done()
+	updated, err := s.shares.Update(detached(r.Context()), ref, req.URL, req.Replaces, html)
+	if err != nil {
+		s.shareFailure(w, err, true)
+		return
+	}
+	writeShare(w, http.StatusOK, updated)
+}
+
+// snapshotOnScreen reads the artifact again for a publish: an upload slot,
+// then the engine's resolve and the read with no wait between, under the
+// file's lock. It answers the key, the bytes, and what releases the slot and
+// the lock, or false once it answered. The bytes must be the version on the
+// user's screen (sha); when the file changed since, nothing is published
+// (412 with changed).
+func (s *server) snapshotOnScreen(w http.ResponseWriter, r *http.Request, id, path, sha, changed string) (string, []byte, func(), bool) {
+	select {
+	case s.sharePermits <- struct{}{}:
+	case <-r.Context().Done():
+		return "", nil, nil, false
+	}
+	permit := func() { <-s.sharePermits }
+	file, ok := s.resolveShareable(r.Context(), w, id, path)
+	if !ok {
+		permit()
+		return "", nil, nil, false
+	}
+	ref := share.Ref(file.Path)
+	release, ok := s.lockShare(w, ref)
+	if !ok {
+		permit()
+		return "", nil, nil, false
+	}
+	done := func() {
+		release()
+		permit()
+	}
+	html, status := readSnapshot(file.Path)
+	if status != 0 {
+		done()
+		switch status {
+		case http.StatusRequestEntityTooLarge:
+			writeText(w, status, "This file is too large to share (the limit is "+strconv.Itoa(share.MaxBytes>>20)+" MiB).")
+		default:
+			writeText(w, http.StatusNotFound, "Artifact not found")
+		}
+		return "", nil, nil, false
+	}
+	sum := sha256.Sum256(html)
+	if hex.EncodeToString(sum[:]) != sha {
+		done()
+		writeText(w, http.StatusPreconditionFailed, changed)
+		return "", nil, nil, false
+	}
+	return ref, html, done, true
 }
 
 // postShareExpiry moves the active link's expiry to the chosen span from now.
@@ -415,6 +473,8 @@ func (s *server) shareFailure(w http.ResponseWriter, err error, write bool) {
 	switch {
 	case errors.Is(err, share.ErrForeignLink):
 		writeText(w, http.StatusBadRequest, "That is not a link of this share service. Reopen Share.")
+	case errors.Is(err, share.ErrUpdateUnsupported):
+		writeText(w, http.StatusNotImplemented, "This share service cannot update links yet: its Worker is older than this zdx. Rerun zdx share setup on the bot's machine to update it, or revoke this link and create a new one.")
 	case errors.As(err, &refused):
 		switch refused.Code {
 		case share.CodeAlreadyShared:
@@ -423,6 +483,8 @@ func (s *server) shareFailure(w http.ResponseWriter, err error, write bool) {
 			writeText(w, http.StatusConflict, "This link is no longer active.")
 		case share.CodeReplaced:
 			writeText(w, http.StatusConflict, "This link was replaced by a newer one.")
+		case share.CodeVersionChanged:
+			writeText(w, http.StatusConflict, "The link now shows another version, maybe updated from another device. Nothing was changed. Check the link, then update again if you still want to.")
 		case share.CodeConflict:
 			writeText(w, http.StatusConflict, "The link changed at the same time. Check it and try again.")
 		case share.CodeTooLarge:

@@ -9,6 +9,7 @@
     ["POST", "/threads/{id}/artifacts/feedback"],
     ["GET", "/threads/{id}/artifacts/share"],
     ["POST", "/threads/{id}/artifacts/share/create"],
+    ["POST", "/threads/{id}/artifacts/share/update"],
     ["POST", "/threads/{id}/artifacts/share/expiry"],
     ["POST", "/threads/{id}/artifacts/share/revoke"],
     ["GET", "/threads/{id}"],

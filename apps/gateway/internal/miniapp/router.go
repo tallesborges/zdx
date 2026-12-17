@@ -49,6 +49,7 @@ func (s *server) apiRoutes() []apiRoute {
 		{http.MethodPost, strings.Split("threads/{id}/artifacts/feedback", "/"), s.postFeedback},
 		get("threads/{id}/artifacts/share", s.getShare),
 		{http.MethodPost, strings.Split("threads/{id}/artifacts/share/create", "/"), s.postShareCreate},
+		{http.MethodPost, strings.Split("threads/{id}/artifacts/share/update", "/"), s.postShareUpdate},
 		{http.MethodPost, strings.Split("threads/{id}/artifacts/share/expiry", "/"), s.postShareExpiry},
 		{http.MethodPost, strings.Split("threads/{id}/artifacts/share/revoke", "/"), s.postShareRevoke},
 		get("monitor", s.getMonitor),

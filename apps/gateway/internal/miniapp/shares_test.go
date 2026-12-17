@@ -26,6 +26,7 @@ type fakeShares struct {
 	html   [][]byte
 	status func(ref string) (share.Status, error)
 	create func(ctx context.Context, ref string, html []byte, expires string) (share.Status, error)
+	update func(ref, link, replaces string, html []byte) (share.Status, error)
 	expiry func(ref, link, expires string) (share.Status, error)
 	revoke func(ref, link string) (share.Status, error)
 }
@@ -48,6 +49,14 @@ func (f *fakeShares) Create(ctx context.Context, ref string, html []byte, expire
 	f.html = append(f.html, html)
 	f.mu.Unlock()
 	return f.create(ctx, ref, html, expires)
+}
+
+func (f *fakeShares) Update(_ context.Context, ref, link, replaces string, html []byte) (share.Status, error) {
+	f.record("update", ref)
+	f.mu.Lock()
+	f.html = append(f.html, html)
+	f.mu.Unlock()
+	return f.update(ref, link, replaces, html)
 }
 
 func (f *fakeShares) SetExpiry(_ context.Context, ref, link, expires string) (share.Status, error) {
@@ -140,7 +149,7 @@ func TestShareRoutesNeedSharingSetUp(t *testing.T) {
 	if !strings.Contains(got.body, "zdx share setup") {
 		t.Fatalf("body %q", got.body)
 	}
-	for _, route := range []string{"create", "expiry", "revoke"} {
+	for _, route := range []string{"create", "update", "expiry", "revoke"} {
 		expect(t, ts.post("/api/threads/telegram-1/artifacts/share/"+route+"?path=report.html", `{}`), http.StatusServiceUnavailable, "")
 	}
 }
@@ -194,6 +203,91 @@ func TestShareCreatePublishesExactlyTheVersionOnScreen(t *testing.T) {
 	expect(t, ts.post(path, `{"expires":"7d","sha256":"`+digest("older")+`"}`), http.StatusPreconditionFailed, "")
 	if len(shares.callList()) != 1 {
 		t.Fatalf("published a version the user did not see: %v", shares.callList())
+	}
+}
+
+// updateBody names the link on screen, the version on screen, and the
+// version the link showed, as the sheet does.
+func updateBody(onScreen, linkShows string) string {
+	return `{"url":"` + testLink + `","sha256":"` + digest(onScreen) + `","replaces":"` + digest(linkShows) + `"}`
+}
+
+// Update shared version publishes exactly the bytes on screen, read again
+// from disk, to the link on screen, naming what the link showed.
+func TestShareUpdatePublishesExactlyTheVersionOnScreen(t *testing.T) {
+	t.Parallel()
+	var gotLink, gotReplaces string
+	shares := &fakeShares{update: func(_, link, replaces string, html []byte) (share.Status, error) {
+		gotLink, gotReplaces = link, replaces
+		status := activeLink()
+		status.Link.SHA256 = digest(string(html))
+		return status, nil
+	}}
+	ts, page := shareFixture(t, shares)
+	path := "/api/threads/telegram-1/artifacts/share/update?path=report.html"
+
+	got := ts.post(path, updateBody(sharePage, "an earlier version"))
+	expect(t, got, http.StatusOK, "")
+	if got.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control %q", got.header.Get("Cache-Control"))
+	}
+	if link := jsonOf(t, got.body)["share"].(map[string]any); link["url"] != testLink || link["sha256"] != digest(sharePage) {
+		t.Fatalf("body %s", got.body)
+	}
+	if calls := shares.callList(); len(calls) != 1 || calls[0] != "update" || string(shares.html[0]) != sharePage || shares.refs[0] != share.Ref(page) {
+		t.Fatalf("calls %v", calls)
+	}
+	if gotLink != testLink || gotReplaces != digest("an earlier version") {
+		t.Fatalf("named %q %q", gotLink, gotReplaces)
+	}
+
+	// The file changed again after the version on screen: nothing is published.
+	if err := os.WriteFile(page, []byte(sharePage+"<p>later</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, ts.post(path, updateBody(sharePage, "an earlier version")), http.StatusPreconditionFailed,
+		"The file changed again after the version on screen. Update the preview, check the new version, then update the shared version.")
+	if len(shares.callList()) != 1 {
+		t.Fatalf("published a version the user did not see: %v", shares.callList())
+	}
+
+	// Each part of the request is required.
+	for _, body := range []string{
+		`{"url":"` + testLink + `","sha256":"` + digest(sharePage) + `"}`,
+		`{"url":"` + testLink + `","replaces":"` + digest(sharePage) + `"}`,
+		`{"sha256":"` + digest(sharePage) + `","replaces":"` + digest("x") + `"}`,
+		`{"url":"` + testLink + `","sha256":"nope","replaces":"` + digest("x") + `"}`,
+		`{"url":"` + testLink + `","sha256":"` + digest(sharePage) + `","replaces":"` + digest("x") + `","expires":"7d"}`,
+	} {
+		expect(t, ts.post(path, body), http.StatusBadRequest, "")
+	}
+	if len(shares.callList()) != 1 {
+		t.Fatalf("the Worker was called for refused requests: %v", shares.callList())
+	}
+}
+
+// Update has create's checks: the chat gate, a concrete thread, HTML only,
+// no symlink, the size limit, and no gone file.
+func TestShareUpdateHasTheChecksOfCreate(t *testing.T) {
+	t.Parallel()
+	shares := &fakeShares{update: func(string, string, string, []byte) (share.Status, error) { return activeLink(), nil }}
+	ts, page := shareFixture(t, shares, func(cfg *Config) { cfg.Feedback = gate{allow: false} })
+	body := updateBody(sharePage, "older")
+	expect(t, ts.post("/api/threads/telegram-1/artifacts/share/update?path=report.html", body), http.StatusForbidden, "")
+	expect(t, ts.post("/api/threads/TELEGRAM-1/artifacts/share/update?path=report.html", body), http.StatusBadRequest, "Invalid thread ID")
+	expect(t, ts.post("/api/threads/active/artifacts/share/update?path=report.html", body), http.StatusBadRequest, "Reopen the thread from its chat to share.")
+	expect(t, ts.do(http.MethodPost, "/api/threads/tui-thread/artifacts/share/update?path=report.html", strings.NewReader(body),
+		map[string]string{"Content-Type": "application/json"}), http.StatusUnauthorized, "")
+	expect(t, ts.post("/api/threads/tui-thread/artifacts/share/update?path=photo.png", body), http.StatusUnprocessableEntity, "")
+	expect(t, ts.post("/api/threads/tui-thread/artifacts/share/update?path=link.html", body), http.StatusNotFound, "Artifact not found")
+	gone := filepath.Join(filepath.Dir(page), "gone.html")
+	expect(t, ts.post("/api/threads/tui-thread/artifacts/share/update?path="+url.QueryEscape(gone), body), http.StatusNotFound, "")
+	if err := os.Truncate(page, share.MaxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, ts.post("/api/threads/tui-thread/artifacts/share/update?path=report.html", body), http.StatusRequestEntityTooLarge, "")
+	if calls := shares.callList(); len(calls) != 0 {
+		t.Fatalf("the Worker was called: %v", calls)
 	}
 }
 
@@ -298,6 +392,19 @@ func TestShareFailuresSayWhatToDo(t *testing.T) {
 		shares := &fakeShares{expiry: func(string, string, string) (share.Status, error) { return share.Status{}, c.err }}
 		ts, _ := shareFixture(t, shares)
 		expect(t, ts.post("/api/threads/telegram-1/artifacts/share/expiry?path=report.html", expiryBody("30d")), c.status, c.text)
+	}
+	for _, c := range []struct {
+		err    error
+		status int
+		text   string
+	}{
+		{&share.Error{HTTPStatus: 409, Code: share.CodeVersionChanged}, http.StatusConflict, "The link now shows another version, maybe updated from another device. Nothing was changed. Check the link, then update again if you still want to."},
+		{share.ErrUpdateUnsupported, http.StatusNotImplemented, "This share service cannot update links yet: its Worker is older than this zdx. Rerun zdx share setup on the bot's machine to update it, or revoke this link and create a new one."},
+		{&share.Error{HTTPStatus: 409, Code: share.CodeNotShared}, http.StatusConflict, "This link is no longer active."},
+	} {
+		shares := &fakeShares{update: func(string, string, string, []byte) (share.Status, error) { return share.Status{}, c.err }}
+		ts, _ := shareFixture(t, shares)
+		expect(t, ts.post("/api/threads/telegram-1/artifacts/share/update?path=report.html", updateBody(sharePage, "older")), c.status, c.text)
 	}
 	shares := &fakeShares{status: func(string) (share.Status, error) {
 		return share.Status{}, errors.Join(share.ErrNoAnswer, errors.New("timeout"))

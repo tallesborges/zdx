@@ -414,6 +414,19 @@ export const api = {
     return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share/create`, path, req);
   },
 
+  /** Replaces what `url`, the link on screen, shows with the bytes on screen
+   *  (`sha256`); the address and expiry stay. `replaces` is the version the
+   *  link showed. Only after the user confirms Update shared version. `412`:
+   *  the file changed again. `409`: the link shows another version, ended,
+   *  or was replaced. `501`: the share Worker is too old to update. */
+  updateArtifactShare: async (id: string, path: string, req: { url: string; sha256: string; replaces: string }) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoShare("update", path, req);
+    }
+    return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share/update`, path, req);
+  },
+
   /** Moves the expiry of `url`, the link on screen, to `expires` from now.
    *  `409` when that link ended or a newer one replaced it. */
   setArtifactShareExpiry: async (id: string, path: string, url: string, expires: ShareExpiry) => {
