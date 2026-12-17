@@ -44,7 +44,7 @@ func TestBtwOpensTheSideTopicWithoutAccept(t *testing.T) {
 	if !strings.HasPrefix(ask.text, "💬 <b>Side question</b>\nSend your question") || buttons(ask.markup) != "🎛 Model=stg:m,🗑 Discard=stg:d" {
 		t.Fatalf("ask card %q %s", ask.text, buttons(ask.markup))
 	}
-	if !r.h.AwaitingBtwInput(threadOf7, false) || r.h.AwaitingBtwInput(threadOf7, true) || !r.h.HasLiveSession(threadOf7) {
+	if r.h.BtwCommandID(threadOf7, false) != 10 || r.h.BtwCommandID(threadOf7, true) != 0 || !r.h.HasLiveSession(threadOf7) {
 		t.Fatal("a live /btw session waits for its question")
 	}
 

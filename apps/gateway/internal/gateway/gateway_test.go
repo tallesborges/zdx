@@ -30,6 +30,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/bot"
 	"github.com/tallesborges/zdx/apps/gateway/internal/commands"
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
+	"github.com/tallesborges/zdx/apps/gateway/internal/intake"
 	"github.com/tallesborges/zdx/apps/gateway/internal/miniapp"
 	"github.com/tallesborges/zdx/apps/shared/gitview"
 	"github.com/tallesborges/zdx/apps/shared/quota"
@@ -40,6 +41,120 @@ import (
 const token = "4242:SECRET-gateway-test"
 
 var quiet = slog.New(slog.DiscardHandler)
+
+type sideDispatch struct{ sent []commands.Synthetic }
+
+func (d *sideDispatch) Dispatch(_ context.Context, m commands.Synthetic) {
+	d.sent = append(d.sent, m)
+}
+
+type duringTranscription func()
+
+func (f duringTranscription) Transcribe(context.Context, intake.AudioFile) (*string, error) {
+	f()
+	question := "late question"
+	return &question, nil
+}
+
+func TestBtwVoice(t *testing.T) {
+	for _, action := range []string{"live", "cancel", "expire", "replace", "handoff", "consume"} {
+		t.Run(action, func(t *testing.T) { testBtwVoice(t, action) })
+	}
+}
+
+func testBtwVoice(t *testing.T, action string) {
+	ctx := t.Context()
+	tg := newFlowTelegram(t)
+	eng, requests := helperService(t, ServiceCapabilities, func(req map[string]any) string {
+		switch req["op"] {
+		case "resolve_thread":
+			return `{"reply":"thread_route","effective_thread_id":"source","kind":"ordinary"}`
+		case "transcribe_audio":
+			return `{"reply":"transcript","transcript":"Why now?"}`
+		case "btw_seed":
+			return `{"reply":"text","text":"side seed"}`
+		case "topic_start":
+			return `{"reply":"topic_start","label":"default"}`
+		case "update_thread":
+			return `{"reply":"thread_updated","thread_id":"side"}`
+		case "compose_user_text":
+			return `{"reply":"text","text":"ordinary voice"}`
+		case "submit":
+			return `{"reply":"submitted","thread_id":"source","input_id":1,"in_turn":true}`
+		}
+		return `{"reply":"error","message":"unexpected"}`
+	})
+	d := Deps{
+		Telegram: telegram.NewClient(token, telegram.Options{BaseURL: tg.srv.URL, Logger: quiet, Clock: &skipClock{}}),
+		Engine:   eng, Queues: bot.NewTopicQueues(ctx), Home: t.TempDir(), Log: quiet,
+	}
+	settings := Settings{Root: "/r"}
+	c := BotComponents(ctx, d, settings, ServiceParts(d, settings))
+	h := c.Messages.(*bot.Handler)
+	hook := h.Commands.(*commands.Hook)
+	side := &sideDispatch{}
+	hook.Dispatch, hook.Statuses = side, nil
+	forum, topic, cmd := true, int64(5), "/btw"
+	m := telegram.Message{ID: 10, Chat: telegram.Chat{ID: -100, Type: "supergroup", IsForum: &forum}, ThreadID: &topic, From: &telegram.User{ID: 7}, Text: &cmd}
+	c.Messages.Dispatch(ctx, bot.Incoming{Message: &m})
+	c.Wait()
+	if action != "live" {
+		h.Attachments = &intake.Collector{Files: d.Telegram, Store: intake.DirStore{Root: d.Home}, Transcriber: duringTranscription(func() {
+			if action == "expire" {
+				hook.Now = func() time.Time { return time.Now().Add(commands.StagingTTL + time.Minute) }
+				return
+			}
+			// An earlier update can finish after the voice note bypassed the queue.
+			text := map[string]string{"cancel": "/cancel", "replace": "/btw", "handoff": "/handoff", "consume": "Why now?"}[action]
+			hook.HandleMessage(ctx, commands.Message{ID: 11, Chat: -100, IsForum: true, Topic: &topic, Text: text}, commands.Thread{ID: "source"})
+		})}
+	}
+	m.ID, m.Text, m.Voice = 12, nil, &telegram.File{FileID: "note"}
+	c.Messages.Dispatch(ctx, bot.Incoming{Message: &m})
+	c.Wait()
+	d.Queues.Wait()
+	var ops []string
+	for _, req := range requests() {
+		if req["op"] != "resolve_thread" {
+			ops = append(ops, req["op"].(string))
+		}
+		if req["op"] == "btw_seed" && (req["thread_id"] != "source" || req["question"] != "Why now?") {
+			t.Fatalf("wrong side question: %v", req)
+		}
+	}
+	_, stale := tg.find(0, func(c flowCall) bool {
+		return flowText(c) == commands.StaleBtwInput && c.Body["reply_to_message_id"] == float64(12)
+	})
+	if stale != (action != "live") || hook.HasLiveSession("source") != (action == "replace" || action == "handoff") {
+		t.Fatalf("unexpected session or notice: %v", tg.snapshot())
+	}
+	var want []string
+	if action == "live" {
+		want = append(want, "transcribe_audio")
+	}
+	if action == "live" || action == "consume" {
+		want = append(want, "btw_seed", "topic_start", "update_thread")
+		if len(side.sent) != 1 || *side.sent[0].Topic != 101 || side.sent[0].Text != "side seed" {
+			t.Fatalf("expected one completed side question, got %+v", side.sent)
+		}
+	} else if len(side.sent) != 0 {
+		t.Fatalf("stale question dispatched: %+v", side.sent)
+	}
+	if !slices.Equal(ops, want) {
+		t.Fatalf("routing: got %v, want %v", ops, want)
+	}
+	if action == "live" {
+		before := len(requests())
+		m.ID++
+		c.Messages.Dispatch(ctx, bot.Incoming{Message: &m})
+		d.Queues.Wait()
+		c.Wait()
+		next := requests()[before:]
+		if len(next) != 4 || next[1]["op"] != "transcribe_audio" || next[2]["op"] != "compose_user_text" || next[3]["op"] != "submit" || next[3]["thread_id"] != "source" {
+			t.Fatalf("the next voice note must run normally: %v", next)
+		}
+	}
+}
 
 func TestSettingsValidationAndNoTokenInString(t *testing.T) {
 	s, err := ReadSettings(strings.NewReader(`{"bot_token":"` + token + `","allowlist_user_ids":[7],"allowlist_chat_ids":[-100,-200],"server":{"enabled":true,"port":4141,"mini_app_url":"https://t.me/x/app"},"root":"/r","profiles":[{"name":"p","chat_id":-200,"cwd":"/p","orchestrator":false}]}`))

@@ -28,6 +28,8 @@ type Message struct {
 	// Synthetic: a bot-generated prompt (Mini App feedback, a dispatched
 	// seed). It never starts or completes a staged command.
 	Synthetic bool
+	// BtwCommandID is nonzero only for input routed to that /btw command.
+	BtwCommandID int64
 	// ReplyTo is the message an answer quotes (nil for a topic's creation
 	// message).
 	ReplyTo *int64
