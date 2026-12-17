@@ -25,6 +25,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/gateway/internal/sandbox"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // realRust is one isolated engine service (the Go coordinator with a real
@@ -168,7 +169,7 @@ func startRealRust(t *testing.T, reply providerReply) *realRust {
 
 	r.tg = newFakeTG(t)
 	client := r.tg.client()
-	client.Repair = render.Sanitize
+	client.Repair = markup.Sanitize
 	pres := &Presenter{
 		Telegram: client, Engine: r.eng, Retries: &Retries{}, Planner: ServicePlanner{Engine: r.eng}, Cancels: &Cancels{}, Log: quiet,
 		Deliverer: &Deliverer{Telegram: client, Store: r.eng, Followups: &Followups{}, Log: quiet},

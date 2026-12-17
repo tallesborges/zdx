@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 )
 
 // Labels and callback data shared with the Rust bot, so buttons posted by
@@ -153,7 +154,7 @@ func CardKeyboard(openURL, artifactKey string) *keyboard {
 // use the file as it is when tapped.
 func CardText(fileName string, size int64) string {
 	return fmt.Sprintf("📄 <b>%s</b>\n%s · HTML · not uploaded\n<i>Open artifact and Send file use the file as it is now on the Mac.</i>",
-		EscapeHTML(fileName), formatBytes(size))
+		markup.EscapeHTML(fileName), formatBytes(size))
 }
 
 func formatBytes(n int64) string {
@@ -181,13 +182,15 @@ func formatBytes(n int64) string {
 // characters or leave Telegram's start-parameter alphabet.
 func ArtifactLink(base, threadID, artifactKey string) (string, bool) {
 	param := "a_" + artifactKey + "_" + threadID
-	if len(param) > maxStartParamLen || !allRunes(param, isStartParamRune) {
+	if len(param) > maxStartParamLen || strings.IndexFunc(param, func(r rune) bool { return !isStartParamRune(r) }) >= 0 {
 		return "", false
 	}
 	return base + "?startapp=" + param, true
 }
 
-func isStartParamRune(r rune) bool { return isASCIIAlnum(r) || r == '_' || r == '-' }
+func isStartParamRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
+}
 
 // AppendThreadLink adds the `↗ Open thread` Mini App link to reply HTML;
 // text is unchanged when base is empty (no Mini App for the chat). Send the
@@ -235,7 +238,7 @@ func AppendWorkerLinks(links []WorkerLink, text string) string {
 		if title == "" {
 			title = firstChars(l.ID, 8)
 		}
-		fmt.Fprintf(&b, "\n🛠 <a href=\"%s\">%s</a>", l.URL, EscapeHTML(title))
+		fmt.Fprintf(&b, "\n🛠 <a href=\"%s\">%s</a>", l.URL, markup.EscapeHTML(title))
 	}
 	return b.String()
 }
@@ -264,9 +267,9 @@ func AppendPeerLinks(links []PeerLink, text string) string {
 		if title == "" {
 			title = firstChars(l.ID, 8)
 		}
-		name := EscapeHTML(title)
+		name := markup.EscapeHTML(title)
 		if l.URL != "" {
-			name = `<a href="` + EscapeHTML(l.URL) + `">` + name + `</a>`
+			name = `<a href="` + markup.EscapeHTML(l.URL) + `">` + name + `</a>`
 		}
 		b.WriteString("\n📨 Queued for 🎛 " + name)
 	}

@@ -354,11 +354,7 @@ pub struct ReplyParts {
 /// its media files.
 #[must_use]
 pub fn reply_parts(final_text: &str) -> ReplyParts {
-    let (without_followups, followups) = crate::followups::extract_followups(final_text);
-    let without_wrappers = without_followups
-        .replace(MEDIA_BLOCK_OPEN, "")
-        .replace(MEDIA_BLOCK_CLOSE, "");
-    let (text, raw_media) = extract_media_tags(&without_wrappers);
+    let (text, followups, raw_media) = split_reply_controls(final_text);
     let mut media = Vec::new();
     let mut seen = HashSet::new();
     for raw in raw_media {
@@ -392,6 +388,26 @@ pub fn reply_parts(final_text: &str) -> ReplyParts {
         followups,
         media,
     }
+}
+
+/// The markup only a chat reply acts on, split off as [`reply_parts`] does
+/// it: the text without it, the `<followups>` items, and the raw `<media>`
+/// values.
+fn split_reply_controls(final_text: &str) -> (String, Vec<String>, Vec<String>) {
+    let (without_followups, followups) = crate::followups::extract_followups(final_text);
+    let without_wrappers = without_followups
+        .replace(MEDIA_BLOCK_OPEN, "")
+        .replace(MEDIA_BLOCK_CLOSE, "");
+    let (text, raw_media) = extract_media_tags(&without_wrappers);
+    (text, followups, raw_media)
+}
+
+/// Whether `text` holds a `<followups>` block or a `<media>`/`<medias>` tag
+/// that [`reply_parts`] would take out of a chat reply. An outbound post has
+/// no buttons or attachments, so it refuses such text instead of showing it.
+#[must_use]
+pub fn has_reply_controls(text: &str) -> bool {
+    split_reply_controls(text).0 != text
 }
 
 /// The Telegram method that fits a file: photo, voice note, audio,
@@ -489,6 +505,26 @@ mod tests {
         assert_eq!(parts.media[0].kind, ArtifactKind::Image);
         assert!(!parts.media[1].sendable);
         assert_eq!(parts.media[1].send_as, SendAs::Document);
+    }
+
+    #[test]
+    fn reply_controls_are_what_reply_parts_takes_out() {
+        for text in [
+            "Done.\n<followups><followup>Next</followup></followups>",
+            "Done.\n<followups></followups>",
+            "See <media>/tmp/example/report.pdf</media>",
+            "<medias><media>/tmp/a.png</media></medias>",
+            "Self-closed <media/> tag",
+        ] {
+            assert!(has_reply_controls(text), "{text}");
+        }
+        for text in [
+            "**Plain** post with `code` and <b>raw</b> HTML & <task>tags</task>",
+            "An unterminated <followups> block stays text",
+            "Words such as <mediaserver are not tags",
+        ] {
+            assert!(!has_reply_controls(text), "{text}");
+        }
     }
 
     #[test]

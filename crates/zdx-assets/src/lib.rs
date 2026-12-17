@@ -71,9 +71,27 @@ pub const CHAT_INSTRUCTION_LAYER: &str =
 pub const ZDIT_INSTRUCTION_LAYER: &str =
     include_str!("../instruction_layers/zdit_instruction_layer.md");
 
-/// Instruction layer for Telegram bot.
-pub const TELEGRAM_INSTRUCTION_LAYER: &str =
-    include_str!("../instruction_layers/telegram_instruction_layer.md");
+/// Instruction layer for Telegram bot: the reply rules, then the writing
+/// guide shared with outbound posts ([`TELEGRAM_WRITING`]), once.
+pub const TELEGRAM_INSTRUCTION_LAYER: &str = concat!(
+    include_str!("../instruction_layers/telegram_instruction_layer.md"),
+    "\n",
+    include_str!("../instruction_layers/telegram_writing.md"),
+);
+
+/// How to write a Telegram message (Markdown, formatting, length), whoever
+/// sends it: a chat reply or an outbound post. Part of the Telegram layer and
+/// the job Telegram layer, and the long help of `zdx telegram post`.
+pub const TELEGRAM_WRITING: &str = include_str!("../instruction_layers/telegram_writing.md");
+
+/// Layer for a job whose prompt mentions Telegram: how its posts go out,
+/// then the writing guide. No chat-reply rules: a job's final output is not
+/// posted.
+pub const JOB_TELEGRAM_LAYER: &str = concat!(
+    include_str!("../instruction_layers/job_telegram_layer.md"),
+    "\n",
+    include_str!("../instruction_layers/telegram_writing.md"),
+);
 
 /// Prompt template for read thread tool (shared with tool execution).
 pub const READ_THREAD_PROMPT_TEMPLATE: &str = include_str!("../prompts/read_thread_prompt.md");
@@ -115,6 +133,15 @@ pub const HTML_ARTIFACT_SPECIALIST_SUBAGENT: &str = concat!(
 
 /// Built-in reserved `orchestrator` profile definition (persistent home base).
 pub const ORCHESTRATOR_SUBAGENT: &str = include_str!("../subagents/orchestrator.md");
+
+// ---------------------------------------------------------------------------
+// Share Worker
+// ---------------------------------------------------------------------------
+
+/// The share Worker's source, `apps/share/src/index.ts`, unchanged:
+/// `zdx share setup` writes it next to a generated wrangler config and
+/// deploys it to the user's own Cloudflare account.
+pub const SHARE_WORKER_SOURCE: &str = include_str!("../../../apps/share/src/index.ts");
 
 // ---------------------------------------------------------------------------
 // Bundled skills (materialized into `$ZDX_HOME/bundled-skills` at runtime)

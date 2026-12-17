@@ -19,9 +19,9 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/commands"
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/gateway/internal/miniapp"
-	"github.com/tallesborges/zdx/apps/gateway/internal/render"
 	"github.com/tallesborges/zdx/apps/shared/quota"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
+	"github.com/tallesborges/zdx/apps/shared/telegram/markup"
 	"github.com/tallesborges/zdx/apps/shared/version"
 )
 
@@ -259,7 +259,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	tg := telegram.NewClient(cfg.Settings.BotToken, opts)
-	tg.Repair = render.Sanitize
+	tg.Repair = markup.Sanitize
 	eng := engine.NewClient(cfg.Socket)
 	allow := bot.NewAllowlist(cfg.Settings.AllowlistUserIDs, cfg.Settings.AllowlistChatIDs)
 	queues := bot.NewTopicQueues(work)
@@ -298,6 +298,7 @@ func Run(ctx context.Context, cfg Config) error {
 			Deliveries:     deliveries,
 			Feedback:       FeedbackGate{Allow: allow},
 			Secrets:        ServiceSecrets{Client: eng},
+			Shares:         shareClient(cfg.Settings.Share, log),
 			Logger:         log,
 		})
 		if err != nil {

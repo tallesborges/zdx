@@ -12,7 +12,13 @@ use anyhow::{Context, Result, anyhow, ensure};
 use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent};
 use crate::core::thread_persistence as tp;
-use crate::zdx_context::build_zdx_context;
+
+/// Builds the TLDR prompt: the rules and the transcript, nothing else.
+fn build_tldr_prompt(transcript: &str) -> String {
+    crate::assets::bundled()
+        .thread_tldr_prompt_template
+        .replace("{{TRANSCRIPT}}", transcript)
+}
 
 /// Generate a TLDR/recap of the given thread using the configured TLDR model.
 ///
@@ -30,10 +36,7 @@ pub async fn generate_tldr(thread_id: &str, tldr_model: &str, root: &Path) -> Re
     let trimmed = transcript.trim();
     ensure!(!trimmed.is_empty(), "Thread transcript is empty");
 
-    let prompt = crate::assets::bundled()
-        .thread_tldr_prompt_template
-        .replace("{{ZDX_CONTEXT}}", &build_zdx_context(root))
-        .replace("{{TRANSCRIPT}}", trimmed);
+    let prompt = build_tldr_prompt(trimmed);
 
     let spec = crate::models::ModelSpec::parse(tldr_model);
     let options = ExecSubagentOptions {

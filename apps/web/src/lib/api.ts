@@ -1,5 +1,6 @@
 import type { FeedbackSubmissionPayload } from "./annotate";
 import type { SealedSecret, SecretDescriptor } from "./secretSeal";
+import { isShareStatus, type ShareExpiry, type ShareStatus } from "./share";
 import { tg } from "./telegram";
 import type {
   ArtifactFeedbackResponse,
@@ -161,6 +162,40 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   }
 
   return (await res.json()) as T;
+}
+
+/**
+ * Share routes: the gateway's answer is the link state (validated here, so a
+ * broken answer never shows as a link). Errors keep the server's text, which
+ * says what to do; after a failed write the sheet reads the state again.
+ */
+async function shareCall(path: string, artifactPath: string, body?: unknown): Promise<ShareStatus> {
+  const auth = authHeader();
+  if (!auth) {
+    throw new ApiError("Open this from Telegram to authenticate.", 401);
+  }
+  const url = new URL(path, window.location.origin);
+  url.searchParams.set("path", artifactPath);
+  if (body === undefined) url.searchParams.set("t", String(Date.now()));
+  const res = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? { Authorization: auth } : { Authorization: auth, "Content-Type": "application/json" },
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const text = (await res.text().catch(() => "")).trim();
+    if (res.status === 401) {
+      throw new ApiError("Telegram authorization expired. Close and reopen the Mini App.", res.status);
+    }
+    throw new ApiError(text || `Request failed (${res.status})`, res.status);
+  }
+  const status: unknown = await res.json().catch(() => null);
+  if (!isShareStatus(status)) {
+    throw new ApiError("The server sent a link state this app cannot read. Reload and try again.", 502);
+  }
+  return status;
 }
 
 /**
@@ -341,6 +376,45 @@ export const api = {
       if (demo.demoEnabled()) return demo.demoSendFeedback(payload);
     }
     return postJson<ArtifactFeedbackResponse>(`/api/threads/${encodeURIComponent(id)}/artifacts/feedback`, payload);
+  },
+
+  /** An HTML artifact's public link state, read from the share Worker now. */
+  artifactShare: async (id: string, path: string) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoShare("status", path);
+    }
+    return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share`, path);
+  },
+
+  /** Publishes the bytes on screen (`sha256`) behind a new link. `412`: the
+   *  file changed since it was opened. `409`: a link is already active. */
+  createArtifactShare: async (id: string, path: string, req: { expires: ShareExpiry; sha256: string }) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoShare("create", path, req);
+    }
+    return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share/create`, path, req);
+  },
+
+  /** Moves the expiry of `url`, the link on screen, to `expires` from now.
+   *  `409` when that link ended or a newer one replaced it. */
+  setArtifactShareExpiry: async (id: string, path: string, url: string, expires: ShareExpiry) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoShare("expiry", path, { expires, url });
+    }
+    return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share/expiry`, path, { expires, url });
+  },
+
+  /** Ends `url`, the link on screen; its snapshot is deleted. Safe to retry;
+   *  `409` (nothing changed) when a newer link replaced it. */
+  revokeArtifactShare: async (id: string, path: string, url: string) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoShare("revoke", path, { url });
+    }
+    return shareCall(`/api/threads/${encodeURIComponent(id)}/artifacts/share/revoke`, path, { url });
   },
 
   /** A pending secret request (`zdx secret fill`): what the form shows. */

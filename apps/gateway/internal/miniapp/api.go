@@ -242,6 +242,9 @@ type Config struct {
 	Feedback FeedbackGate
 	// Secrets is optional; nil answers the secret routes with 503.
 	Secrets SecretRelay
+	// Shares is optional; nil answers the share routes with 503 (sharing
+	// is not set up).
+	Shares Shares
 	// Logger is optional; nil uses slog.Default().
 	Logger *slog.Logger
 	// Now is optional; nil uses time.Now. Used for initData freshness.

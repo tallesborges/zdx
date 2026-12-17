@@ -17,6 +17,35 @@ import (
 	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
+// ShareSettings is `[telegram.share]` as Rust resolves it. Like the bot
+// token, the admin token never reaches logs or encoders.
+type ShareSettings struct {
+	Enabled    bool   `json:"enabled"`
+	BaseURL    string `json:"base_url"`
+	AdminToken string `json:"admin_token,omitempty"`
+}
+
+// String never prints the admin token.
+func (s ShareSettings) String() string {
+	return fmt.Sprintf("ShareSettings{enabled=%v base_url=%s token=%v}", s.Enabled, s.BaseURL, s.AdminToken != "")
+}
+
+// GoString keeps the admin token out of %#v.
+func (s ShareSettings) GoString() string { return s.String() }
+
+// LogValue keeps the admin token out of structured logs.
+func (s ShareSettings) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+// MarshalJSON writes the settings with the admin token redacted.
+func (s ShareSettings) MarshalJSON() ([]byte, error) {
+	type plain ShareSettings
+	p := plain(s)
+	if p.AdminToken != "" {
+		p.AdminToken = "<redacted>"
+	}
+	return json.Marshal(p)
+}
+
 // Settings is the resolved Telegram runtime, as printed by
 // `zdx telegram settings --include-token`. Config layering, env
 // fallbacks and profile resolution stay in Rust. Read it from a pipe; the
@@ -31,6 +60,10 @@ type Settings struct {
 		Port       uint16  `json:"port"`
 		MiniAppURL *string `json:"mini_app_url,omitempty"`
 	} `json:"server"`
+	// Share is `[telegram.share]`: the share Worker the Mini App's Share
+	// sheet manages links on. AdminToken is printed only with
+	// `--include-token`.
+	Share ShareSettings `json:"share"`
 	// Root is the bot's default project root.
 	Root     string    `json:"root"`
 	Profiles []Profile `json:"profiles"`
@@ -208,6 +241,9 @@ func ReadSettings(r io.Reader) (Settings, error) {
 	}
 	if strings.Contains(s.BotToken, "<redacted>") {
 		return Settings{}, errors.New("gateway settings: bot_token is redacted; read them from `zdx telegram settings --include-token`, not from logged or encoded settings")
+	}
+	if strings.Contains(s.Share.AdminToken, "<redacted>") {
+		return Settings{}, errors.New("gateway settings: share.admin_token is redacted; read them from `zdx telegram settings --include-token`")
 	}
 	if s.BotToken == "" {
 		return Settings{}, errors.New("gateway settings: bot_token is required (run `zdx telegram settings --include-token`)")

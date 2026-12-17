@@ -18,6 +18,7 @@ import (
 	"github.com/tallesborges/zdx/apps/gateway/internal/conversation"
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/gateway/internal/miniapp"
+	"github.com/tallesborges/zdx/apps/gateway/internal/share"
 	"github.com/tallesborges/zdx/apps/shared/gitview"
 	"github.com/tallesborges/zdx/apps/shared/jobs"
 	"github.com/tallesborges/zdx/apps/shared/quota"
@@ -380,6 +381,22 @@ var _ miniapp.FeedbackGate = FeedbackGate{}
 
 func (g FeedbackGate) Allows(userID int64, route miniapp.FeedbackRoute) bool {
 	return g.Allow.FeedbackAllowed(userID, route.Chat)
+}
+
+// shareClient is the Mini App's share Worker client, or nil (the share
+// routes answer "not set up") when `[telegram.share]` is off or incomplete.
+// A broken share setting never stops the bot.
+func shareClient(settings ShareSettings, log *slog.Logger) miniapp.Shares {
+	if !settings.Enabled {
+		return nil
+	}
+	client, err := share.New(settings.BaseURL, settings.AdminToken)
+	if err != nil {
+		log.Warn("Artifact sharing is enabled but not usable", "error", err)
+		return nil
+	}
+	log.Info("Artifact sharing is enabled", "origin", client.Origin())
+	return client
 }
 
 // ServiceSecrets is the Mini App's secret relay over the engine socket

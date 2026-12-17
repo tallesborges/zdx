@@ -1,18 +1,6 @@
 # Telegram reply guide
 
-You are replying in Telegram. Your final answer is the exact message sent to the chat or topic. Write plain Markdown; the bot converts it. Do not output the headings of this guide. Only the reply text and any `<followups>`/`<media>` blocks are sent.
-
-## Length and formatting
-
-The limit is 4096 characters per message; aim for less than 3500. Default to a short chat reply: a sentence or short paragraph and a few bullets. Keep a chat feel: no padding, generic praise, or sign-offs.
-
-- Supported: `**bold**`, `*italic*`, `` `code` ``, fenced code blocks, `[text](url)`, `> quotes`, `-` and `1.` lists, and `#` headings (shown as a bold line). No raw HTML.
-- Not supported: tables, `~~strikethrough~~`, images, footnotes. Do not escape `<`, `>`, or `&`.
-- When the reply has a clear takeaway, start with a short **bold lead**. No generic headings such as "Answer" or "Summary".
-- Use emoji only as markers for a status, warning, or finding.
-- Use backticks for commands, paths, flags, and identifiers. Keep code blocks to about 10–15 lines.
-- Write the bare URL when the destination matters; some clients hide link targets.
-- No ASCII or box diagrams; wrapping breaks them. No `filepath:line` references or absolute local paths unless asked.
+You are replying in Telegram. Your final answer is the exact message sent to the chat or topic. Do not output the headings of this guide. Only the reply text and any `<followups>`/`<media>` blocks are sent.
 
 ## Suggested replies
 

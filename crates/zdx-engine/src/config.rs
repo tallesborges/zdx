@@ -140,6 +140,11 @@ pub struct TelegramConfig {
     /// Embedded Mini App web server configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<TelegramServerConfig>,
+    /// Public links for HTML artifacts, managed only from the Mini App's
+    /// Share sheet through the gateway (`apps/share`). The gateway reads it
+    /// from the global config file only (`telegram::gateway_settings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<TelegramShareConfig>,
     /// Per-chat project profiles keyed by profile name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, TelegramProfileConfig>,
@@ -164,6 +169,49 @@ impl Default for TelegramServerConfig {
             port: 4141,
             mini_app_url: None,
         }
+    }
+}
+
+/// Default share Worker origin.
+pub const DEFAULT_SHARE_BASE_URL: &str = "https://share.zdx.dev";
+
+/// Artifact sharing (`[telegram.share]`): the share Worker the gateway
+/// manages links on. Off unless `enabled`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelegramShareConfig {
+    /// Whether the Mini App's Share sheet can create links.
+    pub enabled: bool,
+    /// Origin of the share Worker (public links and its admin API).
+    pub base_url: String,
+    /// The Worker's admin token. Overrides `ZDX_SHARE_ADMIN_TOKEN`. Never
+    /// serialized, so `zdx config get` does not print it.
+    #[serde(skip_serializing)]
+    pub admin_token: Option<String>,
+}
+
+impl Default for TelegramShareConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: DEFAULT_SHARE_BASE_URL.to_string(),
+            admin_token: None,
+        }
+    }
+}
+
+impl TelegramShareConfig {
+    /// The admin token from config, else `ZDX_SHARE_ADMIN_TOKEN`.
+    #[must_use]
+    pub fn resolved_admin_token(&self) -> Option<String> {
+        self.admin_token
+            .as_deref()
+            .and_then(normalize_non_empty)
+            .or_else(|| {
+                std::env::var("ZDX_SHARE_ADMIN_TOKEN")
+                    .ok()
+                    .and_then(|token| normalize_non_empty(&token))
+            })
     }
 }
 
@@ -4996,6 +5044,7 @@ cwd = "~/work"
                 allowlist_user_ids: vec![42],
                 allowlist_chat_ids: vec![-100_123],
                 server: None,
+                share: None,
                 profiles: BTreeMap::from([(
                     "work".to_string(),
                     TelegramProfileConfig {

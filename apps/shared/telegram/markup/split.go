@@ -1,4 +1,4 @@
-package render
+package markup
 
 import "strings"
 
@@ -154,12 +154,18 @@ func stripTags(s string) string {
 }
 
 func pushPart(parts []string, part string) []string {
-	visible := false
-	eachText(part, func(text string) { visible = visible || strings.TrimSpace(text) != "" })
-	if visible {
+	if HasVisibleText(part) {
 		parts = append(parts, part)
 	}
 	return parts
+}
+
+// HasVisibleText reports whether Telegram HTML shows anything but
+// whitespace once its tags are dropped. Telegram refuses an empty message.
+func HasVisibleText(s string) bool {
+	visible := false
+	eachText(s, func(text string) { visible = visible || strings.TrimSpace(text) != "" })
+	return visible
 }
 
 // eachText calls f with each run of text between tags.

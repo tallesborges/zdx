@@ -206,3 +206,100 @@ fn test_bot_fails_closed_without_a_usable_gateway() {
     assert!(no_token.contains("telegram.bot_token"), "{no_token}");
     assert!(!sb.out.exists(), "the gateway must not run");
 }
+
+/// `zdx --root <root> telegram settings [--include-token]` with the given
+/// share admin token in the environment.
+fn telegram_settings(
+    sb: &Sandbox,
+    env_token: Option<&str>,
+    include_token: bool,
+) -> serde_json::Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_zdx"));
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &sb.home)
+        .env("ZDX_HOME", &sb.zdx_home)
+        .env("ZDX_TELEGRAM_BOT_TOKEN", "123456:dummy")
+        .args(["--root", sb.root.to_str().unwrap(), "telegram", "settings"])
+        .stdin(Stdio::null());
+    if include_token {
+        cmd.arg("--include-token");
+    }
+    if let Some(token) = env_token {
+        cmd.env("ZDX_SHARE_ADMIN_TOKEN", token);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `[telegram.share]` reaches the gateway settings: absent when not
+/// configured, the default origin, and the admin token (config first, then
+/// `ZDX_SHARE_ADMIN_TOKEN`) only with `--include-token`, like the bot token.
+#[test]
+fn test_gateway_settings_carry_the_share_setting() {
+    let sb = sandbox();
+    let config = sb.zdx_home.join("config.toml");
+    let plain = telegram_settings(&sb, Some("env-share-token"), true);
+    assert!(plain.get("share").is_none(), "{plain}");
+
+    std::fs::write(
+        &config,
+        "[telegram]\nallowlist_user_ids = [42]\n\n[telegram.share]\nenabled = true\n",
+    )
+    .unwrap();
+    let hidden = telegram_settings(&sb, Some("env-share-token"), false);
+    assert_eq!(
+        hidden["share"],
+        serde_json::json!({"enabled": true, "base_url": "https://share.zdx.dev"})
+    );
+    let from_env = telegram_settings(&sb, Some("env-share-token"), true);
+    assert_eq!(from_env["share"]["admin_token"], "env-share-token");
+    let none = telegram_settings(&sb, None, true);
+    assert!(none["share"].get("admin_token").is_none(), "{none}");
+
+    std::fs::write(
+        &config,
+        "[telegram]\nallowlist_user_ids = [42]\n\n[telegram.share]\nenabled = true\nbase_url = \"http://127.0.0.1:8787\"\nadmin_token = \"config-share-token\"\n",
+    )
+    .unwrap();
+    let from_config = telegram_settings(&sb, Some("env-share-token"), true);
+    assert_eq!(from_config["share"]["admin_token"], "config-share-token");
+    assert_eq!(from_config["share"]["base_url"], "http://127.0.0.1:8787");
+
+    // A workspace overlay cannot send the token elsewhere: only the global
+    // file's `[telegram.share]` counts.
+    let overlay = sb.root.join(".zdx");
+    std::fs::create_dir_all(&overlay).unwrap();
+    std::fs::write(
+        overlay.join("config.toml"),
+        "[telegram.share]\nenabled = true\nbase_url = \"https://other.example\"\n",
+    )
+    .unwrap();
+    let overridden = telegram_settings(&sb, Some("env-share-token"), true);
+    assert_eq!(overridden["share"]["base_url"], "http://127.0.0.1:8787");
+    assert_eq!(overridden["share"]["admin_token"], "config-share-token");
+
+    // `zdx config get` never prints the token.
+    let out = Command::new(env!("CARGO_BIN_EXE_zdx"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &sb.home)
+        .env("ZDX_HOME", &sb.zdx_home)
+        .args(["config", "get", "telegram", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(printed.contains("\"share\""), "{printed}");
+    assert!(!printed.contains("config-share-token"), "{printed}");
+}

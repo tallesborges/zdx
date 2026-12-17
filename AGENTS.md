@@ -15,6 +15,7 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `crates/zdx-cli/AGENTS.md`: CLI routing/modes/commands map + CLI testing guidance
 - `crates/xtask/AGENTS.md`: maintainer task crate guidance
 - `apps/web/AGENTS.md`: Svelte Mini App frontend (design system + views, consumes the gateway's Mini App HTTP API)
+- `apps/share/AGENTS.md`: Cloudflare Worker for public share links of HTML artifacts (private R2); the gateway manages links through its admin API. Users deploy it to their own Cloudflare account with `zdx share setup` (`crates/zdx-engine/src/share_setup/`); the maintainer's `share.zdx.dev` is deployed by hand
 - `apps/tui/AGENTS.md`: Go chat TUI `zdx-go tui` (every turn runs in the engine service over its socket)
 - `apps/monitor/AGENTS.md`: Go monitor `zdx-go monitor`: the read-only dashboard `zdx monitor` runs (reads the engine socket views and read-only CLI JSON)
 - `apps/gateway/AGENTS.md`: Go gateway `zdx-go gateway`: the Telegram bot and Mini App server (talks to Rust only through the engine socket and CLI)
@@ -37,6 +38,7 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `apps/go.mod`, `apps/cmd/zdx-go/`, `apps/build.sh`: the one Go module and its one binary `zdx-go`, with a command per Go program (`gateway`, `monitor`, `tui`, `quota`, `jobs`, `git`, `service`, `auth`, `secret`) and the helpers Rust runs with JSON on stdin (`media`, `auth helper`). Rust `zdx` stays the command people type and execs `zdx-go <command> --root ROOT` (`crates/zdx-cli/src/cli/commands/go_program.rs`); the bot service runs `zdx-go gateway` directly. `apps/build.sh` builds it into `apps/bin/zdx-go` (gitignored) with the Mini App embedded (needs `bun`), or without it (`--no-web`)
 - `apps/web/`: Svelte Mini App frontend, embedded into `zdx-go` by `apps/build.sh` (see `apps/web/AGENTS.md`)
 - `apps/eval/`: private local experiment app. The Rust CLI embeds an explicit runtime file list. Never add case material, traces, real paths or credentials to that list or fixtures. See SPEC §7 `zdx eval`.
+- `apps/share/`: Cloudflare Worker for artifact share links (bun + wrangler; not part of the Go module or `zdx-go`; see `apps/share/AGENTS.md`, setup in its `README.md`)
 - `apps/gateway/`: Go Telegram + Mini App gateway (see `apps/gateway/AGENTS.md`)
 - `apps/monitor/`, `apps/tui/`: Go monitor and chat TUI (see their `AGENTS.md`)
 - `apps/shared/`: shared Go packages and the `quota`, `jobs`, `git`, `service`, `media`, `auth`, and `secret` commands (see `apps/shared/AGENTS.md`)
@@ -86,6 +88,8 @@ All common tasks are available via `just` (see `justfile`). Run `just` to list a
 - `bun test apps/web/sent-message.test.mjs` (worker prompt split: orchestrator sender, user message, orchestrator instructions, the older request and notes labels, plain-text fallback)
 - `bun test apps/web/cache-view.test.mjs` (Trajectory Cache tab: request order, flagged-row ranking, unknown-value formats)
 - `bun test apps/web/secret-seal.test.mjs` (secret relay form: sealing round trip, `startapp=s_` ids, framing)
+- `bun test apps/web/share.test.mjs` (Share sheet: expiry choices, countdown and day words, expired-while-open, status shape check)
+- `just share-check` (share Worker in `apps/share`: install, Miniflare tests with local R2, type check, local bundle; never contacts Cloudflare) / `just share-dev TOKEN` (the Worker on `127.0.0.1:8789` with local R2)
 
 ## Verification
 

@@ -1,0 +1,3 @@
+# Local wrangler state (local R2 buckets, dev secrets).
+.wrangler/
+.dev.vars

@@ -1,6 +1,6 @@
-//! Outbound Telegram: create a forum topic, send a message, send a
-//! document, for the `zdx telegram` CLI subcommands and the native
-//! `telegram` tool.
+//! Outbound Telegram: create a forum topic, post a Markdown message, send a
+//! raw message, send a document, for the `zdx telegram` CLI subcommands and
+//! the native `telegram` tool.
 //!
 //! Rust resolves the bot token from config and records each delivered post
 //! in the destination conversation's thread ([`record_post`]; Rust is the
@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt as _;
 use crate::config::Config;
 
 /// The request and reply version of `zdx-go telegram` (its `cli.Protocol`).
-const PROTOCOL: u64 = 1;
+const PROTOCOL: u64 = 2;
 
 /// Environment variable that carries the bot token to `zdx-go telegram`.
 const TOKEN_ENV: &str = "ZDX_TELEGRAM_BOT_TOKEN";
@@ -164,9 +164,49 @@ impl std::fmt::Display for OutboundError {
 
 impl std::error::Error for OutboundError {}
 
+/// Posts a message written in the Markdown of a Telegram chat reply and
+/// returns Telegram's receipt for it. The sender renders it with the bot's
+/// converter (raw HTML is shown as written, not passed through), refuses it
+/// when the rendered message shows nothing or exceeds Telegram's limit, and
+/// sends it as HTML once, without repair or a plain-text fallback. A
+/// `<followups>` block or a `<media>` tag is refused before the sender runs:
+/// only a chat reply acts on them. `silent` as in [`send_message`].
+///
+/// # Errors
+/// As [`send_message`].
+pub async fn post_message(
+    token: &str,
+    chat_id: i64,
+    message_thread_id: Option<i64>,
+    text: &str,
+    silent: bool,
+) -> Result<SentMessage> {
+    if crate::core::chat_turn::has_reply_controls(text) {
+        return Err(OutboundError {
+            class: "invalid".to_string(),
+            message: "`<followups>` and `<media>` blocks work only in a chat reply; a post shows no buttons or attachments. Remove them, and send files with send-document".to_string(),
+        }
+        .into());
+    }
+    let reply = call(
+        token,
+        "post",
+        json!({
+            "chat_id": chat_id,
+            "message_thread_id": message_thread_id,
+            "text": text,
+            "silent": silent,
+        }),
+    )
+    .await?;
+    receipt(reply)
+}
+
 /// Sends a text message and returns Telegram's receipt for it. `parse_mode`
 /// is `html` (the default), `markdown`, `markdown-v2`, or `plain`; the text
-/// goes as given, without repair or a plain-text fallback.
+/// goes as given, without repair or a plain-text fallback. `silent` sets
+/// Telegram's `disable_notification`: recipients get a notification without
+/// sound.
 ///
 /// # Errors
 /// An [`OutboundError`] when the sender refused the request or the send
@@ -177,6 +217,7 @@ pub async fn send_message(
     message_thread_id: Option<i64>,
     text: &str,
     parse_mode: Option<&str>,
+    silent: bool,
 ) -> Result<SentMessage> {
     let reply = call(
         token,
@@ -186,6 +227,7 @@ pub async fn send_message(
             "message_thread_id": message_thread_id,
             "text": text,
             "parse_mode": parse_mode.unwrap_or_default(),
+            "silent": silent,
         }),
     )
     .await?;
@@ -193,7 +235,7 @@ pub async fn send_message(
 }
 
 /// Sends a local file as a document, with an optional plain-text caption,
-/// and returns Telegram's receipt for it.
+/// and returns Telegram's receipt for it. `silent` as in [`send_message`].
 ///
 /// # Errors
 /// As [`send_message`]. A file over Telegram's 50 MB bot limit is refused
@@ -204,6 +246,7 @@ pub async fn send_document(
     message_thread_id: Option<i64>,
     path: &Path,
     caption: Option<&str>,
+    silent: bool,
 ) -> Result<SentMessage> {
     let reply = call(
         token,
@@ -213,13 +256,15 @@ pub async fn send_document(
             "message_thread_id": message_thread_id,
             "path": path,
             "caption": caption.unwrap_or_default(),
+            "silent": silent,
         }),
     )
     .await?;
     receipt(reply)
 }
 
-/// Creates a forum topic and returns its `message_thread_id`.
+/// Creates a forum topic and returns its `message_thread_id`. It cannot be
+/// silent: Telegram's `createForumTopic` has no `disable_notification`.
 ///
 /// # Errors
 /// As [`send_message`].
@@ -383,6 +428,9 @@ pub struct GatewaySettings {
     /// Includes every profile chat.
     pub allowlist_chat_ids: Vec<i64>,
     pub server: GatewayServer,
+    /// `[telegram.share]`, when configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<GatewayShare>,
     /// Root of chats without a profile.
     pub root: std::path::PathBuf,
     pub profiles: Vec<GatewayProfile>,
@@ -420,6 +468,16 @@ pub struct GatewayServer {
     pub mini_app_url: Option<String>,
 }
 
+/// Artifact sharing for the gateway. The admin token is included only with
+/// `include_token`, like the bot token.
+#[derive(Debug, Clone, Serialize)]
+pub struct GatewayShare {
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_token: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayProfile {
     pub name: String,
@@ -430,6 +488,34 @@ pub struct GatewayProfile {
     pub orchestrator: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_root: Option<String>,
+}
+
+/// `[telegram.share]` of the global config file only. The share admin token
+/// can publish anything, so a workspace overlay must not be able to send it
+/// to another `base_url`. Only that table is read: the global file alone
+/// need not be a complete config.
+fn global_share_config() -> Result<Option<crate::config::TelegramShareConfig>> {
+    let path = crate::config::paths::config_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!("read {}", path.display())));
+        }
+    };
+    let doc: toml::Value =
+        toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let Some(table) = doc
+        .get("telegram")
+        .and_then(|telegram| telegram.get("share"))
+    else {
+        return Ok(None);
+    };
+    table
+        .clone()
+        .try_into()
+        .map(Some)
+        .with_context(|| format!("read [telegram.share] in {}", path.display()))
 }
 
 /// Resolves [`GatewaySettings`] the way the bot resolves its own runtime.
@@ -459,6 +545,15 @@ pub fn gateway_settings(
         })
         .collect();
     let server = config.telegram.server.clone().unwrap_or_default();
+    let share = global_share_config()?.map(|share| GatewayShare {
+        enabled: share.enabled,
+        base_url: share.base_url.clone(),
+        admin_token: if include_token {
+            share.resolved_admin_token()
+        } else {
+            None
+        },
+    });
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     Ok(GatewaySettings {
         bot_token: include_token.then_some(runtime.bot_token),
@@ -469,6 +564,7 @@ pub fn gateway_settings(
             port: server.port,
             mini_app_url: server.mini_app_url,
         },
+        share,
         config_layers: watched_config_layers(&root, config),
         root,
         profiles,
@@ -538,7 +634,7 @@ mod tests {
             &format!(
                 r#"cat > "{dir}/request"; printf '%s' "${TOKEN_ENV}" > "{dir}/token"; echo "$@" > "{dir}/args"
 echo 'time=2026-01-01T00:00:00Z level=INFO msg="Telegram call" client=outbound' >&2
-echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id":4242,"url":"https://t.me/c/1234567890/17/4242"}}'"#,
+echo '{{"protocol":2,"chat_id":-1001234567890,"message_thread_id":17,"message_id":4242,"url":"https://t.me/c/1234567890/17/4242"}}'"#,
                 dir = dir.path().display()
             ),
         );
@@ -563,7 +659,7 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
         assert_eq!(read("token"), "123:test-token");
         assert_eq!(read("args").trim(), "telegram send-message");
         let request: Value = serde_json::from_str(&read("request")).unwrap();
-        assert_eq!(request["protocol"], 1);
+        assert_eq!(request["protocol"], 2);
         assert_eq!(request["text"], "hello");
     }
 
@@ -573,7 +669,7 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
         let dir = tempfile::tempdir().unwrap();
         let program = script(
             dir.path(),
-            r#"cat >/dev/null; echo '{"protocol":1,"error":{"class":"rejected","message":"Telegram API error for sendMessage (400): Bad Request: chat not found"}}'; exit 1"#,
+            r#"cat >/dev/null; echo '{"protocol":2,"error":{"class":"rejected","message":"Telegram API error for sendMessage (400): Bad Request: chat not found"}}'; exit 1"#,
         );
         let err = call_at(&program, "t", "send-message", json!({}))
             .await
@@ -616,19 +712,49 @@ echo '{{"protocol":1,"chat_id":-1001234567890,"message_thread_id":17,"message_id
             return;
         }
         for err in [
-            send_message("123:t", -100, None, " \n", None).await,
-            send_message("123:t", -100, None, "hi", Some("rst")).await,
+            send_message("123:t", -100, None, " \n", None, false).await,
+            send_message("123:t", -100, None, "hi", Some("rst"), false).await,
         ] {
             let err = err.unwrap_err();
             let err = err.downcast_ref::<OutboundError>().expect("outbound error");
             assert_eq!(err.class, "invalid", "{err}");
         }
-        let err = send_message("123:t", -100, None, "", None)
+        let err = send_message("123:t", -100, None, "", None, false)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "text must not be empty");
         let err = create_topic("123:t", -100, " ").await.unwrap_err();
         assert_eq!(err.to_string(), "topic name must not be empty");
+        for (text, want) in [
+            (" \n", "text must not be empty"),
+            ("![](image.png)", "text shows nothing once formatted"),
+        ] {
+            let err = post_message("123:t", -100, None, text, false)
+                .await
+                .unwrap_err();
+            let err = err.downcast_ref::<OutboundError>().expect("outbound error");
+            assert_eq!(
+                (err.class.as_str(), err.message.as_str()),
+                ("invalid", want)
+            );
+        }
+    }
+
+    /// Chat-reply controls are refused before the sender runs, so nothing
+    /// can reach Telegram and no `zdx-go` is needed to refuse them.
+    #[tokio::test]
+    async fn a_post_with_reply_controls_is_refused_before_the_sender() {
+        for text in [
+            "Done.\n<followups><followup>Mark it done</followup></followups>",
+            "Report: <media>/tmp/example/private-report.pdf</media>",
+        ] {
+            let err = post_message("123:t", -100, Some(7), text, true)
+                .await
+                .unwrap_err();
+            let err = err.downcast_ref::<OutboundError>().expect("outbound error");
+            assert_eq!(err.class, "invalid", "{err}");
+            assert!(err.message.contains("work only in a chat reply"), "{err}");
+        }
     }
 
     #[test]

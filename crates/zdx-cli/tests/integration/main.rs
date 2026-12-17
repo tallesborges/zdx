@@ -22,6 +22,7 @@ mod exec_subagent;
 mod exec_worker;
 mod git_go;
 mod github_copilot;
+mod helper_context;
 mod imagine;
 mod jobs_go;
 mod jobs_run;
@@ -38,6 +39,7 @@ mod peer_orchestrators;
 mod quota;
 mod responses_usage;
 mod service;
+mod share_setup;
 mod stream_stall;
 mod subagent_continuation;
 #[cfg(unix)]

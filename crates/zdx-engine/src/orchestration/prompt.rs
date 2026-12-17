@@ -544,6 +544,41 @@ mod tests {
             !cli.system_prompt
                 .contains(crate::assets::bundled().telegram_instruction_layer.trim())
         );
+        let writing = crate::assets::bundled().telegram_writing.trim();
+        assert_eq!(telegram.system_prompt.matches(writing).count(), 1);
+        assert!(!cli.system_prompt.contains(writing));
+    }
+
+    /// The Telegram layer is the chat-reply rules plus the writing guide
+    /// shared with outbound posts, once; other surfaces carry neither.
+    #[test]
+    fn ordinary_telegram_turns_get_the_reply_rules_and_the_writing_guide_once() {
+        let _home = crate::test_support::temp_zdx_home();
+        let dir = temp_dir();
+        let assets = crate::assets::bundled();
+        let writing = assets.telegram_writing.trim();
+        assert!(assets.telegram_instruction_layer.contains(writing));
+        assert!(assets.job_telegram_layer.contains(writing));
+        assert!(!assets.job_telegram_layer.contains("<followups>"));
+
+        let telegram = prepare_ordinary_turn(&quiet_config(), dir.path(), OrdinaryLayer::Telegram)
+            .unwrap()
+            .system_prompt
+            .unwrap_or_default();
+        assert_eq!(telegram.matches(writing).count(), 1, "{telegram}");
+        assert_eq!(telegram.matches("# Telegram reply guide").count(), 1);
+        assert!(telegram.contains("<followups>"));
+        for layer in [
+            OrdinaryLayer::Chat,
+            OrdinaryLayer::Zdit,
+            OrdinaryLayer::Exec,
+        ] {
+            let prompt = prepare_ordinary_turn(&quiet_config(), dir.path(), layer)
+                .unwrap()
+                .system_prompt
+                .unwrap_or_default();
+            assert!(!prompt.contains(writing), "{layer:?}");
+        }
     }
 
     #[test]

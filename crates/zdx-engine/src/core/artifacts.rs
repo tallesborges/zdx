@@ -554,10 +554,14 @@ fn list_with(
 /// Relative values stay inside the thread artifact dir (traversal rejected).
 /// Absolute values must either live under that dir or have been sent in this
 /// thread's transcript, so the endpoint cannot become an arbitrary file read.
+/// A path under the dir must also be inside it physically: the walk that
+/// lists artifacts skips symlinks, and resolution must not follow one out of
+/// the dir either (a file there named `.html` could point anywhere).
 ///
 /// # Errors
-/// Returns an error when the path is empty, escapes the artifact dir, is an
-/// absolute path the thread never sent, or does not resolve to a file on disk.
+/// Returns an error when the path is empty, escapes the artifact dir (by name
+/// or through a symlink), is an absolute path the thread never sent, or does
+/// not resolve to a file on disk.
 pub fn resolve_artifact_for_download(
     thread_id: &str,
     path_param: &str,
@@ -596,6 +600,20 @@ pub fn resolve_artifact_for_download(
         .with_context(|| format!("read artifact `{}`", candidate.display()))?;
     if !meta.is_file() {
         bail!("Artifact is not a file");
+    }
+    if candidate.starts_with(&dir) {
+        // The thread's own dir must be a real dir: a symlink there would move
+        // the whole trusted root somewhere else.
+        if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            bail!("The thread artifact dir is a symlink");
+        }
+        let physical = fs::canonicalize(&candidate)
+            .with_context(|| format!("resolve artifact `{}`", candidate.display()))?;
+        let physical_dir = fs::canonicalize(&dir)
+            .with_context(|| format!("resolve artifact dir `{}`", dir.display()))?;
+        if !physical.starts_with(&physical_dir) {
+            bail!("Artifact is outside the thread artifact dir");
+        }
     }
     let mime = mime_for_path(&candidate).to_string();
     Ok((candidate, mime))
@@ -801,5 +819,38 @@ mod tests {
         assert!(resolve_artifact_for_download(&thread_id, "/etc/hostname").is_err());
         assert!(resolve_artifact_for_download(&thread_id, "a.txt").is_ok());
         assert!(resolve_artifact_for_download(&thread_id, &file.to_string_lossy()).is_ok());
+    }
+
+    /// A symlink in the artifact dir is not followed out of it, by file or by
+    /// directory; one that stays inside still resolves.
+    #[cfg(unix)]
+    #[test]
+    fn download_does_not_follow_symlinks_out_of_the_artifact_dir() {
+        use std::os::unix::fs::symlink;
+
+        let home = crate::test_support::temp_zdx_home();
+        let thread_id = format!("artifacts-link-{}", uuid::Uuid::new_v4());
+        let dir = artifact_dir_for_thread(Some(&thread_id));
+        fs::create_dir_all(&dir).unwrap();
+        let outside = home.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.html"), "secret").unwrap();
+        fs::write(dir.join("page.html"), "page").unwrap();
+        symlink(outside.join("secret.html"), dir.join("report.html")).unwrap();
+        symlink(&outside, dir.join("sub")).unwrap();
+        symlink(dir.join("page.html"), dir.join("alias.html")).unwrap();
+
+        assert!(resolve_artifact_for_download(&thread_id, "report.html").is_err());
+        let absolute = dir.join("report.html");
+        assert!(resolve_artifact_for_download(&thread_id, &absolute.to_string_lossy()).is_err());
+        assert!(resolve_artifact_for_download(&thread_id, "sub/secret.html").is_err());
+        assert!(resolve_artifact_for_download(&thread_id, "page.html").is_ok());
+        assert!(resolve_artifact_for_download(&thread_id, "alias.html").is_ok());
+
+        // A thread dir that is itself a symlink is not a trusted root.
+        let moved = format!("artifacts-link-{}", uuid::Uuid::new_v4());
+        let moved_dir = artifact_dir_for_thread(Some(&moved));
+        symlink(&outside, &moved_dir).unwrap();
+        assert!(resolve_artifact_for_download(&moved, "secret.html").is_err());
     }
 }

@@ -243,8 +243,10 @@ func TestServesEveryPathTheFrontendCalls(t *testing.T) {
 		}
 		path := strings.ReplaceAll(match[1], "${encodeURIComponent(id)}", "telegram-1")
 		method := http.MethodGet
-		if strings.HasSuffix(path, "/feedback") || strings.HasSuffix(path, "/answer") {
-			method = http.MethodPost
+		for _, suffix := range []string{"/feedback", "/answer", "/share/create", "/share/expiry", "/share/revoke"} {
+			if strings.HasSuffix(path, suffix) {
+				method = http.MethodPost
+			}
 		}
 		expect(t, ts.do(method, path, nil, nil), http.StatusUnauthorized, "Telegram authorization required")
 		// The method the client uses is the one the route takes.

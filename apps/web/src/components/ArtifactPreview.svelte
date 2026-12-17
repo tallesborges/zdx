@@ -7,6 +7,7 @@
   import type { TextPreview } from "$lib/textPreview";
   import type { ArtifactAttachment, ArtifactImageCopy } from "$lib/types";
   import ArtifactAnnotator from "./ArtifactAnnotator.svelte";
+  import ArtifactShareSheet from "./ArtifactShareSheet.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
   import TextView from "./TextView.svelte";
@@ -47,6 +48,8 @@
   );
   /** The annotator has an open note, a recording, or a stroke closing would lose. */
   let unsaved = $state(false);
+  /** A gone HTML file's link stays reachable here until the user closes it. */
+  let goneShareClosed = $state(false);
 
   /** Saved notes survive closing; only unsaved editor work asks first. */
   async function requestClose() {
@@ -218,6 +221,10 @@
         <p class="py-8 text-center text-xs text-muted-foreground">
           This file is no longer on the bot host, so there is nothing to preview.
         </p>
+        {#if artifact.kind === "html" && !goneShareClosed}
+          <!-- Its public link outlives the file: it can still be read and revoked. -->
+          <ArtifactShareSheet {threadId} path={artifact.path} sha={null} gone onclose={() => (goneShareClosed = true)} />
+        {/if}
       {:else if loading}
         <p class="py-8 text-center text-xs text-muted-foreground">Loading preview…</p>
       {:else if error}

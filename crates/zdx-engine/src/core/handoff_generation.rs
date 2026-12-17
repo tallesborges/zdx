@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent_with_cancel};
 use crate::core::thread_persistence as tp;
-use crate::zdx_context::build_zdx_context;
+use crate::helper_capabilities::build_helper_capabilities;
 
 /// Timeout for handoff generation subagent (2 minutes).
 const HANDOFF_TIMEOUT_SECS: u64 = 120;
@@ -161,10 +161,10 @@ pub fn seed_title_text(message: &str) -> &str {
 }
 
 /// Builds the prompt for handoff generation.
-fn build_handoff_prompt(thread_content: &str, next_message: &str, zdx_context: &str) -> String {
+fn build_handoff_prompt(thread_content: &str, next_message: &str, capabilities: &str) -> String {
     crate::assets::bundled()
         .handoff_prompt_template
-        .replace("{{ZDX_CONTEXT}}", zdx_context)
+        .replace("{{CAPABILITIES}}", capabilities)
         .replace("{{THREAD_CONTENT}}", thread_content)
         .replace("{{NEXT_MESSAGE}}", next_message)
 }
@@ -190,8 +190,11 @@ pub async fn generate_handoff(
     ensure!(!events.is_empty(), "Thread '{thread_id}' is empty");
     let thread_content = tp::format_handoff_transcript(&events);
 
-    let generation_prompt =
-        build_handoff_prompt(&thread_content, next_message, &build_zdx_context(root));
+    let generation_prompt = build_handoff_prompt(
+        &thread_content,
+        next_message,
+        &build_helper_capabilities(root),
+    );
     let lineage = collect_lineage(thread_id);
 
     let spec = crate::models::ModelSpec::parse(handoff_model);

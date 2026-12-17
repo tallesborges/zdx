@@ -212,6 +212,55 @@ async fn test_job_attempt_uses_declared_root_layers_and_runtime_context() {
     );
 }
 
+/// The system prompt a job run sends: a job that mentions Telegram carries
+/// the job Telegram layer (how posts go out and the writing guide) once and
+/// no chat-reply rules; a job that does not carries neither.
+#[tokio::test]
+async fn test_job_attempt_gets_the_telegram_writing_guide_only_when_it_posts() {
+    if !can_bind_localhost() {
+        eprintln!("Skipping: cannot bind localhost TCP port in this environment.");
+        return;
+    }
+    for (prompt, posts) in [
+        (
+            "Check the example feed and post anything new to my Telegram topic.",
+            true,
+        ),
+        ("Summarize the workspace.", false),
+    ] {
+        let zdx_home = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let (mock_server, captured) = capturing_provider().await;
+        let mut input = attempt_input("example", serde_json::json!({ "model": MOCK_MODEL }));
+        input["prompt"] = prompt.into();
+        let (assert, _) = run_attempt(zdx_home.path(), root.path(), &mock_server.uri(), &input);
+        assert.success();
+        let request = captured.lock().unwrap().clone().expect("captured request");
+        let system = request["system"].to_string();
+        let count = |needle: &str| system.matches(needle).count();
+        if posts {
+            assert_eq!(count("# Telegram posts"), 1, "{system}");
+            assert_eq!(count("## Length and formatting"), 1, "{system}");
+            assert_eq!(
+                count("Leave a blank line between paragraphs"),
+                1,
+                "{system}"
+            );
+            assert_eq!(count("zdx telegram post"), 1, "{system}");
+        } else {
+            assert_eq!(count("# Telegram posts"), 0, "{system}");
+            assert_eq!(count("## Length and formatting"), 0, "{system}");
+        }
+        for interactive in [
+            "Telegram reply guide",
+            "<followups>",
+            "Your final answer is the exact message",
+        ] {
+            assert!(!system.contains(interactive), "{interactive}: {system}");
+        }
+    }
+}
+
 #[test]
 fn test_job_attempt_with_missing_root_fails_unprepared_without_running() {
     let zdx_home = TempDir::new().unwrap();
