@@ -2092,3 +2092,180 @@ async fn test_chat_turn_on_a_specialist_worker_keeps_its_role() {
     );
     service.kill().await.ok();
 }
+
+/// Through the engine service and real worker plumbing: a `Create_Thread`
+/// with an empty `subagent` starts a general worker, which runs with the
+/// general tools and reports back. An orchestrator that then keeps sending
+/// a refused `subagent` with a new prompt and title each time is stopped at
+/// the third identical refusal: the turn fails with a message that names the
+/// tool and its error, and no fourth call is made.
+#[allow(clippy::too_many_lines)] // one flow checked end to end
+#[tokio::test]
+async fn test_blank_subagent_starts_a_general_worker_and_a_refusal_loop_fails() {
+    let Some(go) = crate::fixtures::engine_service_bin() else {
+        return;
+    };
+    let zdx_home = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let worker_root = TempDir::new().unwrap();
+    let worker_root_json = serde_json::json!(worker_root.path().canonicalize().unwrap());
+    fs::write(
+        zdx_home.path().join("config.toml"),
+        "model = \"anthropic:claude-haiku-5-5\"\n\n[workers]\nupdate_delivery = \"queue\"\n",
+    )
+    .unwrap();
+
+    let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&bodies);
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |req: &Request| {
+            let body: serde_json::Value = req.body_json().unwrap();
+            state.lock().unwrap().push(body.clone());
+            let text = last_message_text(&body);
+            let create = |id: &str, mut input: serde_json::Value| {
+                input["root"] = worker_root_json.clone();
+                sse_response(&crate::fixtures::tool_use_sse(
+                    id,
+                    "Create_Thread",
+                    &input.to_string(),
+                ))
+            };
+            if !body["system"].to_string().contains("ZDX Orchestrator") {
+                let answer = if text.contains("BLANK-TASK") {
+                    "BLANK-DONE"
+                } else {
+                    "OK"
+                };
+                return sse_response(&text_sse(answer));
+            }
+            if last_tool_result(&body, "toolu_blank").is_some() {
+                return sse_response(&text_sse("STARTED"));
+            }
+            for attempt in 0..5 {
+                if last_tool_result(&body, &format!("toolu_bad{attempt}")).is_some() {
+                    let next = attempt + 1;
+                    return create(
+                        &format!("toolu_bad{next}"),
+                        serde_json::json!({
+                            "prompt": format!("BAD-TASK rewrite {next}"),
+                            "title": format!("Bad {next}"),
+                            "subagent": "general",
+                        }),
+                    );
+                }
+            }
+            if text.contains("start a blank worker") {
+                return create(
+                    "toolu_blank",
+                    serde_json::json!({"prompt": "BLANK-TASK", "title": "Blank", "subagent": ""}),
+                );
+            }
+            if text.contains("loop on a bad subagent") {
+                return create(
+                    "toolu_bad0",
+                    serde_json::json!({"prompt": "BAD-TASK", "title": "Bad 0", "subagent": "general"}),
+                );
+            }
+            sse_response(&text_sse("UPDATE-OK"))
+        })
+        .mount(&mock_server)
+        .await;
+
+    let orchestrator = "blank-orch";
+    let mut service = start_service(&go, &zdx_home, &root, &mock_server).await;
+    send_and_settle(&zdx_home, &root, orchestrator, "start a blank worker", true);
+
+    let seen = bodies.lock().unwrap().clone();
+    let blank = seen
+        .iter()
+        .find_map(|body| last_tool_result(body, "toolu_blank"))
+        .expect("Create_Thread result");
+    assert_eq!(blank["ok"], true, "{blank}");
+    assert!(blank["data"]["subagent"].is_null(), "{blank}");
+    assert!(blank["data"]["worker"]["subagent"].is_null(), "{blank}");
+    let worker_requests: Vec<&serde_json::Value> = seen
+        .iter()
+        .filter(|body| last_message_text(body).contains("BLANK-TASK"))
+        .collect();
+    assert_eq!(worker_requests.len(), 1);
+    let worker_tools = tool_names(worker_requests[0]);
+    assert!(
+        worker_tools.contains(&"bash".to_string()),
+        "{worker_tools:?}"
+    );
+    assert!(
+        !worker_requests[0]["system"]
+            .to_string()
+            .contains("You are Oracle")
+    );
+    assert!(
+        seen.iter()
+            .any(|body| last_message_text(body).contains("BLANK-DONE")),
+        "the worker's update reached the orchestrator"
+    );
+
+    let output = crate::fixtures::zdx_cmd()
+        .env("ZDX_HOME", zdx_home.path())
+        .args(["--root", root.path().to_str().unwrap()])
+        .args([
+            "engine",
+            "send",
+            "--thread",
+            orchestrator,
+            "-p",
+            "loop on a bad subagent",
+            "--wait",
+        ])
+        .timeout(Duration::from_mins(3))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let failed = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|line| {
+            line["event"]["event"]["type"] == "turn_finished"
+                && line["event"]["event"]["status"]
+                    .to_string()
+                    .contains("failed")
+        })
+        .unwrap_or_else(|| panic!("no failed turn in {stdout}"));
+    let status = failed["event"]["event"]["status"].to_string();
+    assert!(
+        status.contains("Stopped: the model kept calling create_thread"),
+        "{status}"
+    );
+    assert!(status.contains("unknown_subagent"), "{status}");
+    assert!(
+        status.contains("output_loop=tool_input_refused"),
+        "{status}"
+    );
+
+    // The first two refusals went back to the model; the third ended the
+    // turn before another model request.
+    let seen = bodies.lock().unwrap().clone();
+    let answered = |id: &str| seen.iter().find_map(|body| last_tool_result(body, id));
+    for id in ["toolu_bad0", "toolu_bad1"] {
+        let refused = answered(id).unwrap_or_else(|| panic!("{id} was not answered"));
+        assert_eq!(refused["error"]["code"], "unknown_subagent", "{refused}");
+    }
+    assert!(
+        answered("toolu_bad2").is_none(),
+        "a fourth call was requested"
+    );
+    let workers = fs::read_dir(zdx_home.path().join("threads"))
+        .unwrap()
+        .filter(|entry| {
+            let path = entry.as_ref().unwrap().path();
+            fs::read_to_string(path).is_ok_and(|text| {
+                text.lines().next().is_some_and(|meta| {
+                    meta.contains(&format!("\"parent_thread_id\":\"{orchestrator}\""))
+                })
+            })
+        })
+        .count();
+    assert_eq!(workers, 1, "only the blank-subagent worker was created");
+    service.kill().await.ok();
+}
