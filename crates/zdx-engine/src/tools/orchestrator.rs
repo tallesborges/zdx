@@ -314,7 +314,7 @@ fn definition_for(op: Op) -> ToolDefinition {
                     },
                     "subagent": {
                         "type": "string",
-                        "description": "Optional subagent the worker runs as, such as `html-artifact-specialist`, `oracle`, or `explorer` (see `# Worker Subagents`, and the subagents listed under the worker's workspace). It must exist in the worker's root. Omit it for a general worker."
+                        "description": "Optional subagent the worker runs as, such as `html-artifact-specialist`, `oracle`, or `explorer` (see `# Worker Subagents`, and the subagents listed under the worker's workspace). It must exist in the worker's root. Omit it, or pass an empty string, for a general worker."
                     }
                 },
                 "required": ["prompt"],
@@ -630,7 +630,7 @@ fn resolve_worker_subagent(root: &Path, name: &str) -> Result<String, ToolOutput
             "unknown_subagent",
             format!("{err:#} for worker root {}", root.display()),
             Some(format!(
-                "Pass a subagent this root defines ({available}), or omit `subagent` for a general worker."
+                "Pass a subagent this root defines ({available}), or omit `subagent` (or pass an empty string) for a general worker."
             )),
         )
     })?;
@@ -719,21 +719,20 @@ fn create_thread(
         },
         None => (None, None),
     };
+    // Models often fill optional string fields with "" instead of omitting
+    // them, so a blank name means a general worker, like an omitted one.
     let subagent = match input.get("subagent") {
         None | Some(Value::Null) => None,
-        Some(Value::String(name)) if !name.trim().is_empty() => {
-            match resolve_worker_subagent(&root, name.trim()) {
-                Ok(name) => Some(name),
-                Err(failure) => return failure,
-            }
-        }
-        // A blank or non-string name is not an omitted one: refused, never
-        // read as a general worker.
+        Some(Value::String(name)) if name.trim().is_empty() => None,
+        Some(Value::String(name)) => match resolve_worker_subagent(&root, name.trim()) {
+            Ok(name) => Some(name),
+            Err(failure) => return failure,
+        },
         Some(other) => {
             return ToolOutput::failure(
                 "invalid_input",
                 format!("`subagent` must be a subagent's name, got {other}"),
-                Some("Omit `subagent` for a general worker.".to_string()),
+                Some("Omit `subagent` or pass an empty string for a general worker.".to_string()),
             );
         }
     };
@@ -1191,22 +1190,20 @@ mod tests {
 
         let control = workers(Vec::new());
         let ctx = ToolContext::new(root.path().to_path_buf(), None);
-        let refused = create_thread(
-            control.as_ref(),
-            "owner",
-            &json!({"root": root.path(), "prompt": "go", "subagent": "missing"}),
-            &ctx,
-        );
-        assert!(!refused.is_ok());
-        // A blank or non-string name is refused too, never read as a
-        // general worker.
-        for invalid in [
-            json!(""),
-            json!("   "),
-            json!(7),
-            json!(["oracle"]),
-            json!(true),
-        ] {
+        // An unknown name, `general` included, never falls back to a general
+        // worker.
+        for name in ["missing", "general"] {
+            let refused = create_thread(
+                control.as_ref(),
+                "owner",
+                &json!({"root": root.path(), "prompt": "go", "subagent": name}),
+                &ctx,
+            );
+            let text = serde_json::to_string(&refused).unwrap();
+            assert!(text.contains("unknown_subagent"), "{text}");
+        }
+        // A non-string name is refused.
+        for invalid in [json!(7), json!(["oracle"]), json!(true)] {
             let refused = create_thread(
                 control.as_ref(),
                 "owner",
@@ -1221,7 +1218,7 @@ mod tests {
         let created = create_thread(
             control.as_ref(),
             "owner",
-            &json!({"root": root.path(), "prompt": "go", "subagent": "auditor"}),
+            &json!({"root": root.path(), "prompt": "go", "subagent": "  auditor "}),
             &ctx,
         );
         let data = created.data().unwrap();
@@ -1241,15 +1238,25 @@ mod tests {
         let status = get_thread_status(control.as_ref(), "owner", &json!({"thread_id": id}), None);
         assert_eq!(status.data().unwrap()["worker"]["subagent"], "auditor");
 
-        let general = create_thread(
-            control.as_ref(),
-            "owner",
-            &json!({"root": root.path(), "prompt": "go"}),
-            &ctx,
-        );
-        let data = general.data().unwrap();
-        assert!(data["subagent"].is_null());
-        assert!(data["worker"]["subagent"].is_null());
+        // Omitted, null, empty, and whitespace-only names all make a general
+        // worker.
+        for input in [
+            json!({"root": root.path(), "prompt": "go"}),
+            json!({"root": root.path(), "prompt": "go", "subagent": null}),
+            json!({"root": root.path(), "prompt": "go", "subagent": ""}),
+            json!({"root": root.path(), "prompt": "go", "subagent": "   "}),
+        ] {
+            let general = create_thread(control.as_ref(), "owner", &input, &ctx);
+            let data = general.data().unwrap();
+            assert!(data["subagent"].is_null(), "{input}");
+            assert!(data["worker"]["subagent"].is_null(), "{input}");
+            let id = data["thread_id"].as_str().unwrap();
+            assert_eq!(
+                thread_persistence::read_thread_worker_subagent(id).unwrap(),
+                None
+            );
+        }
+        assert_eq!(control.list_for_owner("owner").len(), 5);
     }
 
     /// A worker on `mode:<name>` keeps the reference when its root defines
