@@ -15,6 +15,7 @@ const trace = path.join(home, "unwanted-trace");
 const metrics = path.join(home, "unwanted-stream");
 const env = { PATH: process.env.PATH, HOME: home, ZDX_HOME: profile, TMPDIR: home, ZDX_DEBUG_TRACE: trace, ZDX_DEBUG_STREAM: metrics };
 let calls = 0;
+const bodies: any[] = [];
 let hold = false;
 let renewed = false;
 const blocked = Promise.withResolvers<void>();
@@ -24,9 +25,24 @@ const provider = Bun.serve({
     calls++;
     if (hold) await blocked.promise;
     const body = await req.json();
+    bodies.push(body);
     if (req.headers.get("authorization") === "Bearer local-renewal") renewed = true;
+    // A provider error that echoes a credential and carries a raw body.
+    if (JSON.stringify(body.messages).includes("SYNTH-FAIL")) {
+      return Response.json({ error: { message: "rejected sk-SYNTHETICKEY0123456789 echoed", type: "invalid_request_error" },
+        raw: `RAW-${marker}` }, { status: 400 });
+    }
     const write = body.tools?.some((tool: any) => tool.function.name === "write") &&
       !body.messages.some((msg: any) => msg.role === "tool");
+    if (body.tools?.some((tool: any) => /^create_thread$/i.test(tool.function.name))) {
+      const call = { tool_calls: [{ index: 0, type: "function", id: "call_worker", function: {
+        name: body.tools.find((tool: any) => /^create_thread$/i.test(tool.function.name)).function.name,
+        arguments: JSON.stringify({ prompt: `worker ${marker}` }),
+      } }] };
+      return new Response(`data: ${JSON.stringify({ id: "t", object: "chat.completion.chunk", choices: [{ index: 0, delta: call, finish_reason: null }] })}\n\n` +
+        `data: ${JSON.stringify({ id: "t", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } });
+    }
     const answer = body.tools?.length ? "A synthetic answer." : JSON.stringify({
       parts: [{ part: "Reply", verdict: "yes", quote: "A synthetic answer." }], rating: 4, summary: "Answered.",
     });
@@ -143,6 +159,11 @@ async function verify(config: string) {
       assert.equal(response.ok, true, `${route} returned ${response.status}`);
       return response.json();
     };
+    // Every launch carries the hash of the reviewed payload.
+    const launch = async (input: Record<string, unknown>) => {
+      const { payload_hash } = await api("experiments/preview", input);
+      return api("experiments", { ...input, payload_hash, confirm: true });
+    };
     const old = (await api("cases")).cases.find((item: any) => item.legacy);
     assert(old && !old.id.includes(marker));
     const saved = (await api(`cases/${old.id}`)).case;
@@ -156,32 +177,67 @@ async function verify(config: string) {
     const skill = await api("html-skill");
     const trial = { prompt: marker, runs: [{ model }], root: null };
     assert.equal((await request("experiments", token, trial)).status, 400);
+    // A launch without a reviewed payload is refused, even in the legacy shape.
+    assert.equal((await request("experiments", token, { ...trial, confirm: true })).status, 409);
     assert.equal(calls, 0);
     const complete = (id: string) => eventually(async () => {
       const result = (await api(`cases/${id}`)).case;
       return result.active ? null : result;
     });
-    const { id } = await api("experiments", { ...trial, confirm: true });
+    const reviewed = await api("experiments/preview", trial);
+    assert(reviewed.texts[reviewed.payloads[0].system].length > 0, "the explorer role prompt is shown");
+    assert(reviewed.payloads[0].tools.names.length > 0, "the explorer tools are shown");
+    // The review names the account-qualified model and where it goes,
+    // without the address's path.
+    assert.deepEqual([reviewed.payloads[0].route.model, reviewed.payloads[0].route.destination], [model, `http://127.0.0.1:${provider.port}/…`]);
+    assert(!JSON.stringify(reviewed).includes(`${provider.port}/v1`), "the review showed the address's path");
+    assert.equal(calls, 0, "a review sends nothing");
+    const { id } = await launch(trial);
     assert.match(id, /^[a-f0-9]{32}$/);
     const explorer = await complete(id);
     assert.equal(explorer.runs[0].status, "completed", explorer.runs[0].error);
     const judge = { metric_id: "fit", model };
     const preview = await api(`cases/${id}/judge/preview`, judge);
+    assert.equal(preview.route.model, model);
     assert.equal(calls, 1);
     await api(`cases/${id}/judge`, { ...judge, payload_hash: preview.payload_hash, confirm: true });
     const judged = await complete(id);
     assert.equal(judged.judgments[0].results["run-1"].status, "done");
     assert.equal(calls, 2);
-    const html = { ...trial, confirm: true, role: "html-artifact-specialist", blind: true,
+    // Only the custom provider's URL changes after review: neither a trial
+    // nor a judge call is sent, to the new address or the old one.
+    let movedCalls = 0;
+    const moved = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      movedCalls++;
+      return new Response("unexpected", { status: 500 });
+    } });
+    try {
+      const trialReview = await api("experiments/preview", trial);
+      const judgeReview = await api(`cases/${id}/judge/preview`, judge);
+      await fs.writeFile(path.join(profile, "config.toml"), config.replace(`127.0.0.1:${provider.port}/v1`, `127.0.0.1:${moved.port}/v1`));
+      assert.equal((await request("experiments", token, { ...trial, payload_hash: trialReview.payload_hash, confirm: true })).status, 409);
+      assert.equal((await request(`cases/${id}/judge`, token, { ...judge, payload_hash: judgeReview.payload_hash, confirm: true })).status, 409);
+      const again = await api("experiments/preview", trial);
+      assert.equal(again.payloads[0].route.destination, `http://127.0.0.1:${moved.port}/…`);
+      assert.notEqual(again.payloads[0].route.destination_id, trialReview.payloads[0].route.destination_id);
+      assert.equal(movedCalls, 0, "a private request reached the new address");
+      assert.equal(calls, 2, "a request was sent after the route changed");
+    } finally {
+      moved.stop(true);
+      await fs.writeFile(path.join(profile, "config.toml"), config);
+    }
+    const html = { ...trial, role: "html-artifact-specialist", blind: true,
       skill_hash: skill.hash, capture_requests: true,
       runs: ["Diagram", "Table"].map((instructions) => ({ model, instructions })) };
+    // A custom role or skill that would take the built-in's place is found
+    // when ZDX resolves the review, before anything is sent.
     const rejectOverride = async (role: string, expected: RegExp) => {
-      const input = role === "explorer" ? { ...trial, confirm: true }
+      const input = role === "explorer" ? trial
         : { ...html, blind: false, capture_requests: false, runs: html.runs.slice(0, 1) };
-      const rejected = await complete((await api("experiments", input)).id);
+      const rejected = await request("experiments/preview", token, input);
+      assert.equal(rejected.status, 400);
+      assert.match((await rejected.json()).error, expected);
       assert.equal(calls, 2, "an unreviewed prompt reached the provider");
-      assert.equal(rejected.runs[0].status, "failed");
-      assert.match(rejected.runs[0].error, expected);
     };
     await fs.mkdir(path.join(profile, "subagents"));
     for (const role of ["explorer", html.role]) {
@@ -199,7 +255,7 @@ async function verify(config: string) {
     await fs.writeFile(path.join(profile, "config.toml"), `${config}\n[skills.sources]\nzdx_project=false\n`);
     await rejectOverride(html.role, /staged HTML skill/);
     await fs.writeFile(path.join(profile, "config.toml"), config);
-    const run = await api("experiments", html);
+    const run = await launch(html);
     const blind = await complete(run.id);
     assert(blind.blind && !blind.configurations);
     const page = `cases/${run.id}/runs/A/artifact`;
@@ -223,7 +279,7 @@ async function verify(config: string) {
     await fs.writeFile(oauth, credentials, { mode: 0o600 });
     const copilot = (await api("models")).models.find((m: any) => m.id.startsWith("github-copilot:gemini-"));
     assert(copilot, "expected a Copilot chat-completions route in the registry");
-    const refreshed = await api("experiments", { ...trial, runs: [{ model: copilot.id }], confirm: true });
+    const refreshed = await launch({ ...trial, runs: [{ model: copilot.id }] });
     const result = (await complete(refreshed.id)).runs[0];
     assert.equal(result.status, "completed", result.error);
     assert.equal(renewed, true);
@@ -241,7 +297,7 @@ async function verify(config: string) {
     assert(!(await fs.readFile(bin)).includes("pricing-comparison-card"));
     assert(!(await fs.readdir(data, { recursive: true })).some(file => file.endsWith(".sse") || file.endsWith("_request.json")));
     hold = true;
-    const pending = await api("experiments", { ...trial, confirm: true, repeats: 2, capture_requests: true });
+    const pending = await launch({ ...trial, repeats: 2, capture_requests: true });
     await eventually(async () => calls === 8 ? true : null);
     app.kill("SIGTERM");
     await eventually(async () => app.exitCode);
@@ -255,6 +311,188 @@ async function verify(config: string) {
     assert(!(await new Response(app.stdout).text()).includes(marker));
     assert.equal(exit, 0);
   }
+}
+
+// Every fingerprint of a folder: path, size, and modification time.
+async function fingerprint(dir: string) {
+  const out: string[] = [];
+  for (const name of (await fs.readdir(dir, { recursive: true })).sort()) {
+    const stat = await fs.stat(path.join(dir, name));
+    if (stat.isFile()) out.push(`${name}:${stat.size}:${stat.mtimeMs}`);
+  }
+  return out;
+}
+
+// The general workflows against the real binary: a custom prompt, a ZDX
+// helper replayed from a saved thread with the same request body production
+// sends, and an orchestrator decision whose tool call never runs.
+async function verifyWorkflows(config: string) {
+  const project = path.join(home, "synthetic-project");
+  await fs.mkdir(project, { recursive: true });
+  const thread = [
+    { type: "meta", schema_version: 1, title: "Synthetic plan", root_path: project, ts: "2026-01-01T00:00:00Z" },
+    { type: "message", role: "user", text: `plan ${marker}`, ts: "2026-01-01T00:00:01Z" },
+    { type: "message", role: "assistant", text: "The synthetic plan.", ts: "2026-01-01T00:00:02Z" },
+  ].map((line) => JSON.stringify(line)).join("\n") + "\n";
+  // Production on its own copy of the profile: the TLDR helper as the bot runs it.
+  const prod = path.join(home, "production-home");
+  await fs.mkdir(path.join(prod, "threads"), { recursive: true });
+  await fs.writeFile(path.join(prod, "config.toml"), `tldr_model = "proxy:sample"\n${config}`);
+  await fs.writeFile(path.join(prod, "threads", "source-thread.jsonl"), thread);
+  const generate = Bun.spawn([bin, "--root", project, "engine", "thread-op", "--protocol", "2"], {
+    cwd: project, env: { PATH: process.env.PATH, HOME: home, ZDX_HOME: prod, TMPDIR: home }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+  });
+  generate.stdin.write(JSON.stringify({ op: "generate", kind: "tldr", root: project, thread_id: "source-thread" }) + "\n");
+  generate.stdin.end();
+  assert.equal(await generate.exited, 0);
+  const production = bodies.at(-1);
+  assert(production.messages[0].content.includes(marker) && !production.tools, "production TLDR body");
+  const child = (await fs.readdir(path.join(prod, "threads"))).find((name) => name !== "source-thread.jsonl")!;
+  await fs.mkdir(path.join(profile, "threads"));
+  await fs.writeFile(path.join(profile, "threads", "source-thread.jsonl"), thread);
+  await fs.copyFile(path.join(prod, "threads", child), path.join(profile, "threads", child));
+  const before = await fingerprint(profile);
+
+  const app = Bun.spawn([bin, "eval", "--no-open"], { cwd: home, env: { ...env, ZDX_GO: path.join(home, "bin/zdx-go") }, stdout: "pipe", stderr: "inherit" });
+  try {
+    const [base, code] = await eventually(async () => {
+      const html = await fs.readFile(path.join(data, "open.html"), "utf8").catch(() => "");
+      return html.match(/(http:\/\/127\.0\.0\.1:\d+)\/#([a-f0-9]{64})/)?.slice(1) ?? null;
+    });
+    const headers = (token: string) => ({ "X-Zbench-Token": token, Origin: base, "Content-Type": "application/json" });
+    const { token } = await (await fetch(`${base}/api/session`, { method: "POST", body: "{}", headers: headers(code) })).json();
+    const api = async (route: string, payload?: unknown, method = payload ? "POST" : "GET") => {
+      const res = await fetch(`${base}/api/${route}`, { method, body: payload ? JSON.stringify(payload) : undefined, headers: headers(token) });
+      const json = await res.json();
+      assert.equal(res.ok, true, `${route}: ${JSON.stringify(json)}`);
+      return json;
+    };
+    const run = async (input: Record<string, unknown>) => {
+      const preview = await api("experiments/preview", input);
+      const sent = calls;
+      const { id } = await api("experiments", { ...input, payload_hash: preview.payload_hash, confirm: true });
+      const done = await eventually(async () => {
+        const result = (await api(`cases/${id}`)).case;
+        return result.active ? null : result;
+      });
+      return { preview, done, requests: bodies.slice(sent) };
+    };
+    const baseline = await api("baseline");
+    assert(baseline.helpers.some((h: any) => h.kind === "tldr" && h.template.startsWith("Write a TLDR")));
+    assert.equal(calls, bodies.length);
+    const callsBefore = calls;
+
+    // Replay the exact helper input and the same TLDR rebuilt from the thread.
+    const inspect = await api("import/inspect", { thread_id: child.replace(/\.jsonl$/, "") });
+    assert.deepEqual(inspect.options.map((o: any) => [o.use, o.fidelity]), [["exact", "exact"]]);
+    assert.equal(calls, callsBefore, "inspecting sends nothing");
+    for (const [threadId, use, fidelity] of [[child.replace(/\.jsonl$/, ""), "exact", "exact"], ["source-thread", "tldr", "reconstructed"]]) {
+      const { setup } = await api("import", { thread_id: threadId, use, confirm: true });
+      const { preview, done, requests } = await run({ task: setup.task, setup_id: setup.id, root: null,
+        runs: [{ name: "Current", model: "proxy:sample", thinking: "low" }], include_original: use === "exact" });
+      assert.equal(preview.task.source.fidelity, fidelity);
+      assert.equal(done.runs[0].status, "completed", done.runs[0].error);
+      assert.equal(requests.length, 1);
+      // Both runs key the provider cache on their own new thread id.
+      const sent = structuredClone(requests[0]);
+      const expected = structuredClone(production);
+      assert(typeof sent.prompt_cache_key === "string" && typeof expected.prompt_cache_key === "string");
+      delete sent.prompt_cache_key;
+      delete expected.prompt_cache_key;
+      assert.deepEqual(sent, expected, `${use} replay sends the production request body`);
+      if (use === "exact") assert(done.runs.some((r: any) => r.reference && r.status === "completed"));
+    }
+
+    // Custom: the system prompt is the system message, never the user's.
+    const custom = await run({ root: null, task: { preset: "custom", system: `SYSTEM ${marker}`, user: "USER QUESTION",
+      context: [{ label: "notes", kind: "text", content: "CONTEXT BODY" }], criteria: "One line." },
+      runs: [{ model: "proxy:sample" }] });
+    assert.equal(custom.done.runs[0].status, "completed", custom.done.runs[0].error);
+    const [customBody] = custom.requests;
+    assert.equal(customBody.messages[0].role, "system");
+    assert(JSON.stringify(customBody.messages[0]).includes(`SYSTEM ${marker}`));
+    const userText = JSON.stringify(customBody.messages.filter((m: any) => m.role === "user"));
+    assert(userText.includes("USER QUESTION") && userText.includes("CONTEXT BODY") && !userText.includes("SYSTEM "));
+    assert(!customBody.tools?.length, "custom runs send no tools by default");
+
+    // Decision: tools are offered, the call is recorded, nothing runs.
+    const decision = await run({ root: null, task: { preset: "orchestrator", system: "ORCHESTRATOR RULES", user: "please start a worker",
+      tools: { mode: "offer", names: ["create_thread", "telegram"] } }, runs: [{ model: "proxy:sample" }] });
+    assert.equal(decision.requests.length, 1, "the turn ends at the tool call");
+    assert.deepEqual(decision.requests[0].tools.map((t: any) => t.function.name.toLowerCase()).sort(), ["create_thread", "telegram"]);
+    assert.equal(decision.done.runs[0].status, "completed", decision.done.runs[0].error);
+    const answer = await (await fetch(`${base}/api/cases/${decision.done.id}/runs/run-1/output`, { headers: { "X-Zbench-Token": token } })).text();
+    assert(answer.includes("create_thread") && answer.includes(`worker ${marker}`));
+
+    // Custom tools: exactly the chosen tools are sent (no background job
+    // tools), and each trial starts in its own new folder.
+    const tooled = await run({ root: null, repeats: 2, task: { preset: "custom", user: "List the files.", tools: { mode: "run", names: ["read", "bash"] } },
+      runs: [{ model: "proxy:sample" }] });
+    assert.equal(tooled.requests.length, 2);
+    for (const body of tooled.requests) {
+      assert.deepEqual(body.tools.map((t: any) => t.function.name.toLowerCase()).sort(), ["bash", "read"]);
+      assert(!JSON.stringify(body.tools).includes("\"background\""), "bash offered background execution");
+    }
+    for (const runId of ["run-1", "run-2"]) {
+      assert((await fs.stat(path.join(data, "cases", tooled.done.id, "runs", runId, "root"))).isDirectory());
+    }
+
+    // The review is bound to what ZDX resolves: a project file that changes
+    // the role prompt after review blocks the launch before any request.
+    const htmlRoot = path.join(home, "html-project");
+    await fs.mkdir(htmlRoot, { recursive: true });
+    const htmlInput = { prompt: "Build a page.", role: "html-artifact-specialist", root: htmlRoot, runs: [{ model: "proxy:sample" }] };
+    const first = await api("experiments/preview", htmlInput);
+    assert.deepEqual([first.workspace.mode, first.workspace.root, first.workspace.sequential], ["root", htmlRoot, true]);
+    assert(first.workspace.write_tools.includes("write"), "the review names the tools that can change the folder");
+    await fs.writeFile(path.join(htmlRoot, "AGENTS.md"), `Project rule ${marker}-agents\n`);
+    const sentBefore = calls;
+    const stale = await fetch(`${base}/api/experiments`, { method: "POST", headers: headers(token),
+      body: JSON.stringify({ ...htmlInput, payload_hash: first.payload_hash, confirm: true }) });
+    assert.equal(stale.status, 409);
+    assert.equal(calls, sentBefore, "a changed role prompt reached the provider");
+    const second = await api("experiments/preview", htmlInput);
+    assert(second.texts[second.payloads[0].system].includes(`${marker}-agents`), "project instructions are in the review");
+    await fs.rm(htmlRoot, { recursive: true });
+
+    // Provider errors: zdx's message with the credential redacted, never the
+    // raw body. With request capture on, the raw error stays in the trace.
+    const caseText = async (id: string, skip?: string) => {
+      const dir = path.join(data, "cases", id);
+      let text = "";
+      for (const name of await fs.readdir(dir, { recursive: true })) {
+        const file = path.join(dir, name);
+        if ((skip && name.includes(skip)) || !(await fs.stat(file)).isFile()) continue;
+        text += await fs.readFile(file, "utf8");
+      }
+      return text;
+    };
+    const failing = { root: null, task: { preset: "custom", user: "SYNTH-FAIL please" }, runs: [{ model: "proxy:sample" }] };
+    const failed = await run(failing);
+    assert.equal(failed.done.runs[0].status, "failed");
+    assert.match(failed.done.runs[0].error, /HTTP 400: rejected \[redacted\] echoed/);
+    const stored = await caseText(failed.done.id);
+    assert(!stored.includes(`RAW-${marker}`) && !stored.includes("SYNTHETICKEY"), "a raw provider error was stored");
+    const traced = await run({ ...failing, capture_requests: true });
+    assert(!(await caseText(traced.done.id, "trace")).includes(`RAW-${marker}`));
+    const diagnostics = path.join(data, "cases", traced.done.id, "runs/run-1/trace/diagnostics.jsonl");
+    assert((await fs.readFile(diagnostics, "utf8")).includes(`RAW-${marker}`));
+    assert.equal((await fs.stat(diagnostics)).mode & 0o077, 0);
+    await api(`cases/${traced.done.id}/requests/remove`, {});
+    assert(!(await caseText(traced.done.id)).includes(`RAW-${marker}`));
+
+    assert.deepEqual(await fingerprint(profile), before, "Eval wrote to the profile");
+    for (const dir of [path.join(data, "setups"), path.join(data, "cases")]) assert.equal((await fs.stat(dir)).mode & 0o777, 0o700);
+  } finally {
+    app.kill("SIGINT");
+    assert.equal(await app.exited, 0);
+    assert(!(await new Response(app.stdout).text()).includes(marker));
+  }
+  for (const name of await fs.readdir(profile, { recursive: true })) {
+    const file = path.join(profile, name);
+    if ((await fs.stat(file)).isFile() && !name.startsWith("threads/")) assert(!(await fs.readFile(file)).includes(marker), name);
+  }
+  await fs.rm(path.join(profile, "threads"), { recursive: true });
 }
 
 try {
@@ -292,6 +530,8 @@ console.log(JSON.stringify({ protocol: 1, credentials: { access: "local-renewal"
   }
   console.log("Browser checks passed: default, --no-open, ZDX_NO_BROWSER, failure, missing and headless.");
   await verify(config);
+  await verifyWorkflows(config);
+  console.log("Workflows passed: custom prompt, exact and rebuilt TLDR replays equal to production, a decision whose tool call never ran, exactly the chosen tools in per-trial folders, a launch refused after its role prompt changed, and redacted provider errors.");
   assert.equal(await fs.readFile(path.join(legacy, "case.json"), "utf8"), original);
   assert.equal(await fs.readFile(path.join(profile, "config.toml"), "utf8"), config);
   await assert.rejects(fs.stat(path.join(data, "open.html")), { code: "ENOENT" });

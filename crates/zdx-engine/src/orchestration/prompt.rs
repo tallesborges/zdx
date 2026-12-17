@@ -83,7 +83,7 @@ pub fn prepare_turn(
         )
         .with_context(|| format!("render profile '{}'", definition.name))?;
     if definition.name == ORCHESTRATOR_SUBAGENT_NAME {
-        let overlay_path = crate::config::paths::zdx_home().join("orchestrator.md");
+        let overlay_path = crate::config::paths::profile_home().join("orchestrator.md");
         if let Some(overlay) = load_orchestrator_overlay(&overlay_path) {
             prompt = format!("{prompt}\n\n# Personal Orchestrator Rules\n\n{overlay}");
         }

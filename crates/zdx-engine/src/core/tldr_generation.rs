@@ -15,9 +15,18 @@ use crate::core::thread_persistence as tp;
 
 /// Builds the TLDR prompt: the rules and the transcript, nothing else.
 fn build_tldr_prompt(transcript: &str) -> String {
-    crate::assets::bundled()
-        .thread_tldr_prompt_template
-        .replace("{{TRANSCRIPT}}", transcript)
+    render_tldr_prompt(
+        crate::assets::bundled().thread_tldr_prompt_template,
+        transcript,
+    )
+}
+
+/// The TLDR helper input from `template` and the trimmed transcript.
+/// Production passes the bundled template; Eval passes the same or an edited
+/// copy.
+#[must_use]
+pub fn render_tldr_prompt(template: &str, transcript: &str) -> String {
+    template.replace("{{TRANSCRIPT}}", transcript)
 }
 
 /// Generate a TLDR/recap of the given thread using the configured TLDR model.

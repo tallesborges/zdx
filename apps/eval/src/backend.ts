@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ResolvedInput } from "./explorer";
 
 type Child = Pick<Bun.Subprocess, "exited" | "exitCode" | "signalCode" | "kill"> & {
   stdout: ReadableStream<Uint8Array>;
@@ -47,6 +48,35 @@ export function trialEnv(env: Record<string, string | undefined>, runDir: string
   return child;
 }
 
+// A failed run's error as stored and shown: zdx's own message, never raw
+// provider output. An Eval child (`ZDX_EVAL_PROFILE`) writes error events
+// with credentials redacted, URLs cut to their host, and without the
+// response body. stderr is used only when zdx failed before any error event
+// (before sending anything), and then only its last line, with the same
+// URL rule.
+export function runError(code: number | null, errors: string[], stderr: string): string {
+  if (errors.length) return `zdx exited with code ${code}: ${redactUrls(errors.at(-1)!).slice(0, 1200)}`;
+  const last = stderr.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").at(-1)?.trim();
+  return `zdx exited with code ${code}${last ? ` before sending anything: ${redactUrls(last).slice(0, 300)}` : ""}`;
+}
+
+// Every http(s) URL cut to scheme, host and port; a path, query, or
+// credentials become `/…`. Same rule as zdx's `eval_inputs::redact_urls`.
+export function redactUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s()<>"'`,]+/g, (match) => {
+    const raw = match.replace(/[.:;]+$/, "");
+    let shown = "[url]";
+    try {
+      const url = new URL(raw);
+      const hidden = url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/");
+      if (url.hostname) shown = `${url.protocol}//${url.host}${hidden ? "/…" : ""}`;
+    } catch {
+      // Not a URL: the placeholder stays.
+    }
+    return shown + match.slice(raw.length);
+  });
+}
+
 export interface CompletionRequest {
   model: string;
   thinking?: string;
@@ -55,6 +85,8 @@ export interface CompletionRequest {
   // model process runs in.
   runDir: string;
   step: number;
+  // The reviewed input digest: zdx refuses to send anything else.
+  expect?: string;
   signal: AbortSignal;
 }
 
@@ -70,6 +102,9 @@ export interface CompletionResult {
 export interface ModelBackend {
   readonly id: string;
   complete(req: CompletionRequest): Promise<CompletionResult>;
+  // What `complete` would send for this request (`zdx exec --eval-resolve`),
+  // and where. Nothing is sent.
+  resolve(req: Omit<CompletionRequest, "signal" | "expect">): Promise<ResolvedInput>;
 }
 
 export function modelSpec(model: string, thinking?: string): string {
@@ -78,7 +113,8 @@ export function modelSpec(model: string, thinking?: string): string {
 
 // Fixed flags for every call: no saved thread, no tools, and no system prompt
 // or context composition (AGENTS.md/CLAUDE.md, memory, skills, runtime context).
-export function zdxArgs(bin: string, emptyRoot: string, spec: string, promptFile: string): string[] {
+// `check` is Eval's input gate, as for trials.
+export function zdxArgs(bin: string, emptyRoot: string, spec: string, promptFile: string, check?: { resolve: string } | { expect: string }): string[] {
   return [
     bin,
     "--no-thread",
@@ -91,6 +127,8 @@ export function zdxArgs(bin: string, emptyRoot: string, spec: string, promptFile
     spec,
     "--filter",
     "assistant_completed,usage_update,error",
+    ...(check && "resolve" in check ? ["--eval-resolve", check.resolve] : []),
+    ...(check && "expect" in check ? ["--eval-expect", check.expect] : []),
     "--prompt-file",
     promptFile,
   ];
@@ -142,20 +180,44 @@ export class ZdxBackend implements ModelBackend {
     this.env = opts.env ?? process.env;
   }
 
-  async complete(req: CompletionRequest): Promise<CompletionResult> {
+  private async prepare(req: Omit<CompletionRequest, "signal" | "expect">, name: string) {
     const promptDir = path.join(req.runDir, "prompts");
     const emptyRoot = path.join(req.runDir, "empty-root");
     await fs.mkdir(promptDir, { recursive: true });
     await fs.mkdir(emptyRoot, { recursive: true });
-    const promptFile = path.join(promptDir, `step-${String(req.step).padStart(2, "0")}.txt`);
+    const promptFile = path.join(promptDir, name);
     await fs.writeFile(promptFile, req.prompt, { mode: 0o600 });
+    return { emptyRoot, promptFile };
+  }
+
+  async resolve(req: Omit<CompletionRequest, "signal" | "expect">): Promise<ResolvedInput> {
+    const { emptyRoot, promptFile } = await this.prepare(req, "resolve.txt");
+    const out = path.join(req.runDir, "resolved.json");
+    const proc = Bun.spawn({
+      cmd: zdxArgs(this.bin, emptyRoot, modelSpec(req.model, req.thinking), promptFile, { resolve: out }),
+      cwd: emptyRoot,
+      stdin: this.env.ZDX_EVAL_PROFILE ? 0 : "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: trialEnv(this.env, req.runDir),
+    });
+    const [stdout, stderr, code] = await collectChild(proc);
+    const resolved = await fs.readFile(out, "utf8").then((text) => JSON.parse(text) as ResolvedInput).catch(() => null);
+    if (!resolved || typeof resolved.digest !== "string") {
+      throw new Error(`ZDX could not prepare this call. ${runError(code, parseZdxEvents(stdout).errors, stderr)}`);
+    }
+    return resolved;
+  }
+
+  async complete(req: CompletionRequest): Promise<CompletionResult> {
+    const { emptyRoot, promptFile } = await this.prepare(req, `step-${String(req.step).padStart(2, "0")}.txt`);
 
     const started = performance.now();
     let proc;
     try {
       req.signal.throwIfAborted();
       proc = Bun.spawn({
-        cmd: zdxArgs(this.bin, emptyRoot, modelSpec(req.model, req.thinking), promptFile),
+        cmd: zdxArgs(this.bin, emptyRoot, modelSpec(req.model, req.thinking), promptFile, req.expect ? { expect: req.expect } : undefined),
         cwd: emptyRoot,
         stdin: this.env.ZDX_EVAL_PROFILE ? 0 : "ignore",
         stdout: "pipe",
@@ -180,9 +242,7 @@ export class ZdxBackend implements ModelBackend {
     if (req.signal.aborted) {
       error = "Canceled.";
     } else if (code !== 0 || parsed.errors.length > 0) {
-      const cleanStderr = stderr.replace(/\x1b\[[0-9;]*m/g, "").trim();
-      const detail = parsed.errors.join("; ") || cleanStderr.split("\n").at(-1);
-      error = `zdx exited with code ${code}${detail ? `: ${detail.slice(0, 1500)}` : ""}`;
+      error = runError(code, parsed.errors, stderr);
     } else if (!parsed.text) {
       error = "zdx returned no assistant text.";
     }

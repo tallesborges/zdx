@@ -109,6 +109,11 @@ pub struct MuseCodeClient {
 }
 
 impl MuseCodeClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     pub fn new(
         base_url: String,
         model: String,

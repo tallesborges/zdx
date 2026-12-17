@@ -64,6 +64,11 @@ pub struct XiaomiPlanClient {
 }
 
 impl XiaomiPlanClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: XiaomiPlanConfig) -> Self {
         Self {
             inner: OpenAIChatCompletionsClient::new(OpenAIChatCompletionsConfig {

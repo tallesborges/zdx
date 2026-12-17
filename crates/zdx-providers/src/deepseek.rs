@@ -75,6 +75,11 @@ fn reasoning_effort_from_thinking_level(level: ThinkingLevel) -> Option<&'static
 }
 
 impl DeepSeekClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: DeepSeekConfig) -> Self {
         let mut extra_body = HashMap::new();
         if let Some(effort) = &config.reasoning_effort {

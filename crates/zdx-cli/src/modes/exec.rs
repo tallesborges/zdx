@@ -29,6 +29,7 @@ fn exec_instruction_layers(worker: bool) -> Vec<&'static str> {
 
 /// Options for exec execution.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ExecOptions {
     /// Root directory for file operations.
     pub root: PathBuf,
@@ -59,6 +60,11 @@ pub struct ExecOptions {
     /// service's worker manager reads them from a worker's stream
     /// (`core::subagent::tool_chunks`).
     pub worker: bool,
+    /// End at the first response that asks for tools without running them
+    /// (`--stop-at-tool-calls`, Eval decision runs).
+    pub stop_at_tool_calls: bool,
+    /// Eval's check of the first request (`--eval-resolve`/`--eval-expect`).
+    pub eval_input: Option<zdx_engine::core::agent::EvalInputCheck>,
 }
 
 impl From<&ExecOptions> for AgentOptions {
@@ -78,6 +84,8 @@ impl From<&ExecOptions> for AgentOptions {
                 .clone()
                 .map(|path| std::sync::Arc::new(zdx_engine::core::steer::SteerFile::new(path))),
             run_lease: None,
+            stop_at_tool_calls: opts.stop_at_tool_calls,
+            eval_input: opts.eval_input.clone(),
         }
     }
 }
@@ -287,6 +295,16 @@ pub struct ExecRenderer {
     /// Tool call ids whose start was written as worker activity; `None`
     /// writes no worker activity.
     activity: Option<std::collections::HashSet<String>>,
+    /// An Eval child (`ZDX_EVAL_PROFILE`): provider error text is redacted
+    /// and its raw details are dropped from stdout. With `--debug-trace`,
+    /// the raw events go to `diagnostics.jsonl` in the trace folder.
+    eval_private: Option<EvalPrivacy>,
+}
+
+/// Where an Eval child keeps raw provider errors: only in its private trace
+/// folder, when request capture is on.
+struct EvalPrivacy {
+    diagnostics: Option<PathBuf>,
 }
 
 impl Default for ExecRenderer {
@@ -304,6 +322,12 @@ impl ExecRenderer {
             stream,
             write_failed: false,
             activity: worker_activity.then(std::collections::HashSet::new),
+            eval_private: std::env::var_os("ZDX_EVAL_PROFILE").map(|_| EvalPrivacy {
+                diagnostics: std::env::var_os("ZDX_DEBUG_TRACE")
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute() && dir.is_dir())
+                    .map(|dir| dir.join("diagnostics.jsonl")),
+            }),
         }
     }
 
@@ -331,9 +355,33 @@ impl ExecRenderer {
     }
 
     fn write_event(&mut self, event: &AgentEvent) {
-        let Some(event) = sanitize_exec_event(event, self.stream) else {
+        // An Eval child reports a failed turn as an `error` event, so its
+        // parent never needs the raw stderr text.
+        let failed = match (&self.eval_private, event) {
+            (
+                Some(_),
+                AgentEvent::TurnFinished {
+                    status:
+                        TurnStatus::Failed {
+                            kind,
+                            message,
+                            details,
+                        },
+                    ..
+                },
+            ) => Some(AgentEvent::Error {
+                kind: kind.clone(),
+                message: message.clone(),
+                details: details.clone(),
+            }),
+            _ => None,
+        };
+        let Some(mut event) = failed.or_else(|| sanitize_exec_event(event, self.stream)) else {
             return;
         };
+        if let Some(privacy) = &self.eval_private {
+            event = eval_private_event(event, privacy.diagnostics.as_deref());
+        }
 
         if !self.event_filter.is_empty()
             && !self
@@ -407,6 +455,71 @@ fn event_type_name(event: &AgentEvent) -> &'static str {
         | AgentEvent::TurnFinished { .. } => {
             unreachable!("dropped by sanitize_exec_event before filter check")
         }
+    }
+}
+
+/// An Eval child's provider error, retry, or notice as written to stdout:
+/// the message with credentials redacted, URLs cut to their host, and cut
+/// short, without the raw `details` (which can hold a whole response body).
+/// When request capture is on, the raw event is kept in the private trace
+/// folder instead.
+fn eval_private_event(event: AgentEvent, diagnostics: Option<&std::path::Path>) -> AgentEvent {
+    let safe = |message: &str| {
+        let mut text = thread_persistence::redact_secrets(&zdx_engine::eval_inputs::redact_urls(
+            message.trim(),
+        ));
+        if let Some((cut, _)) = text
+            .char_indices()
+            .nth(thread_persistence::TURN_FAILED_MAX_CHARS)
+        {
+            text.truncate(cut);
+            text.push('…');
+        }
+        text
+    };
+    let raw = matches!(
+        event,
+        AgentEvent::Error { .. } | AgentEvent::ProviderRetry { .. } | AgentEvent::Notice { .. }
+    );
+    if raw && let Some(path) = diagnostics {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        if let (Ok(mut file), Ok(line)) = (options.open(path), serde_json::to_string(&event)) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+    match event {
+        AgentEvent::Error { kind, message, .. } => AgentEvent::Error {
+            kind,
+            message: safe(&message),
+            details: None,
+        },
+        AgentEvent::ProviderRetry {
+            kind,
+            message,
+            attempt,
+            max_retries,
+            delay_ms,
+            ..
+        } => AgentEvent::ProviderRetry {
+            kind,
+            message: safe(&message),
+            details: None,
+            attempt,
+            max_retries,
+            delay_ms,
+        },
+        AgentEvent::Notice { kind, message, .. } => AgentEvent::Notice {
+            kind,
+            message: safe(&message),
+            details: None,
+        },
+        other => other,
     }
 }
 
@@ -498,6 +611,8 @@ mod tests {
             tool_timeout: Some(std::time::Duration::from_secs(45)),
             steer_file: None,
             worker: false,
+            stop_at_tool_calls: false,
+            eval_input: None,
         };
 
         assert_eq!(
@@ -528,6 +643,8 @@ mod tests {
             tool_timeout: None,
             steer_file: None,
             worker: false,
+            stop_at_tool_calls: false,
+            eval_input: None,
         };
         let agent_opts = AgentOptions::from(&opts);
 

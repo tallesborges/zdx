@@ -48,6 +48,10 @@ pub struct ExecRunOptions<'a> {
     /// An orchestrator worker's run (`--worker-exec`): the worker
     /// instruction layer and worker activity lines.
     pub worker: bool,
+    /// End at the first response that asks for tools without running them.
+    pub stop_at_tool_calls: bool,
+    /// Eval's check of the first request (`--eval-resolve`/`--eval-expect`).
+    pub eval_input: Option<zdx_engine::core::agent::EvalInputCheck>,
 }
 
 /// The config this run uses: the loaded layers, then the subagent's model and
@@ -179,6 +183,8 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
             .map(|secs| std::time::Duration::from_secs(u64::from(secs))),
         steer_file: options.steer_file.clone(),
         worker: options.worker,
+        stop_at_tool_calls: options.stop_at_tool_calls,
+        eval_input: options.eval_input.clone(),
     };
 
     // Use streaming variant - response is printed incrementally, final newline added at end

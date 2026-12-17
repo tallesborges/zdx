@@ -15,6 +15,7 @@ import { osascriptArgs } from "../src/picker";
 import { ExperimentService, type ModelCatalog } from "../src/runner";
 import { createServer } from "../src/server";
 import { WorkspaceError, resolveWorkspaceRoot } from "../src/workspace";
+import { fakeResolve, launch } from "./fakes";
 
 const tempDirs: string[] = [];
 
@@ -40,6 +41,7 @@ const catalog: ModelCatalog = {
 class ScriptedExplorer implements ExplorerBackend {
   readonly id = "scripted-explorer";
   calls: ExplorerRunRequest[] = [];
+  resolve = fakeResolve;
   constructor(private events: (req: ExplorerRunRequest) => Array<Record<string, unknown>>, private exitCode = 0) {}
   async run(req: ExplorerRunRequest): Promise<ExplorerRunResult> {
     this.calls.push(req);
@@ -117,7 +119,7 @@ describe("native explorer experiments", () => {
       { type: "turn_finished", status: "completed", final_text: `Answer from ${req.model}` },
     ]);
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({
+    const { id } = await launch(service, {
       prompt: "Where is the entry point?",
       root,
       runs: [{ model: "provider-a:model-alpha", thinking: "high" }, { model: "provider-b:model-beta" }],
@@ -134,25 +136,25 @@ describe("native explorer experiments", () => {
     const caseDir = path.join(dataDir, "cases", id);
     const json = JSON.parse(await fs.readFile(path.join(caseDir, "case.json"), "utf8"));
     expect(json.tool_profile.id).toBe("zdx-native-explorer-v1");
-    expect(json.workspace).toEqual({ source_root: root, mode: "root" });
+    expect(json.workspace).toEqual({ source_root: root, mode: "root", write_tools: ["bash"], sequential: true });
     expect(json.runs[0]).toMatchObject({ status: "completed", thinking_source: "requested", files_read: [{ path: "README.md", ranges: ["start"] }], steps: 1, timing: { total_ms: 42, tokens_in: 100, tokens_out: 20 }, served_by: ["provider-a:model-alpha"] });
     expect(json.runs[1].thinking_source).toBe("role default");
     expect(await fs.readFile(path.join(caseDir, json.runs[1].output_file), "utf8")).toBe("Answer from provider-b:model-beta");
     expect(json.runs[0].output_file).not.toBe(json.runs[1].output_file);
   });
 
-  test("no root starts in an empty folder inside the case, and missing usage stays unknown", async () => {
+  test("no root starts each trial in its own empty folder inside the case, and missing usage stays unknown", async () => {
     const dataDir = await tmp("zb-data-");
     const backend = new ScriptedExplorer(() => [{ type: "turn_finished", status: "completed", final_text: "ok" }]);
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
+    const { id } = await launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], repeats: 2, confirm: true });
     await service.waitIdle(id);
     const caseDir = path.join(dataDir, "cases", id);
-    expect(backend.calls[0].root).toBe(path.join(caseDir, "empty-root"));
+    expect(backend.calls.map((c) => c.root)).toEqual([path.join(caseDir, "runs", "run-1", "root"), path.join(caseDir, "runs", "run-2", "root")]);
     expect(backend.calls[0].rootIsEmptyDir).toBe(true);
     expect(await fs.readdir(backend.calls[0].root)).toEqual([]);
     const json = JSON.parse(await fs.readFile(path.join(caseDir, "case.json"), "utf8"));
-    expect(json.workspace).toEqual({ source_root: null, mode: "empty-folder" });
+    expect(json.workspace).toEqual({ source_root: null, mode: "private-per-trial", write_tools: [], sequential: false });
     expect(json.runs[0].timing).toEqual({ total_ms: 42 });
   });
 
@@ -160,12 +162,12 @@ describe("native explorer experiments", () => {
     const dataDir = await tmp("zb-data-");
     const failing = new ScriptedExplorer(() => [{ type: "error", kind: "http_status", message: "HTTP 401: synthetic" }], 1);
     const service = new ExperimentService({ dataDir, backend: failing, catalog });
-    await expect(service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: false })).rejects.toThrow(/confirmation/);
-    await expect(service.create({ prompt: "p", root: null, runs: [{ model: "x:y" }], confirm: true })).rejects.toThrow(/Unknown model/);
-    await expect(service.create({ prompt: "p", root: os.homedir(), runs: [{ model: "provider-a:model-alpha" }], confirm: true })).rejects.toThrow(/home/);
+    await expect(launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: false })).rejects.toThrow(/confirmation/);
+    await expect(launch(service, { prompt: "p", root: null, runs: [{ model: "x:y" }], confirm: true })).rejects.toThrow(/Unknown model/);
+    await expect(launch(service, { prompt: "p", root: os.homedir(), runs: [{ model: "provider-a:model-alpha" }], confirm: true })).rejects.toThrow(/home/);
     expect(failing.calls).toHaveLength(0);
 
-    const { id } = await service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
+    const { id } = await launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
     await service.waitIdle(id);
     const json = JSON.parse(await fs.readFile(path.join(dataDir, "cases", id, "case.json"), "utf8"));
     expect(json.runs[0].status).toBe("failed");
@@ -419,6 +421,7 @@ describe("runs per model", () => {
     const t0 = performance.now();
     const backend: ExplorerBackend = {
       id: "staggered-fake",
+      resolve: fakeResolve,
       async run(req) {
         const start = performance.now() - t0;
         await new Promise((r) => setTimeout(r, delay[req.model]));
@@ -429,7 +432,7 @@ describe("runs per model", () => {
       },
     };
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({
+    const { id } = await launch(service, {
       prompt: "same prompt",
       root: null,
       runs: [{ model: "provider-a:model-alpha" }, { model: "provider-b:model-beta", thinking: "high" }],
@@ -465,6 +468,7 @@ describe("runs per model", () => {
     let maxInFlight = 0;
     const backend: ExplorerBackend = {
       id: "same-model-fake",
+      resolve: fakeResolve,
       async run() {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
@@ -476,7 +480,7 @@ describe("runs per model", () => {
       },
     };
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({
+    const { id } = await launch(service, {
       prompt: "p",
       root: null,
       runs: [{ model: "provider-a:model-alpha", thinking: "low" }, { model: "provider-a:model-alpha", thinking: "high" }],
@@ -492,6 +496,7 @@ describe("runs per model", () => {
     let n = 0;
     const backend: ExplorerBackend = {
       id: "flaky-fake",
+      resolve: fakeResolve,
       async run() {
         n += 1;
         const c = new ExplorerEventCollector(null);
@@ -501,7 +506,7 @@ describe("runs per model", () => {
       },
     };
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], repeats: 3, confirm: true });
+    const { id } = await launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], repeats: 3, confirm: true });
     await service.waitIdle(id);
     const json = JSON.parse(await fs.readFile(path.join(dataDir, "cases", id, "case.json"), "utf8"));
     expect(json.runs.map((r: { status: string }) => r.status)).toEqual(["failed", "completed", "completed"]);
@@ -511,9 +516,9 @@ describe("runs per model", () => {
     const dataDir = await tmp("zb-data-");
     const service = new ExperimentService({ dataDir, backend: new ScriptedExplorer(() => [{ type: "turn_finished", status: "completed", final_text: "ok" }]), catalog });
     for (const repeats of [0, 5, 1.5]) {
-      await expect(service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], repeats, confirm: true })).rejects.toThrow(/Runs per configuration/);
+      await expect(launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], repeats, confirm: true })).rejects.toThrow(/Runs per configuration/);
     }
-    const { id } = await service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
+    const { id } = await launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
     await service.waitIdle(id);
     const json = JSON.parse(await fs.readFile(path.join(dataDir, "cases", id, "case.json"), "utf8"));
     expect(json.runs.map((r: { label: string }) => r.label)).toEqual(["Alpha"]);
@@ -525,6 +530,7 @@ describe("runs per model", () => {
     let canceled = false;
     const backend: ExplorerBackend = {
       id: "cleanup-error",
+      resolve: fakeResolve,
       async run(req) {
         if (req.model.startsWith("provider-a")) {
           await fs.rmdir(req.traceDir!);
@@ -538,7 +544,7 @@ describe("runs per model", () => {
       },
     };
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({ prompt: "p", root: null, confirm: true, capture_requests: true,
+    const { id } = await launch(service, { prompt: "p", root: null, confirm: true, capture_requests: true,
       runs: [{ model: "provider-a:model-alpha" }, { model: "provider-b:model-beta" }] });
     await active.promise;
     for (let i = 0; i < 100 && (await service.readCase(id))?.detail.runs[0].status !== "failed"; i++) await Bun.sleep(5);
@@ -554,6 +560,7 @@ describe("runs per model", () => {
     let calls = 0;
     const backend: ExplorerBackend = {
       id: "cancel-fake",
+      resolve: fakeResolve,
       async run(req) {
         calls += 1;
         await new Promise<void>((resolve) => req.signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -561,7 +568,7 @@ describe("runs per model", () => {
       },
     };
     const service = new ExperimentService({ dataDir, backend, catalog });
-    const { id } = await service.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }, { model: "provider-b:model-beta" }], repeats: 4, confirm: true });
+    const { id } = await launch(service, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }, { model: "provider-b:model-beta" }], repeats: 4, confirm: true });
     await new Promise((r) => setTimeout(r, 50));
     expect(calls).toBe(2);
     service.cancel(id);

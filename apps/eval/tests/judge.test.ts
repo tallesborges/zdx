@@ -3,9 +3,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, CompletionResult, ModelBackend } from "../src/backend";
+import type { ResolvedInput } from "../src/explorer";
 import { BUILTIN_METRICS, JudgeService, buildJudgePrompt, locateQuote, parseJudgeReply } from "../src/judge";
 import type { ModelCatalog } from "../src/runner";
 import { createServer } from "../src/server";
+import { fakeCompletionResolve } from "./fakes";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -30,7 +32,18 @@ const catalog: ModelCatalog = {
 class ScriptedBackend implements ModelBackend {
   readonly id = "scripted";
   calls: CompletionRequest[] = [];
+  resolved: string[] = [];
+  // Where the judge model goes now; a test moves it to stand for a route
+  // change after review.
+  destination = "";
   constructor(private reply: (req: CompletionRequest) => string | CompletionResult) {}
+  async resolve(req: Omit<CompletionRequest, "signal" | "expect">): Promise<ResolvedInput> {
+    this.resolved.push(req.prompt);
+    const r = await fakeCompletionResolve(req);
+    if (!this.destination) return r;
+    const route = { ...r.route, destination: this.destination, destination_id: this.destination.slice(-16) };
+    return { ...r, route, digest: `${r.digest}-${route.destination_id}` };
+  }
   async complete(req: CompletionRequest): Promise<CompletionResult> {
     this.calls.push(req);
     const r = this.reply(req);
@@ -139,6 +152,7 @@ describe("judge service", () => {
     let finished = 0;
     const judge = new JudgeService({ dataDir, catalog, backend: {
       id: "held",
+      resolve: fakeCompletionResolve,
       async complete({ signal }) {
         if (++calls === 2) started.resolve();
         await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -178,6 +192,10 @@ describe("judge service", () => {
     expect(preview.calls.map((c) => c.run_id)).toEqual(["run-1", "run-2"]);
     expect(preview.skipped).toEqual([{ run_id: "run-3", reason: "run failed" }]);
     expect(preview.provider).toBe("provider-j");
+    // ZDX resolved each call before review: where it goes and what it sends.
+    expect(preview.route).toMatchObject({ model: "provider-j:judge-small", destination: "http://127.0.0.1:4010" });
+    expect(backend.resolved).toEqual(preview.calls.map((c) => c.prompt));
+    expect(preview.calls.every((c) => typeof c.digest === "string")).toBe(true);
     expect(preview.warnings.redacted_paths).toBe(1);
     expect(preview.warnings.same_model_as).toEqual([]);
     const sent = preview.calls.map((c) => c.prompt).join("\n");
@@ -195,18 +213,28 @@ describe("judge service", () => {
       judge.start("synthetic-retry", { metric_id: "fit", model: "provider-j:judge-small", payload_hash: "stale", confirm: true }),
     ).rejects.toThrow(/changed/);
     expect(backend.calls).toHaveLength(0);
+    // The judge model's route moves after review: nothing is sent.
+    backend.destination = "http://127.0.0.1:4999";
+    await expect(
+      judge.start("synthetic-retry", { metric_id: "fit", model: "provider-j:judge-small", payload_hash: preview.payload_hash, confirm: true }),
+    ).rejects.toThrow(/changed/);
+    expect(backend.calls).toHaveLength(0);
+    backend.destination = "";
 
     await judge.start("synthetic-retry", { metric_id: "fit", model: "provider-j:judge-small", payload_hash: preview.payload_hash, confirm: true });
     await judge.waitIdle("synthetic-retry");
     expect(backend.calls).toHaveLength(2);
     expect(backend.calls.map((c) => c.prompt)).toEqual(preview.calls.map((c) => c.prompt));
+    // Each call may send only the input ZDX resolved for it at review.
+    expect(backend.calls.map((c) => c.expect)).toEqual(preview.calls.map((c) => c.digest));
     expect(backend.calls.every((c) => c.runDir.startsWith(path.join(caseDir, "judgments")))).toBe(true);
 
     let json = JSON.parse(await fs.readFile(path.join(caseDir, "case.json"), "utf8"));
     expect(json.judgments).toHaveLength(1);
     const first = json.judgments[0];
     expect(first.status).toBe("done");
-    expect(first.evidence).toBe("request + answer text only");
+    expect(first.route).toMatchObject({ model: "provider-j:judge-small" });
+    expect(preview.calls[0].evidence).toMatchObject({ kind: "saved prompt" });
     expect(first.results["run-1"].status).toBe("done");
     expect(first.results["run-1"].fields).toMatchObject({ answered: 2, missing: 1, rating: 4 });
     const waitFinding = first.results["run-1"].findings[1];

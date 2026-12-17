@@ -85,6 +85,11 @@ pub struct OpenAICodexClient {
 }
 
 impl OpenAICodexClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        codex_responses_config(&self.config).base_url
+    }
+
     /// `fallback_system_prompt` is sent when a request has no system prompt:
     /// the Codex backend needs one.
     pub fn new(config: OpenAICodexConfig, fallback_system_prompt: String) -> Self {

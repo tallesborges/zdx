@@ -60,6 +60,11 @@ pub trait StreamingProvider: Send + Sync {
         tools: &'a [ToolDefinition],
         system: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ProviderStream>> + Send + 'a>>;
+
+    /// The base URL this client sends its requests to, as resolved when it
+    /// was built. It can hold private routing data (an account id in a
+    /// path, credentials in the URL): show only a sanitized form.
+    fn destination(&self) -> String;
 }
 
 macro_rules! impl_streaming_provider {
@@ -73,6 +78,10 @@ macro_rules! impl_streaming_provider {
                     system: Option<&'a str>,
                 ) -> Pin<Box<dyn Future<Output = anyhow::Result<ProviderStream>> + Send + 'a>> {
                     Box::pin(self.send_messages_stream(messages, tools, system))
+                }
+
+                fn destination(&self) -> String {
+                    self.base_url()
                 }
             }
         )*
@@ -118,6 +127,10 @@ impl<T: StreamingProvider + ?Sized> StreamingProvider for Box<T> {
         system: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<ProviderStream>> + Send + 'a>> {
         (**self).stream_messages(messages, tools, system)
+    }
+
+    fn destination(&self) -> String {
+        (**self).destination()
     }
 }
 

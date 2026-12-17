@@ -379,15 +379,31 @@ export async function readTraceCall(dir: string, index: number): Promise<CallVie
   return buildCallView(body, call, index, raw);
 }
 
+// The reasoning setting a captured request carried, as sent: a named level,
+// or Gemini's token budget (0 included). Gemini puts it in
+// `generationConfig.thinkingConfig`, at the top level for the Gemini API and
+// under `request` for Cloud Code Assist. A budget is never turned into a
+// level, and a request without either leaves both unknown.
+function sentReasoning(settings: Record<string, Json>): { effort?: string; thinking_budget?: number } {
+  const at = (value: unknown, ...keys: string[]): unknown =>
+    keys.reduce<unknown>((v, k) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>)[k] : undefined), value);
+  const named = [at(settings, "reasoning_effort"), at(settings, "reasoning", "effort"), at(settings, "output_config", "effort")]
+    .find((v) => typeof v === "string");
+  const gemini = at(settings, "generationConfig", "thinkingConfig") ?? at(settings, "request", "generationConfig", "thinkingConfig");
+  const level = at(gemini, "thinkingLevel");
+  const budget = at(gemini, "thinkingBudget");
+  return {
+    effort: typeof named === "string" ? named : typeof level === "string" ? level : undefined,
+    thinking_budget: typeof budget === "number" && Number.isFinite(budget) ? budget : undefined,
+  };
+}
+
 export function requestEvidence(view: CallView, intended?: { file: string; text: string }): RequestEvidence {
-  const s = view.settings;
-  const effort = s.reasoning_effort ?? (s.reasoning as { effort?: unknown })?.effort
-    ?? (s.output_config as { effort?: unknown })?.effort;
   const system = view.system?.text;
   const evidence: RequestEvidence = {
     system_sha256: system ? digest(system) : undefined,
     tools_sha256: digest(JSON.stringify(view.tools)),
-    effort: typeof effort === "string" ? effort : undefined,
+    ...sentReasoning(view.settings),
   };
   if (intended) {
     // Only the native skill block counts. The same text in the task or a tool result is not proof.
