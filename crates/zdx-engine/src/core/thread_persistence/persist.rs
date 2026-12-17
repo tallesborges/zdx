@@ -77,6 +77,10 @@ pub(crate) struct UsagePersistor {
     /// request, kept with it like `pending_prefix_key`. A later report for
     /// the same request replaces it.
     pending_input_transformations: Option<zdx_types::InputTransformations>,
+    /// Assembled prompt sizes of the buffered `pending` usage's request, kept
+    /// with it like `pending_prefix_key`. Only a prompt-bearing event carries
+    /// them, so an output tail never repeats them.
+    pending_prompt_bytes: Option<zdx_types::PromptBytes>,
     /// Index into `messages` already flushed to disk for this run.
     /// Combined with the run-entry `prior_message_count` cursor (carried on
     /// every `TurnCheckpoint`/`TurnFinished`), this makes flushes idempotent
@@ -114,6 +118,7 @@ impl UsagePersistor {
                 cache_ttl_secs,
                 cache_read_reported,
                 input_transformations,
+                prompt_bytes,
             } => {
                 self.current_model = (!model.is_empty()).then(|| model.clone());
                 self.current_provider = (!provider.is_empty()).then(|| provider.clone());
@@ -133,6 +138,7 @@ impl UsagePersistor {
                     self.pending_cache_ttl_secs = *cache_ttl_secs;
                     self.pending_cache_read_reported = *cache_read_reported;
                     self.pending_input_transformations = *input_transformations;
+                    self.pending_prompt_bytes = prompt_bytes.as_deref().copied();
                 } else if self.pending.is_some() {
                     self.pending_cache_read_reported = merge_cache_read_reported(
                         self.pending_cache_read_reported,
@@ -153,6 +159,7 @@ impl UsagePersistor {
                         let ttl = self.pending_cache_ttl_secs.take().or(*cache_ttl_secs);
                         let reported = self.pending_cache_read_reported.take();
                         let transformations = self.pending_input_transformations.take();
+                        let bytes = self.pending_prompt_bytes.take();
                         events.push(
                             self.usage_event(
                                 usage,
@@ -164,7 +171,8 @@ impl UsagePersistor {
                             .with_prefix_key(key)
                             .with_cache_ttl_secs(ttl)
                             .with_cache_read_reported(reported)
-                            .with_input_transformations(transformations),
+                            .with_input_transformations(transformations)
+                            .with_prompt_bytes(bytes),
                         );
                     } else {
                         events.push(
@@ -195,6 +203,7 @@ impl UsagePersistor {
                     );
                     let pending_transformations = self.pending_input_transformations.take();
                     let transformations = input_transformations.or(pending_transformations);
+                    let bytes = self.pending_prompt_bytes.take();
                     events.push(
                         self.usage_event(
                             usage,
@@ -206,7 +215,8 @@ impl UsagePersistor {
                         .with_prefix_key(key)
                         .with_cache_ttl_secs(ttl)
                         .with_cache_read_reported(reported)
-                        .with_input_transformations(transformations),
+                        .with_input_transformations(transformations)
+                        .with_prompt_bytes(bytes),
                     );
                 }
             }
@@ -304,6 +314,7 @@ impl UsagePersistor {
         let ttl = self.pending_cache_ttl_secs.take();
         let reported = self.pending_cache_read_reported.take();
         let transformations = self.pending_input_transformations.take();
+        let bytes = self.pending_prompt_bytes.take();
         if let Some(usage) = self.pending.take()
             && usage.total() > 0
         {
@@ -312,7 +323,8 @@ impl UsagePersistor {
                     .with_prefix_key(key)
                     .with_cache_ttl_secs(ttl)
                     .with_cache_read_reported(reported)
-                    .with_input_transformations(transformations),
+                    .with_input_transformations(transformations)
+                    .with_prompt_bytes(bytes),
             );
         }
     }
@@ -358,6 +370,7 @@ mod tests {
             cache_creation_input_tokens: 0,
             cache_read_reported: None,
             input_transformations: None,
+            prompt_bytes: None,
             model: "model-a".to_string(),
             provider: "provider-a".to_string(),
             duration_ms: terminal.then_some(10),

@@ -56,9 +56,10 @@ async fn generate_with_model(
     parent_thread_id: Option<&str>,
 ) -> Result<String> {
     let message = crate::core::handoff_generation::seed_title_text(message);
-    let prompt = crate::assets::bundled()
-        .thread_title_prompt_template
-        .replace("{{MESSAGE}}", message);
+    let (prompt, parts) = zdx_types::fill_helper_template(
+        crate::assets::bundled().thread_title_prompt_template,
+        &[("{{MESSAGE}}", zdx_types::HelperPart::Goal, message)],
+    );
 
     let spec = crate::models::ModelSpec::parse(title_model);
     let options = ExecSubagentOptions {
@@ -73,6 +74,7 @@ async fn generate_with_model(
         activity_kind: Some("helper:title".to_string()),
         activity_parent_thread_id: parent_thread_id.map(str::to_string),
         thread_origin_kind: Some("helper:title".to_string()),
+        helper_prompt_parts: Some(parts),
         ..Default::default()
     };
 

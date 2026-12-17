@@ -528,6 +528,8 @@ export interface TrajectorySpan {
   cost?: RequestCost;
   /** Model spans only; absent when the response carried no report. */
   input_transformations?: InputTransformations;
+  /** Model spans: what ZDX assembled for the request, per part (bytes). */
+  prompt_bytes?: PromptBytes;
 }
 
 export interface TrajectoryBottleneck {
@@ -785,10 +787,93 @@ export interface ProjectUsage extends UsageCounts {
 
 export type RunKind = "agent" | "profile" | "worker" | "subagent" | "helper" | "other" | "unknown";
 
+/**
+ * The largest single prompt of a group: one merged model request. Its
+ * thread, file `line`, `day`, and `prompt_tokens` together are the locator
+ * `/api/usage/request` must match in full.
+ */
+export interface PromptPeak {
+  /** Uncached input + cache read + cache write, as the provider reported. */
+  prompt_tokens: number;
+  thread_id: string;
+  /** 1-based line of the request's first usage event in the thread file. */
+  line: number;
+  /** UTC day number; null when the request's time was not recorded. */
+  day: number | null;
+}
+
 /** Usage of one run kind; `name` is the profile, subagent, or helper name. */
 export interface RunUsage extends UsageCounts {
   kind: RunKind;
   name: string | null;
+  /** Prompt input of all its requests: uncached input + cache read + write. */
+  prompt_tokens: number;
+  /** Its largest single prompt; null when no request had prompt tokens. */
+  peak: PromptPeak | null;
+}
+
+/** The run-kind split of one UTC day of the window. */
+export interface DailyRunUsage {
+  day: number;
+  by_run: RunUsage[];
+}
+
+/**
+ * UTF-8 byte sizes of what ZDX assembled for one request, per part
+ * (`zdx_types::PromptBytes`). Zero parts are left out. Bytes, not tokens.
+ */
+export interface PromptBytes {
+  system?: number;
+  tools?: number;
+  runtime?: number;
+  messages?: number;
+  tool_results?: number;
+  reasoning?: number;
+  helper_rules?: number;
+  helper_goal?: number;
+  helper_transcript?: number;
+  helper_capabilities?: number;
+  /** Images, counted (not sized). */
+  images?: number;
+}
+
+/**
+ * `GET /api/usage/request?thread_id=&line=&prompt_tokens=[&day=]`: one model
+ * request's prompt facts (`zdx_engine::core::usage_request`). Identifiers and
+ * numbers only: no title, text, or paths.
+ */
+export interface UsageRequestDetail {
+  thread_id: string;
+  /** The locator's line and day, echoed back. */
+  line: number;
+  day: number | null;
+  /** The request's trajectory model span `sequence` (Trajectory links use it). */
+  sequence: number;
+  span_key: string;
+  turn: number;
+  label: string;
+  model: string | null;
+  provider: string | null;
+  started_at: string | null;
+  prompt_tokens: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  cache_data: CacheData;
+  read_unknown?: ReadUnknown;
+  context_fill?: number;
+  previous?: {
+    sequence: number;
+    span_key: string;
+    prompt_tokens: number;
+    change_tokens: number;
+    model_switch: boolean;
+    prefix_changed?: boolean;
+    prompt_bytes?: PromptBytes;
+  };
+  /** Absent for requests recorded before ZDX measured their parts. */
+  prompt_bytes?: PromptBytes;
 }
 
 /**
@@ -816,6 +901,8 @@ export interface UsageResponse {
   by_project: ProjectUsage[];
   /** Sorted by tokens, descending. */
   by_run: RunUsage[];
+  /** `by_run` for each day of the window that has usage, ascending. */
+  by_run_daily: DailyRunUsage[];
   /** Threads with usage that the thread index does not know. */
   unindexed_threads: number;
   /**

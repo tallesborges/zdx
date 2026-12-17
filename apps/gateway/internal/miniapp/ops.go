@@ -196,6 +196,40 @@ func (s *server) getUsage(w http.ResponseWriter, r *http.Request, _ call) {
 	writeRawJSON(w, http.StatusOK, body)
 }
 
+// getUsageRequest serves one model request a usage report's peak names:
+// `?thread_id=&line=&prompt_tokens=` and `day=` when the peak has one. Read
+// on demand from that one thread, never cached: it is small and the thread
+// may have moved on.
+func (s *server) getUsageRequest(w http.ResponseWriter, r *http.Request, _ call) {
+	query, ok := parseQuery(w, r,
+		queryField{name: "thread_id", required: true},
+		queryField{name: "line", kind: queryU64, required: true},
+		queryField{name: "day", kind: queryU32},
+		queryField{name: "prompt_tokens", kind: queryU64, required: true},
+	)
+	if !ok {
+		return
+	}
+	threadID, _ := query.text("thread_id")
+	if !validThreadID(threadID) {
+		writeText(w, http.StatusBadRequest, "Invalid thread ID")
+		return
+	}
+	line, _ := query.number("line")
+	prompt, _ := query.number("prompt_tokens")
+	locator := UsageLocator{Line: line, PromptTokens: prompt}
+	if n, ok := query.number("day"); ok {
+		day := uint32(n)
+		locator.Day = &day
+	}
+	body, err := s.engine.UsageRequest(r.Context(), threadID, locator)
+	if err != nil {
+		s.viewFailure(w, err, "Usage request", "Usage request unavailable")
+		return
+	}
+	writeRawJSON(w, http.StatusOK, body)
+}
+
 // getWorkspaces serves read-only model settings of every workspace. Not
 // cached: it reads a few small TOML files.
 func (s *server) getWorkspaces(w http.ResponseWriter, r *http.Request, _ call) {

@@ -343,3 +343,173 @@ async fn test_helpers_get_only_their_task_input() {
     assert!(normal.contains("fixture-skill"));
     assert!(normal.contains("MEMORY-INDEX-SENTINEL"));
 }
+
+/// Usage events of every saved thread, by thread id, with the run's origin.
+fn saved_usage(fixture: &Fixture) -> Vec<(String, Option<String>, Vec<Value>)> {
+    let mut threads = Vec::new();
+    for entry in fs::read_dir(fixture.zdx_home.join("threads")).unwrap() {
+        let path = entry.unwrap().path();
+        let body = fs::read_to_string(&path).unwrap();
+        let events: Vec<Value> = body
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let origin = events
+            .first()
+            .and_then(|meta| meta["origin_kind"].as_str())
+            .map(str::to_string);
+        let usage = events
+            .into_iter()
+            .filter(|event| event["type"] == "usage")
+            .collect();
+        let id = path.file_stem().unwrap().to_string_lossy().to_string();
+        threads.push((id, origin, usage));
+    }
+    threads
+}
+
+/// Every request records what ZDX assembled per part, as sizes only, on its
+/// prompt-bearing usage event; a helper's one message is split into the
+/// parts it was filled with. The usage report names the helper's largest
+/// prompt, and resolving it returns sizes, never text.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn test_request_sizes_name_their_parts_without_content() {
+    if !can_bind_localhost() {
+        eprintln!("Skipping: cannot bind localhost TCP port in this environment.");
+        return;
+    }
+    let fixture = fixture();
+    let (mock, bodies) = start_mock().await;
+    let exec = zdx(&fixture, &mock)
+        .args(["exec", "-m", MOCK_MODEL, "-p", CALL_READ_THREAD])
+        .output()
+        .unwrap();
+    assert!(exec.status.success(), "{exec:?}");
+    let bodies = bodies.lock().unwrap().clone();
+    let threads = saved_usage(&fixture);
+
+    let goal = format!("{GOAL_SENTINEL}: what was planned?");
+    let read_thread = helper_request(&bodies, "Answer the goal using only the thread transcript");
+    let sent = user_text(&read_thread);
+    let (helper_id, _, helper_usage) = threads
+        .iter()
+        .find(|(_, origin, _)| origin.as_deref() == Some("helper:read_thread"))
+        .expect("the helper's thread");
+    let bytes = &helper_usage
+        .iter()
+        .find(|event| event["input_tokens"].as_u64() > Some(0))
+        .expect("the helper's prompt event")["prompt_bytes"];
+    assert_eq!(bytes["helper_goal"], goal.len(), "{bytes}");
+    let parts: u64 = ["helper_rules", "helper_goal", "helper_transcript"]
+        .iter()
+        .map(|part| bytes[part].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(
+        parts,
+        sent.len() as u64,
+        "parts sum to the sent message: {bytes}"
+    );
+    assert!(bytes["helper_transcript"].as_u64() > Some(0), "{bytes}");
+    for absent in ["system", "tools", "messages", "runtime"] {
+        assert!(
+            bytes.get(absent).is_none(),
+            "helper has no {absent}: {bytes}"
+        );
+    }
+
+    let (_, _, parent_usage) = threads
+        .iter()
+        .find(|(_, origin, usage)| origin.is_none() && !usage.is_empty())
+        .expect("the normal run's thread");
+    let prompts: Vec<&Value> = parent_usage
+        .iter()
+        .filter(|event| !event["prompt_bytes"].is_null())
+        .collect();
+    assert_eq!(prompts.len(), 2, "one per request: {parent_usage:?}");
+    let first = &prompts[0]["prompt_bytes"];
+    for part in ["system", "tools", "messages"] {
+        assert!(first[part].as_u64() > Some(0), "{part}: {first}");
+    }
+    assert!(first.get("tool_results").is_none(), "{first}");
+    let second = &prompts[1]["prompt_bytes"];
+    assert!(second["tool_results"].as_u64() > Some(0), "{second}");
+    assert_eq!(first["system"], second["system"]);
+    assert_eq!(first["tools"], second["tools"]);
+    // Output tails never repeat the sizes.
+    assert!(
+        parent_usage
+            .iter()
+            .filter(|event| event["input_tokens"] == 0)
+            .all(|event| event["prompt_bytes"].is_null())
+    );
+
+    let leaks = [
+        TRANSCRIPT_SENTINEL,
+        GOAL_SENTINEL,
+        CALL_READ_THREAD,
+        "ROOT-RULE-SENTINEL",
+    ];
+    for (_, _, usage) in &threads {
+        let text = serde_json::to_string(usage).unwrap();
+        for leak in leaks {
+            assert!(!text.contains(leak), "usage events hold {leak}");
+        }
+    }
+
+    let report = generate(&fixture, &mock, &json!({"op":"usage_report","days":7}));
+    let helper_row = report["body"]["by_run"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "helper" && row["name"] == "read_thread")
+        .expect("the helper's run row")
+        .clone();
+    let peak = &helper_row["peak"];
+    assert_eq!(peak["thread_id"], helper_id.as_str(), "{helper_row}");
+    assert_eq!(helper_row["prompt_tokens"], peak["prompt_tokens"]);
+    let day = &report["body"]["by_run_daily"].as_array().unwrap()[0];
+    assert!(
+        day["by_run"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["peak"] == *peak)
+    );
+
+    let request = |line: &Value, day: &Value, prompt: &Value| {
+        generate(
+            &fixture,
+            &mock,
+            &json!({"op":"usage_request","thread_id":peak["thread_id"],
+                "line":line,"day":day,"prompt_tokens":prompt}),
+        )
+    };
+    let detail = request(&peak["line"], &peak["day"], &peak["prompt_tokens"]);
+    let body = &detail["body"];
+    assert_eq!(body["line"], peak["line"], "{detail}");
+    assert_eq!(body["day"], peak["day"], "{detail}");
+    assert!(body["sequence"].is_u64(), "{detail}");
+    assert!(body.get("title").is_none(), "{detail}");
+    assert_eq!(body["prompt_bytes"]["helper_goal"], goal.len());
+    assert!(
+        body.get("previous").is_none(),
+        "a one-shot helper has no previous request"
+    );
+    let text = detail.to_string();
+    for leak in leaks {
+        assert!(!text.contains(leak), "the detail holds {leak}");
+    }
+    // A locator that no longer matches in full is not found; nothing is
+    // guessed in its place.
+    let other_day = json!(peak["day"].as_i64().unwrap() - 1);
+    let other_line = json!(peak["line"].as_u64().unwrap() + 1);
+    for (line, day, prompt) in [
+        (&peak["line"], &peak["day"], &json!(999_999)),
+        (&peak["line"], &other_day, &peak["prompt_tokens"]),
+        (&other_line, &peak["day"], &peak["prompt_tokens"]),
+    ] {
+        let stale = request(line, day, prompt);
+        assert_eq!(stale["message"], "Request not found", "{stale}");
+    }
+}

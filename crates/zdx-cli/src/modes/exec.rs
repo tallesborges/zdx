@@ -59,6 +59,8 @@ pub struct ExecOptions {
     /// service's worker manager reads them from a worker's stream
     /// (`core::subagent::tool_chunks`).
     pub worker: bool,
+    /// Parts of the prompt when a helper assembled it (`--helper-prompt-parts`).
+    pub helper_prompt_parts: Option<zdx_engine::core::usage_request::PromptBytes>,
 }
 
 impl From<&ExecOptions> for AgentOptions {
@@ -78,6 +80,7 @@ impl From<&ExecOptions> for AgentOptions {
                 .clone()
                 .map(|path| std::sync::Arc::new(zdx_engine::core::steer::SteerFile::new(path))),
             run_lease: None,
+            helper_prompt_parts: opts.helper_prompt_parts.map(Box::new),
         }
     }
 }
@@ -498,6 +501,7 @@ mod tests {
             tool_timeout: Some(std::time::Duration::from_secs(45)),
             steer_file: None,
             worker: false,
+            helper_prompt_parts: None,
         };
 
         assert_eq!(
@@ -528,6 +532,7 @@ mod tests {
             tool_timeout: None,
             steer_file: None,
             worker: false,
+            helper_prompt_parts: None,
         };
         let agent_opts = AgentOptions::from(&opts);
 

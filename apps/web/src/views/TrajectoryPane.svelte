@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from "svelte";
   import ToolDetail from "../components/ToolDetail.svelte";
   import RequestCacheDetail from "../components/RequestCacheDetail.svelte";
   import TrajectoryCacheView from "./TrajectoryCacheView.svelte";
@@ -23,10 +24,24 @@
     trajectory: ThreadTrajectoryReport;
     activity: ThreadActivity[];
     mode?: TrajectoryMode;
+    /** A model request (event sequence) a link asked to open; taken once. */
+    openSequence?: number | null;
+    onopened?: () => void;
   }
 
-  let { trajectory, activity, mode = $bindable("timeline") }: Props = $props();
+  let { trajectory, activity, mode = $bindable("timeline"), openSequence = null, onopened }: Props = $props();
   let selectedKey = $state<string | null>(null);
+
+  $effect(() => {
+    if (openSequence === null) return;
+    const span = untrack(() =>
+      trajectory.turns
+        .flatMap((turn) => turn.spans)
+        .find((candidate) => candidate.kind === "model" && candidate.sequence === openSequence),
+    );
+    if (span) selectedKey = span.key;
+    untrack(() => onopened?.());
+  });
   let slowest = $derived(trajectory.bottlenecks[0] ?? null);
   let selected = $derived(
     selectedKey

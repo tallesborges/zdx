@@ -16,6 +16,7 @@
     ["GET", "/monitor"],
     ["GET", "/workspaces"],
     ["GET", "/usage"],
+    ["GET", "/usage/request"],
     ["GET", "/git"],
     ["GET", "/git/scope"],
     ["GET", "/git/diff"],

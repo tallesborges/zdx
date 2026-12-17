@@ -50,6 +50,7 @@ pub async fn run(
             activity_subagent_name: None,
             steer_file: None,
             worker: false,
+            helper_prompt_parts: None,
         })
         .await;
     }

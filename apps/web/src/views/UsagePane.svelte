@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, ApiError } from "$lib/api";
-  import type { PeriodCounts, RunUsage, UsageCounts, UsageResponse } from "$lib/types";
+  import type { PeriodCounts, UsageCounts, UsageResponse } from "$lib/types";
   import {
     changePercent,
     chartGroups,
@@ -15,8 +15,10 @@
     todayUtc,
     type UsageMetric,
   } from "$lib/usageChart";
+  import { KIND_LABELS, runsFor, runTitle } from "$lib/usageRuns";
   import Icon from "../components/Icon.svelte";
   import UsageDayChart from "../components/UsageDayChart.svelte";
+  import UsageRunPeaks from "../components/UsageRunPeaks.svelte";
 
   interface Props {
     /** Bumped by the Monitor refresh button. */
@@ -86,24 +88,6 @@
     return cut > 0 ? short.slice(0, cut) : "";
   }
 
-  const KIND_LABELS: Record<RunUsage["kind"], string> = {
-    agent: "agent",
-    profile: "profile",
-    worker: "worker",
-    subagent: "subagent",
-    helper: "helper",
-    other: "other",
-    unknown: "unknown",
-  };
-
-  function runTitle(row: RunUsage): string {
-    if (row.name) return row.name;
-    if (row.kind === "agent") return "Direct threads";
-    if (row.kind === "worker") return "Workers";
-    if (row.kind === "unknown") return "Not in thread index";
-    return KIND_LABELS[row.kind];
-  }
-
   function detail(row: UsageCounts): string {
     const threads = `${row.threads.toLocaleString()} ${row.threads === 1 ? "thread" : "threads"}`;
     return `${threads} · ${row.requests.toLocaleString()} req · ${shortCount(row.output)} out`;
@@ -146,6 +130,9 @@
   let projects = $derived(
     data ? (showAll ? data.by_project : data.by_project.slice(0, TOP_PROJECTS)) : [],
   );
+  // Run rows follow the selected day; projects have no per-day split.
+  let runRows = $derived(data ? runsFor(data, selected) : []);
+  let runTotal = $derived(runRows.reduce((sum, row) => sum + row.tokens, 0));
 
   // A provider row's secondary line: the two measures the row is not ranked by.
   function otherMeasures(c: PeriodCounts): string {
@@ -350,10 +337,16 @@
         </p>
       {/if}
 
+      {#if data.by_run.length}
+        <UsageRunPeaks {data} day={selected} {refresh} onreload={() => load(days)} />
+      {/if}
+
       {#if data.by_project.length}
         <div class="mt-1">
           <div class="mb-1.5 flex items-baseline gap-2">
-            <h3 class="sec m-0 flex-1">{showAll ? "By project" : "Top projects"} · tokens</h3>
+            <h3 class="sec m-0 flex-1">
+              {showAll ? "By project" : "Top projects"} · tokens{day ? ` · ${data.days} days` : ""}
+            </h3>
             {#if data.by_project.length > TOP_PROJECTS || data.by_run.length}
               <button type="button" class="more" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
                 {showAll ? "Show fewer" : "All projects & runs ›"}
@@ -397,9 +390,9 @@
 
       {#if showAll && data.by_run.length}
         <div>
-          <h3 class="sec">By profile, subagent, and helper · tokens</h3>
+          <h3 class="sec">By profile, subagent, and helper · tokens{day ? ` · ${dayTitle(day.day)}` : ""}</h3>
           <ol class="m-0 flex list-none flex-col divide-y divide-border rounded-md border border-border bg-card p-0">
-            {#each data.by_run as row, ri (ri)}
+            {#each runRows as row, ri (ri)}
               <li class="px-2.5 py-1.5">
                 <div class="flex items-baseline gap-2">
                   <span
@@ -411,14 +404,16 @@
                   <span class="kind shrink-0">{KIND_LABELS[row.kind]}</span>
                   <span class="ml-auto shrink-0 font-mono text-xs tabular-nums">{shortCount(row.tokens)}</span>
                   <span class="w-9 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground">
-                    {share(row.tokens, data.tokens)}
+                    {share(row.tokens, runTotal)}
                   </span>
                 </div>
                 <div class="mt-1 h-1 overflow-hidden rounded-full bg-muted">
-                  <div class="h-full rounded-full bg-foreground-30" style="width: {width(row.tokens, data.tokens)}"></div>
+                  <div class="h-full rounded-full bg-foreground-30" style="width: {width(row.tokens, runTotal)}"></div>
                 </div>
                 <p class="m-0 mt-0.5 truncate text-xxs text-muted-foreground">{detail(row)}</p>
               </li>
+            {:else}
+              <li class="px-2.5 py-2 text-xs text-muted-foreground">No runs on this day.</li>
             {/each}
           </ol>
           <p class="m-0 mt-1 text-xxs leading-snug text-muted-foreground">

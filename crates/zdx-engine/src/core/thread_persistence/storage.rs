@@ -398,27 +398,34 @@ fn thread_lock_path(path: &Path) -> PathBuf {
 
 /// Reads thread events from a file path, with backward compatibility.
 fn read_thread_events(path: &PathBuf) -> Result<Vec<ThreadEvent>> {
+    let mut events = Vec::new();
+    for_each_thread_event(path, |_, event| events.push(event))?;
+    Ok(events)
+}
+
+/// Calls `each` with every event of the thread file and its 1-based line
+/// number. Blank and unparseable lines are skipped (best-effort) but still
+/// counted, so a line number names one line of the file.
+fn for_each_thread_event(path: &PathBuf, mut each: impl FnMut(u64, ThreadEvent)) -> Result<()> {
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     let file = fs::File::open(path).context("Failed to open thread file")?;
     let reader = BufReader::new(file);
-    let mut events = Vec::new();
 
-    for line in reader.lines() {
+    for (index, line) in reader.lines().enumerate() {
         let line = line.context("Failed to read line")?;
         if line.trim().is_empty() {
             continue;
         }
 
         if let Ok(event) = serde_json::from_str::<ThreadEvent>(&line) {
-            events.push(event);
+            each(u64::try_from(index + 1).unwrap_or(u64::MAX), event);
         }
-        // Skip unparseable lines (best-effort)
     }
 
-    Ok(events)
+    Ok(())
 }
 
 /// Rewrites the meta event with an updated title, preserving the rest of the file.
@@ -1171,6 +1178,24 @@ pub fn list_all_threads() -> Result<Vec<ThreadSummary>> {
 pub fn load_thread_events(id: &str) -> Result<Vec<ThreadEvent>> {
     let thread = Thread::with_id(id.to_string())?;
     thread.read_events()
+}
+
+/// Like [`load_thread_events`], with each event's 1-based line number in the
+/// thread file (`lines[i]` is `events[i]`'s). Lines that are not events still
+/// count, so the usage index can name a request by its line without parsing
+/// every event (`core::usage_stats`).
+///
+/// # Errors
+/// Returns an error if the operation fails.
+pub fn load_thread_events_with_lines(id: &str) -> Result<(Vec<ThreadEvent>, Vec<u64>)> {
+    let thread = Thread::with_id(id.to_string())?;
+    let mut events = Vec::new();
+    let mut lines = Vec::new();
+    for_each_thread_event(&thread.path, |line, event| {
+        lines.push(line);
+        events.push(event);
+    })?;
+    Ok((events, lines))
 }
 
 #[derive(Debug)]

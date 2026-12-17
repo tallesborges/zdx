@@ -20,6 +20,7 @@ const (
 	ViewActiveAgents      = "active_agents"
 	ViewWorkspaces        = "workspaces"
 	ViewUsageReport       = "usage_report"
+	ViewUsageRequest      = "usage_request"
 	ViewThreadRoot        = "thread_root"
 	ViewThreadContext     = "thread_context"
 )
@@ -33,6 +34,7 @@ var viewCapability = map[string]string{
 	ViewMonitorSnapshot: CapMonitorViews, ViewActiveAgents: CapMonitorViews,
 	ViewWorkspaces:    CapMonitorViews,
 	ViewUsageReport:   CapMonitorViews,
+	ViewUsageRequest:  CapMonitorViews,
 	ViewThreadRoot:    CapThreadRoot,
 	ViewThreadContext: CapThreadContext,
 }
@@ -56,14 +58,19 @@ func ViewBudget(op string, fallback time.Duration) time.Duration {
 }
 
 // View is one read-only view request (views.rs ViewRequest). Op names the
-// view; set only the fields that view takes. Kind is threads_list's kind.
+// view; set only the fields that view takes. Kind is threads_list's kind;
+// Line, Day, and PromptTokens locate a usage_request's model request (Day
+// nil: the request has no recorded time).
 type View struct {
-	Op       string  `json:"-"`
-	ThreadID *string `json:"thread_id,omitempty"`
-	Kind     *string `json:"kind,omitempty"`
-	After    *uint64 `json:"after,omitempty"`
-	Path     *string `json:"path,omitempty"`
-	Days     *uint32 `json:"days,omitempty"`
+	Op           string  `json:"-"`
+	ThreadID     *string `json:"thread_id,omitempty"`
+	Kind         *string `json:"kind,omitempty"`
+	After        *uint64 `json:"after,omitempty"`
+	Path         *string `json:"path,omitempty"`
+	Days         *uint32 `json:"days,omitempty"`
+	Line         *uint64 `json:"line,omitempty"`
+	Day          *uint32 `json:"day,omitempty"`
+	PromptTokens *uint64 `json:"prompt_tokens,omitempty"`
 }
 
 // Encode is the request line: the fields tagged with `op`.

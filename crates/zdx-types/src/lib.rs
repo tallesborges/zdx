@@ -9,6 +9,7 @@ pub mod events;
 pub mod images;
 pub mod logging;
 pub mod messages;
+pub mod prompt_bytes;
 pub mod providers;
 pub mod tool_view;
 pub mod tools;
@@ -22,6 +23,7 @@ pub use messages::{
     current_turn_start, cut_earlier_thinking_replay, estimated_input_tokens,
     strip_voice_transcript, wrap_voice_transcript,
 };
+pub use prompt_bytes::{HelperPart, PromptAssembly, PromptBytes, fill_helper_template};
 pub use providers::{
     InputTransformations, ProviderError, ProviderErrorKind, ProviderResult, ProviderStream,
     ReasoningRemovals, RequestPointer, StreamEvent, Usage,

@@ -13,6 +13,7 @@
 //! - `handoff_generation`: LLM-based handoff context generation
 //! - `prompt_builder_generation`: LLM-based prompt-builder generation
 //! - `recency`: shared recency decay applied to search relevance scores
+//! - `request_merge`: how usage fragments become model requests (trajectory and usage index)
 //! - `media_fallback`: image-to-`ask-media` fallback for models without image input
 //! - `native_memory`: native SQLite-backed memory index/search
 //! - `steer`: Messages added to a running turn at a safe point (in-memory inbox, worker steer file)
@@ -27,6 +28,7 @@
 //! - `tldr_generation`: LLM-based thread TLDR/recap generation
 //! - `usage_stats`: Usage/cost aggregation over saved threads
 //! - `usage_report`: Usage in a day window split by project and run kind
+//! - `usage_request`: one model request's prompt facts for Usage (sizes only, no content)
 //! - `worktree`: Git worktree management helpers
 
 pub mod agent;
@@ -45,6 +47,7 @@ pub mod native_memory;
 pub mod posted;
 pub mod prompt_builder_generation;
 pub mod recency;
+pub(crate) mod request_merge;
 pub mod steer;
 pub mod subagent;
 pub mod thread_export;
@@ -56,6 +59,7 @@ pub mod title_generation;
 pub mod tldr_generation;
 pub mod topic_start;
 pub mod usage_report;
+pub mod usage_request;
 pub mod usage_stats;
 pub mod workers;
 pub mod worktree;

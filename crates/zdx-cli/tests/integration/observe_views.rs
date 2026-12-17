@@ -167,7 +167,7 @@ fn seeded() -> Seed {
         assert!(ok, "seed {request}: {err}");
     }
     assert!(h.zdx_home.join("cache/threads.sqlite").exists());
-    assert!(h.zdx_home.join("cache/usage-v3.sqlite").exists());
+    assert!(h.zdx_home.join("cache/usage-v5.sqlite").exists());
 
     // Changed and new since that sync.
     thread(
@@ -368,7 +368,7 @@ fn test_normal_views_still_maintain_the_home() {
         );
     }
     assert!(
-        diff.iter().any(|d| d.starts_with("cache/usage-v3.sqlite")),
+        diff.iter().any(|d| d.starts_with("cache/usage-v5.sqlite")),
         "{diff:?}"
     );
     assert!(

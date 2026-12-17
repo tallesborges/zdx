@@ -160,13 +160,21 @@ pub fn seed_title_text(message: &str) -> &str {
         .unwrap_or(message)
 }
 
-/// Builds the prompt for handoff generation.
-fn build_handoff_prompt(thread_content: &str, next_message: &str, capabilities: &str) -> String {
-    crate::assets::bundled()
-        .handoff_prompt_template
-        .replace("{{CAPABILITIES}}", capabilities)
-        .replace("{{THREAD_CONTENT}}", thread_content)
-        .replace("{{NEXT_MESSAGE}}", next_message)
+/// Builds the prompt for handoff generation, with the size of each part.
+fn build_handoff_prompt(
+    thread_content: &str,
+    next_message: &str,
+    capabilities: &str,
+) -> (String, zdx_types::PromptBytes) {
+    use zdx_types::HelperPart;
+    zdx_types::fill_helper_template(
+        crate::assets::bundled().handoff_prompt_template,
+        &[
+            ("{{CAPABILITIES}}", HelperPart::Capabilities, capabilities),
+            ("{{THREAD_CONTENT}}", HelperPart::Transcript, thread_content),
+            ("{{NEXT_MESSAGE}}", HelperPart::Goal, next_message),
+        ],
+    )
 }
 
 /// Generates a handoff prompt for `thread_id`, ready to seed a new thread.
@@ -190,7 +198,7 @@ pub async fn generate_handoff(
     ensure!(!events.is_empty(), "Thread '{thread_id}' is empty");
     let thread_content = tp::format_handoff_transcript(&events);
 
-    let generation_prompt = build_handoff_prompt(
+    let (generation_prompt, parts) = build_handoff_prompt(
         &thread_content,
         next_message,
         &build_helper_capabilities(root),
@@ -210,6 +218,7 @@ pub async fn generate_handoff(
         activity_kind: Some("helper:handoff".to_string()),
         activity_parent_thread_id: Some(thread_id.to_string()),
         thread_origin_kind: Some("helper:handoff".to_string()),
+        helper_prompt_parts: Some(parts),
         ..Default::default()
     };
 
@@ -226,11 +235,43 @@ pub async fn generate_handoff(
 #[cfg(test)]
 mod tests {
     use super::{
-        LineageEntry, build_handoff_seed, build_source_header, seed_title_text, user_message_block,
+        LineageEntry, build_handoff_prompt, build_handoff_seed, build_source_header,
+        seed_title_text, user_message_block,
     };
 
     fn entry(id: &str, title: &str) -> LineageEntry {
         (id.to_string(), title.to_string())
+    }
+
+    /// A transcript about these templates quotes their placeholders. They stay
+    /// text, the template's own placeholders are filled once each, and every
+    /// part is counted once.
+    #[test]
+    fn handoff_prompt_keeps_quoted_placeholders_as_text() {
+        let transcript = "user: why is {{NEXT_MESSAGE}} empty?\nassistant: {{CAPABILITIES}} too";
+        let next = "fix {{THREAD_CONTENT}}";
+        let capabilities = "- Tool_A: reads {{NEXT_MESSAGE}}";
+        let (prompt, parts) = build_handoff_prompt(transcript, next, capabilities);
+        assert_eq!(prompt.matches(transcript).count(), 1);
+        assert_eq!(prompt.matches(next).count(), 1);
+        assert_eq!(prompt.matches(capabilities).count(), 1);
+        assert!(prompt.find(capabilities) < prompt.find(transcript));
+        assert!(prompt.find(transcript) < prompt.find(next));
+        assert_eq!(
+            (
+                parts.helper_transcript,
+                parts.helper_goal,
+                parts.helper_capabilities
+            ),
+            (
+                transcript.len() as u64,
+                next.len() as u64,
+                capabilities.len() as u64
+            )
+        );
+        assert_eq!(parts.helper_total(), prompt.len() as u64);
+        let (empty, _) = build_handoff_prompt("", "", "");
+        assert_eq!(parts.helper_rules, empty.len() as u64);
     }
 
     #[test]

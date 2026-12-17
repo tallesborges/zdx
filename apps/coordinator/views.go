@@ -37,7 +37,7 @@ const (
 // monitor_views capabilities.
 var (
 	artifactViews = map[string]bool{"artifacts_list": true, "artifact_resolve": true, "artifact_version": true, "artifact_canonical": true}
-	monitorViews  = map[string]bool{"monitor_snapshot": true, "active_agents": true, "workspaces": true, "usage_report": true}
+	monitorViews  = map[string]bool{"monitor_snapshot": true, "active_agents": true, "workspaces": true, "usage_report": true, "usage_request": true}
 )
 
 // viewState is the in-process state of the runner-built views.

@@ -66,6 +66,11 @@ pub struct AgentOptions {
     /// user message. A turn on a thread without its lease takes one itself,
     /// and is refused when another run holds it.
     pub run_lease: Option<std::sync::Arc<crate::core::thread_lease::ThreadRunLease>>,
+    /// Parts of the run's new user message when a helper assembled it from a
+    /// template (`zdx_types::fill_helper_template`). Request sizes then name
+    /// those parts instead of one message. Boxed, like the other per-request
+    /// sizes here: the turn's futures hold it across awaits.
+    pub helper_prompt_parts: Option<Box<zdx_types::PromptBytes>>,
 }
 
 /// Tool configuration for agent execution.
@@ -1673,6 +1678,7 @@ async fn run_turn_inner(
     let sender = &sender.clone().with_activity(run_guard.clone());
     let mut messages = messages;
     let initial_message_count = messages.len();
+    let helper_index = initial_message_count.saturating_sub(1);
     let mut consecutive_malformed_tool_turns = 0usize;
     // The output-loop guard retries once at a lower thinking level before it
     // closes the turn with a notice.
@@ -1731,8 +1737,25 @@ async fn run_turn_inner(
                         .iter()
                         .map(ChatMessage::with_runtime_context_projected)
                         .collect();
+                    let tools_json = serde_json::to_vec(&setup.tools).unwrap_or_default();
                     let prefix_key =
-                        request_prefix_key(system_prompt, &setup.tools, setup.thinking_level);
+                        request_prefix_key(system_prompt, &tools_json, setup.thinking_level);
+                    let prompt_bytes = Box::new(zdx_types::prompt_bytes::measure(
+                        &zdx_types::PromptAssembly {
+                            system_prompt,
+                            // No tools sends no definitions, not `[]`.
+                            tools_json_bytes: if setup.tools.is_empty() {
+                                0
+                            } else {
+                                tools_json.len()
+                            },
+                            messages: &messages,
+                            helper: options
+                                .helper_prompt_parts
+                                .as_deref()
+                                .map(|parts| (helper_index, *parts)),
+                        },
+                    ));
                     match request_stream(
                         &setup.client,
                         &wire_messages,
@@ -1755,6 +1778,7 @@ async fn run_turn_inner(
                                 stream_idle_timeout,
                                 Some(prefix_key),
                                 setup.cache_ttl_secs,
+                                Some(prompt_bytes),
                             )
                             .await
                             {
@@ -2526,6 +2550,9 @@ struct StreamState {
     /// one, so repeated snapshots are not counted twice. Taken by the next
     /// emitted `UsageUpdate`.
     input_transformations: Option<zdx_types::InputTransformations>,
+    /// Sizes of what this attempt's request was assembled from, attached to
+    /// emitted `UsageUpdate`s like `prefix_key`. `None` in unit tests.
+    prompt_bytes: Option<Box<zdx_types::PromptBytes>>,
 }
 
 /// Why the output-loop guard stopped a turn.
@@ -2600,6 +2627,7 @@ impl StreamState {
             thinking_replay_rejected: false,
             cache_ttl_secs: None,
             input_transformations: None,
+            prompt_bytes: None,
         }
     }
 
@@ -2743,6 +2771,7 @@ impl StreamState {
             cache_ttl_secs: self.cache_ttl_secs,
             cache_read_reported: usage.cache_read_reported,
             input_transformations: self.input_transformations.take(),
+            prompt_bytes: self.prompt_bytes.clone(),
         });
     }
 }
@@ -2753,7 +2782,7 @@ impl StreamState {
 /// mean those parts did not change between them.
 fn request_prefix_key(
     system_prompt: Option<&str>,
-    tools: &[ToolDefinition],
+    tools_json: &[u8],
     thinking_level: ThinkingLevel,
 ) -> String {
     use std::fmt::Write as _;
@@ -2763,7 +2792,7 @@ fn request_prefix_key(
     hasher.update(b"system\0");
     hasher.update(system_prompt.unwrap_or("").as_bytes());
     hasher.update(b"\0tools\0");
-    hasher.update(serde_json::to_vec(tools).unwrap_or_default());
+    hasher.update(tools_json);
     hasher.update(b"\0thinking\0");
     hasher.update(thinking_level.display_name().as_bytes());
     let digest = hasher.finalize();
@@ -2858,6 +2887,7 @@ async fn consume_stream_with_start(
     idle_timeout: Option<Duration>,
     prefix_key: Option<String>,
     cache_ttl_secs: Option<u64>,
+    prompt_bytes: Option<Box<zdx_types::PromptBytes>>,
 ) -> std::result::Result<StreamState, (TurnError, StreamState)> {
     let RequestSpanStart {
         instant: request_started_at,
@@ -2869,6 +2899,7 @@ async fn consume_stream_with_start(
     state.request_started_at_wall = request_started_at_wall;
     state.prefix_key = prefix_key;
     state.cache_ttl_secs = cache_ttl_secs;
+    state.prompt_bytes = prompt_bytes;
     // One no-progress budget per request: the wait for the stream to open
     // counts against it. Tokio's clock, so paused-time tests can drive it.
     let now = tokio::time::Instant::now();
@@ -2968,6 +2999,7 @@ async fn consume_stream(
             instant: request_started_at,
             wall: crate::core::thread_persistence::chrono_timestamp(),
         },
+        None,
         None,
         None,
         None,
@@ -4014,6 +4046,7 @@ mod tests {
             tool_timeout,
             steer: None,
             run_lease: None,
+            helper_prompt_parts: None,
         }
     }
 
@@ -4394,6 +4427,7 @@ mod tests {
             tool_timeout: None,
             steer: None,
             run_lease: None,
+            helper_prompt_parts: None,
         };
         for (suffix, expected) in [
             ("@high", ThinkingLevel::High),
@@ -4556,6 +4590,9 @@ mod tests {
             name: "read".to_string(),
             description: description.to_string(),
             input_schema: serde_json::json!({"type": "object"}),
+        };
+        let request_prefix_key = |system, tools: &[ToolDefinition], level| {
+            request_prefix_key(system, &serde_json::to_vec(tools).unwrap(), level)
         };
         let base = request_prefix_key(Some("system"), &[tool("a")], ThinkingLevel::High);
         assert_eq!(base.len(), 16);
@@ -6376,6 +6413,7 @@ mod tests {
                 wall: crate::core::thread_persistence::chrono_timestamp(),
             },
             Some(idle),
+            None,
             None,
             None,
         )

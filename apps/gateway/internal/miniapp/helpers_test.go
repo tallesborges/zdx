@@ -41,6 +41,7 @@ type fakeEngine struct {
 	canonical    func(ctx context.Context, id, path string) (CanonicalImage, error)
 	feedback     func(ctx context.Context, req FeedbackSubmit) (FeedbackResult, error)
 	usage        func(days int) (json.RawMessage, error)
+	usageRequest func(threadID string, locator UsageLocator) (json.RawMessage, error)
 	monitor      func() (json.RawMessage, error)
 	activeAgents func() (json.RawMessage, error)
 	quotas       func() (json.RawMessage, error)
@@ -160,6 +161,14 @@ func (f *fakeEngine) UsageReport(_ context.Context, days int) (json.RawMessage, 
 		return nil, ErrUnavailable
 	}
 	return f.usage(days)
+}
+
+func (f *fakeEngine) UsageRequest(_ context.Context, threadID string, locator UsageLocator) (json.RawMessage, error) {
+	f.record("usage_request")
+	if f.usageRequest == nil {
+		return nil, ErrUnavailable
+	}
+	return f.usageRequest(threadID, locator)
 }
 
 func (f *fakeEngine) MonitorSnapshot(context.Context) (json.RawMessage, error) {

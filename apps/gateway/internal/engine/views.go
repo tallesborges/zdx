@@ -20,6 +20,7 @@ const (
 	ViewActiveAgents      = protocol.ViewActiveAgents
 	ViewWorkspaces        = protocol.ViewWorkspaces
 	ViewUsageReport       = protocol.ViewUsageReport
+	ViewUsageRequest      = protocol.ViewUsageRequest
 	ViewThreadRoot        = protocol.ViewThreadRoot
 )
 

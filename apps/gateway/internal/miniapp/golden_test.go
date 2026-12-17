@@ -168,6 +168,17 @@ func (e *echoEngine) UsageReport(_ context.Context, days int) (json.RawMessage, 
 	return json.RawMessage(`{}`), nil
 }
 
+func (e *echoEngine) UsageRequest(_ context.Context, threadID string, locator UsageLocator) (json.RawMessage, error) {
+	got := map[string]any{
+		"thread_id": threadID, "line": float64(locator.Line), "prompt_tokens": float64(locator.PromptTokens),
+	}
+	if locator.Day != nil {
+		got["day"] = float64(*locator.Day)
+	}
+	e.set(got)
+	return json.RawMessage(`{}`), nil
+}
+
 func (e *echoEngine) MonitorSnapshot(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`{}`), nil
 }

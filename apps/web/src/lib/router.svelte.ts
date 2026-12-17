@@ -5,6 +5,7 @@
  *   ?view=threads                  (recent-thread browser)
  *   ?view=thread&id=<id>&tab=agent|transcript|artifacts|trajectory|changes
  *   ?view=thread&id=<id>&tab=artifacts&artifact=<key>   (one artifact opened)
+ *   ?view=thread&id=<id>&tab=trajectory&request=<sequence>   (one model request opened)
  *   ?view=monitor&section=overview|agents|services|usage|config|workspaces|jobs
  *   ?view=secret&id=s_<request>     (a secret request's form)
  *
@@ -43,6 +44,12 @@ interface LinkedArtifact {
   key: string;
 }
 
+/** A model request a link asked to open, until its thread's Trajectory takes it. */
+interface LinkedRequest {
+  id: string;
+  sequence: number;
+}
+
 const THREAD_TABS: ThreadTab[] = ["workers", "agent", "transcript", "artifacts", "trajectory", "changes"];
 const MONITOR_SECTIONS: MonitorSection[] = [
   "overview",
@@ -73,9 +80,22 @@ export const MONITOR_SECTION_LABELS: Record<MonitorSection, string> = {
   jobs: "Jobs",
 };
 
-function readRoute(): { route: Route; linked: LinkedArtifact | null } {
+function readRoute(): { route: Route; linked: LinkedArtifact | null; request: LinkedRequest | null } {
   const { route, artifact } = readLocation();
-  return { route, linked: artifact ? { id: route.id, key: artifact } : null };
+  return {
+    route,
+    linked: artifact ? { id: route.id, key: artifact } : null,
+    request: readRequest(route),
+  };
+}
+
+/** `request=<sequence>` on an explicit thread's Trajectory tab. */
+function readRequest(route: Route): LinkedRequest | null {
+  const raw = new URLSearchParams(window.location.search).get("request")?.trim() ?? "";
+  if (route.view !== "thread" || route.tab !== "trajectory" || route.id === "active" || !/^\d{1,15}$/.test(raw)) {
+    return null;
+  }
+  return { id: route.id, sequence: Number(raw) };
 }
 
 function readLocation(): { route: Route; artifact: string } {
@@ -134,14 +154,18 @@ class Router {
   /** Deliberately not `$state`: taking it must not re-render the thread view
    *  (that would remount the pane that just opened the preview). */
   private linked: LinkedArtifact | null = null;
+  /** Same rule as `linked`: a plain field, taken once. */
+  private linkedRequest: LinkedRequest | null = null;
 
   constructor() {
     const read = readRoute();
     this.current = read.route;
     this.linked = read.linked;
+    this.linkedRequest = read.request;
     window.addEventListener("popstate", () => {
       const next = readRoute();
       this.linked = next.linked;
+      this.linkedRequest = next.request;
       this.current = next.route;
     });
     this.replace(this.current);
@@ -162,6 +186,20 @@ class Router {
     return linked.key;
   }
 
+  /**
+   * The model request (event sequence) a link asked to open in `threadId`'s
+   * Trajectory, once, like `takeLinkedArtifact`.
+   */
+  takeLinkedRequest(threadId: string): number | null {
+    const linked = this.linkedRequest;
+    if (!linked || linked.id !== threadId || this.current.view !== "thread" || this.current.id !== threadId) {
+      return null;
+    }
+    this.linkedRequest = null;
+    this.replace(this.current);
+    return linked.sequence;
+  }
+
   private url(route: Route): string {
     const params = new URLSearchParams({ view: route.view });
     if (route.view === "secret") {
@@ -172,6 +210,9 @@ class Router {
       if (this.linked && this.linked.id === route.id && route.tab === "artifacts") {
         params.set("artifact", this.linked.key);
       }
+      if (this.linkedRequest && this.linkedRequest.id === route.id && route.tab === "trajectory") {
+        params.set("request", String(this.linkedRequest.sequence));
+      }
     } else {
       params.set("section", route.section);
     }
@@ -180,9 +221,10 @@ class Router {
     return `${window.location.pathname}?${params}`;
   }
 
-  private push(route: Route): void {
+  private push(route: Route, request: LinkedRequest | null = null): void {
     // Navigating anywhere abandons a link that was not taken yet.
     this.linked = null;
+    this.linkedRequest = request;
     this.current = route;
     // State must stay null: route is read back from the URL, and a $state proxy
     // is not structured-cloneable.
@@ -191,6 +233,11 @@ class Router {
 
   openThread(id: string, tab: ThreadTab = "transcript"): void {
     this.push({ ...this.current, view: "thread", id, tab });
+  }
+
+  /** Opens one model request of a thread in its Trajectory (Cache view). */
+  openRequest(id: string, sequence: number): void {
+    this.push({ ...this.current, view: "thread", id, tab: "trajectory" }, { id, sequence });
   }
 
   openThreadList(): void {
