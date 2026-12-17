@@ -344,6 +344,113 @@ async fn test_helpers_get_only_their_task_input() {
     assert!(normal.contains("MEMORY-INDEX-SENTINEL"));
 }
 
+/// A 1×1 PNG, as `generate` carries an image (base64).
+const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/// The image blocks of a request's user messages, as `(media_type, data)`.
+fn user_images(body: &Value) -> Vec<(String, String)> {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["role"] == "user")
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter(|block| block["type"] == "image")
+        .map(|block| {
+            let source = &block["source"];
+            (
+                source["media_type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                source["data"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A handoff and a drafted prompt send the user's images inline, with the
+/// goal or intent and its saved-file line, in their one message. A helper
+/// model that cannot read images gets the engine's note in their place, so
+/// an image is never dropped without a word.
+#[tokio::test]
+async fn test_helpers_send_the_users_images() {
+    if !can_bind_localhost() {
+        eprintln!("Skipping: cannot bind localhost TCP port in this environment.");
+        return;
+    }
+    let fixture = fixture();
+    let (mock, bodies) = start_mock().await;
+    let root = fixture.root.to_str().unwrap();
+    let images = json!([{"mime_type": "image/png", "data": PNG_BASE64}]);
+    let saved = "Image attachment saved at /tmp/synthetic-photo.png.";
+    for request in [
+        json!({"op":"generate","kind":"handoff","root":root,"thread_id":SOURCE_THREAD,
+            "goal":format!("is this right?\n\n{saved}"),"images":images}),
+        json!({"op":"generate","kind":"prompt_builder","root":root,"thread_id":SOURCE_THREAD,
+            "text":format!("describe this screen\n\n{saved}"),"images":images}),
+    ] {
+        let reply = generate(&fixture, &mock, &request);
+        assert!(reply.to_string().contains(HELPER_ANSWER), "{reply}");
+    }
+    let png = vec![("image/png".to_string(), PNG_BASE64.to_string())];
+    let recorded = bodies.lock().unwrap().clone();
+    for (name, first_line, goal) in [
+        (
+            "handoff",
+            "You write background context for a new chat",
+            "is this right?",
+        ),
+        (
+            "prompt_builder",
+            "You are a prompt construction tool",
+            "describe this screen",
+        ),
+    ] {
+        let body = helper_request(&recorded, first_line);
+        assert_bare_helper(name, &body);
+        assert_eq!(user_images(&body), png, "{name} sends the image inline");
+        let text = user_text(&body);
+        assert!(
+            text.contains(goal) && text.contains(saved),
+            "{name}: {text}"
+        );
+    }
+
+    // A prompt builder model that cannot read images (a custom provider
+    // declares no image input) gets the note, next to the saved path.
+    fs::write(
+        fixture.zdx_home.join("config.toml"),
+        format!(
+            "model = \"{MOCK_MODEL}\"\nprompt_builder_model = \"proxy:some-model\"\n\
+             [providers.custom.proxy]\nbase_url = \"{}/v1\"\napi_key = \"test-api-key\"\n\
+             models = [\"some-model\"]\napi = \"anthropic\"\n",
+            mock.uri()
+        ),
+    )
+    .unwrap();
+    bodies.lock().unwrap().clear();
+    let reply = generate(
+        &fixture,
+        &mock,
+        &json!({"op":"generate","kind":"prompt_builder","root":root,
+            "text":format!("describe this screen\n\n{saved}"),"images":images}),
+    );
+    assert!(reply.to_string().contains(HELPER_ANSWER), "{reply}");
+    let recorded = bodies.lock().unwrap().clone();
+    let blind = helper_request(&recorded, "You are a prompt construction tool");
+    assert!(
+        user_images(&blind).is_empty(),
+        "no image bytes for a blind model"
+    );
+    let text = user_text(&blind);
+    assert!(
+        text.contains("[Image omitted: the active model cannot read images")
+            && text.contains(saved),
+        "{text}"
+    );
+}
+
 /// Usage events of every saved thread, by thread id, with the run's origin.
 fn saved_usage(fixture: &Fixture) -> Vec<(String, Option<String>, Vec<Value>)> {
     let mut threads = Vec::new();

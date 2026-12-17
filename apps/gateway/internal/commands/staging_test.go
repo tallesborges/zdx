@@ -3,9 +3,14 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 )
 
 type stagingRig struct {
@@ -15,18 +20,67 @@ type stagingRig struct {
 	seeds   *fakeSeeds
 	threads *fakeThreads
 	gen     *fakeGen
+	comp    *fakeComposer
 	h       *Handler
 	advance func(time.Duration)
 }
 
 func newStaging(thread Thread) *stagingRig {
 	now, advance := fixed(time.Date(2026, 11, 13, 9, 30, 0, 0, time.UTC))
-	r := &stagingRig{tg: newTG(), d: &fakeDispatch{}, topics: &fakeTopics{next: 500}, seeds: &fakeSeeds{}, threads: &fakeThreads{}, gen: &fakeGen{}, advance: advance}
+	r := &stagingRig{tg: newTG(), d: &fakeDispatch{}, topics: &fakeTopics{next: 500}, seeds: &fakeSeeds{}, threads: &fakeThreads{}, gen: &fakeGen{}, comp: &fakeComposer{}, advance: advance}
 	r.h = &Handler{
-		Telegram: r.tg, Dispatch: r.d, Topics: r.topics, Threads: r.threads, Seeds: r.seeds, Generator: r.gen,
+		Telegram: r.tg, Dispatch: r.d, Topics: r.topics, Threads: r.threads, Seeds: r.seeds, Generator: r.gen, Composer: r.comp,
 		Resolver: fakeResolver{thread: thread}, Now: now,
 	}
 	return r
+}
+
+// fakeComposer composes like Rust's compose_user_text for text and saved
+// images: the text, then one line per image.
+type fakeComposer struct {
+	mu   sync.Mutex
+	reqs []engine.ComposeUserText
+	err  error
+}
+
+func (c *fakeComposer) ComposeUserText(_ context.Context, req engine.ComposeUserText) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reqs = append(c.reqs, req)
+	if c.err != nil {
+		return "", c.err
+	}
+	var parts []string
+	if req.Text != nil {
+		parts = append(parts, *req.Text)
+	}
+	for _, image := range req.Images {
+		parts = append(parts, "Image attachment saved at "+image.Path+".")
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// photoMsg is a topic message with a caption and one loaded image per path.
+func photoMsg(id int64, caption string, paths ...string) Message {
+	m := topicMsg(id, caption)
+	m.HasMedia = true
+	m.Media = &Media{}
+	for i, path := range paths {
+		m.Media.Compose.Images = append(m.Media.Compose.Images, engine.ComposeImage{Path: path, Delivery: engine.ImageDelivery{Type: "inline"}})
+		m.Media.Images = append(m.Media.Images, engine.InputImage{MimeType: "image/jpeg", Data: fmt.Sprintf("IMG-%d-%d", id, i)})
+	}
+	return m
+}
+
+func deletedAny(r *stagingRig, ids ...int64) bool {
+	for _, d := range r.tg.deleted() {
+		for _, id := range ids {
+			if d == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *stagingRig) msg(t *testing.T, id int64, text string, thread Thread) bool {
@@ -250,7 +304,7 @@ func TestPromptBuilderAcceptRunsHere(t *testing.T) {
 	}
 	empty := topicMsg(11, "")
 	r.h.HandleMessage(context.Background(), empty, th)
-	if got := r.tg.lastSend(t).text; got != "Send text or a voice note describing the prompt you want, or /cancel to abort." {
+	if got := r.tg.lastSend(t).text; got != "Send text, a voice note, or images describing the prompt you want, or /cancel to abort." {
 		t.Fatalf("hint %q", got)
 	}
 	voice := topicMsg(12, "")
@@ -309,5 +363,186 @@ func TestStagedCommandsNeedTheirDependencies(t *testing.T) {
 	r.h.Topics = nil
 	if r.msg(t, 12, "/btw", th) {
 		t.Fatal("/btw needs topic creation")
+	}
+}
+
+// The reported case: /handoff, then a photo with a caption. The helper
+// gets the caption and the saved path (as a regular turn reads the photo)
+// with the image inline, and so does the new topic's first turn. The photo
+// stays in the chat; the rest of the staging messages go.
+func TestHandoffTakesThePhotoWithItsCaption(t *testing.T) {
+	ctx := context.Background()
+	th := ordinary()
+	r := newStaging(th)
+	r.gen.text = "[Handoff from thread x]\n\nUser message:\nis correct to say that?"
+	r.msg(t, 10, "/handoff", th)
+	photo := photoMsg(11, "is correct to say that?", "/saved/-100/11_photo.jpg")
+	if !r.h.HandleMessage(ctx, photo, th) {
+		t.Fatal("the photo is the handoff input")
+	}
+	goal := "is correct to say that?\n\nImage attachment saved at /saved/-100/11_photo.jpg."
+	if len(r.gen.got) != 1 || r.gen.got[0] != "handoff:"+threadOf7+":"+goal {
+		t.Fatalf("the helper's goal %v", r.gen.got)
+	}
+	if !reflect.DeepEqual(r.gen.images[0], photo.Media.Images) {
+		t.Fatalf("the helper's images %+v", r.gen.images)
+	}
+	if c := r.comp.reqs[0]; c.Text == nil || *c.Text != "is correct to say that?" || c.ReplyTo != nil || !reflect.DeepEqual(c.Images, photo.Media.Compose.Images) {
+		t.Fatalf("composed from %+v", c)
+	}
+	if len(r.d.sent) != 1 || r.d.sent[0].Text != r.gen.text || !reflect.DeepEqual(r.d.sent[0].Images, photo.Media.Images) || len(r.d.sent[0].Attachments.Images) != 0 {
+		t.Fatalf("the seed turn %+v", r.d.sent)
+	}
+	if !deletedAny(r, 10) || deletedAny(r, 11) {
+		t.Fatalf("cleanup deleted %v: the command goes, the photo stays", r.tg.deleted())
+	}
+
+	// Without a caption the photo alone is the input.
+	r.msg(t, 20, "/handoff", th)
+	if !r.h.HandleMessage(ctx, photoMsg(21, "", "/saved/-100/21_photo.jpg"), th) {
+		t.Fatal("a photo without a caption is the handoff input")
+	}
+	if got := r.gen.got[1]; got != "handoff:"+threadOf7+":Image attachment saved at /saved/-100/21_photo.jpg." {
+		t.Fatalf("goal without a caption %q", got)
+	}
+	if c := r.comp.reqs[1]; c.Text != nil {
+		t.Fatalf("no caption, no text: %+v", c)
+	}
+	if len(r.d.sent) != 2 || len(r.d.sent[1].Images) != 1 {
+		t.Fatalf("the second seed %+v", r.d.sent)
+	}
+}
+
+// An album answers /btw with every image: the side topic's first turn
+// can see them all.
+func TestBtwTakesAnAlbum(t *testing.T) {
+	th := ordinary()
+	r := newStaging(th)
+	r.msg(t, 10, "/btw", th)
+	album := photoMsg(11, "", "/saved/a.jpg", "/saved/b.jpg")
+	if !r.h.HandleMessage(context.Background(), album, th) {
+		t.Fatal("the album is the question")
+	}
+	question := "Image attachment saved at /saved/a.jpg.\n\nImage attachment saved at /saved/b.jpg."
+	if len(r.d.sent) != 1 || r.d.sent[0].Text != "[side question from thread "+threadOf7+"]\n\n"+question {
+		t.Fatalf("the seed %+v", r.d.sent)
+	}
+	if !reflect.DeepEqual(r.d.sent[0].Images, album.Media.Images) || len(r.d.sent[0].Images) != 2 {
+		t.Fatalf("the side topic's images %+v", r.d.sent[0].Images)
+	}
+	sends := r.tg.of("send")
+	if record := sends[len(sends)-2].text; !strings.Contains(record, "/saved/a.jpg") || !strings.Contains(record, "/saved/b.jpg") {
+		t.Fatalf("the record %q", record)
+	}
+	if deletedAny(r, 11) || r.h.HasLiveSession(threadOf7) {
+		t.Fatal("the album stays and the session is done")
+	}
+}
+
+// Accept runs the drafted prompt with the images it was drafted from: inline,
+// and their saved files for compose_user_text. A newer text-only draft runs
+// without them.
+func TestPromptBuilderAcceptRunsWithTheImages(t *testing.T) {
+	ctx := context.Background()
+	th := ordinary()
+	r := newStaging(th)
+	r.gen.text = "Describe the screen in detail."
+	r.msg(t, 10, "/prompt_builder", th)
+	photo := photoMsg(11, "a prompt for this screen", "/saved/screen.png")
+	r.h.HandleMessage(ctx, photo, th)
+	if r.gen.got[0] != "prompt:"+threadOf7+":a prompt for this screen\n\nImage attachment saved at /saved/screen.png." || !reflect.DeepEqual(r.gen.images[0], photo.Media.Images) {
+		t.Fatalf("the helper got %v %+v", r.gen.got, r.gen.images)
+	}
+	preview := r.tg.lastSend(t)
+	r.h.HandleCallback(ctx, callback(forumChat, ptr(topicID), preview.id, "stg:a"))
+	if len(r.d.sent) != 1 {
+		t.Fatalf("accepted %+v", r.d.sent)
+	}
+	accepted := r.d.sent[0]
+	if accepted.Text != r.gen.text || !reflect.DeepEqual(accepted.Images, photo.Media.Images) ||
+		!reflect.DeepEqual(accepted.Attachments.Images, photo.Media.Compose.Images) || accepted.Attachments.Text != nil {
+		t.Fatalf("the accepted turn %+v", accepted)
+	}
+	if deletedAny(r, 11) || !deletedAny(r, 10) {
+		t.Fatalf("deleted %v", r.tg.deleted())
+	}
+
+	r.msg(t, 20, "/prompt_builder", th)
+	r.h.HandleMessage(ctx, photoMsg(21, "first", "/saved/one.png"), th)
+	r.msg(t, 22, "without the image", th)
+	again := r.tg.lastSend(t)
+	r.h.HandleCallback(ctx, callback(forumChat, ptr(topicID), again.id, "stg:a"))
+	if last := r.d.sent[len(r.d.sent)-1]; len(last.Images) != 0 || len(last.Attachments.Images) != 0 {
+		t.Fatalf("a text-only draft runs without images: %+v", last)
+	}
+	if len(r.gen.images[2]) != 0 {
+		t.Fatalf("the text-only intent sends no images: %+v", r.gen.images)
+	}
+}
+
+// A staged command in a photo's caption starts with the photo as its input;
+// a voice note's caption stays no command.
+func TestStagedCommandInAPhotoCaption(t *testing.T) {
+	ctx := context.Background()
+	th := ordinary()
+	r := newStaging(th)
+	r.gen.text = "generated"
+	for i, cmd := range []string{"/btw", "/handoff", "/prompt_builder"} {
+		id := int64(10 * (i + 1))
+		photo := photoMsg(id, cmd, fmt.Sprintf("/saved/%d.jpg", id))
+		if !r.h.HandleMessage(ctx, photo, th) {
+			t.Fatalf("%s in a caption is handled", cmd)
+		}
+		if c := r.comp.reqs[len(r.comp.reqs)-1]; c.Text != nil || len(c.Images) != 1 {
+			t.Fatalf("%s: the caption is the command, not input: %+v", cmd, c)
+		}
+		if deletedAny(r, id) {
+			t.Fatalf("%s: the photo stays", cmd)
+		}
+	}
+	if len(r.d.sent) != 2 || len(r.d.sent[0].Images) != 1 || len(r.d.sent[1].Images) != 1 {
+		t.Fatalf("the btw and handoff topics run with the photo: %+v", r.d.sent)
+	}
+	if r.d.sent[0].Text != "[side question from thread "+threadOf7+"]\n\nImage attachment saved at /saved/10.jpg." {
+		t.Fatalf("btw seed %q", r.d.sent[0].Text)
+	}
+	if got := strings.Join(r.gen.got, "|"); got != "handoff:"+threadOf7+":Image attachment saved at /saved/20.jpg.|prompt:"+threadOf7+":Image attachment saved at /saved/30.jpg." {
+		t.Fatalf("generations %s", got)
+	}
+	if len(r.gen.images) != 2 || len(r.gen.images[0]) != 1 || len(r.gen.images[1]) != 1 {
+		t.Fatalf("the helpers got the photos: %+v", r.gen.images)
+	}
+	if !r.h.HasLiveSession(threadOf7) {
+		t.Fatal("the prompt builder waits for Accept")
+	}
+
+	voice := topicMsg(40, "/btw")
+	voice.HasMedia = true
+	r2 := newStaging(th)
+	if r2.h.HandleMessage(ctx, voice, th) || r2.h.HasLiveSession(threadOf7) {
+		t.Fatal("a voice note's caption is no command")
+	}
+}
+
+// When the attachments cannot be read, the session stays and the user is
+// told; nothing is generated.
+func TestStagedImagesThatCannotBeReadKeepTheSession(t *testing.T) {
+	th := ordinary()
+	r := newStaging(th)
+	r.comp.err = errors.New("compose_user_text unsupported")
+	r.msg(t, 10, "/handoff", th)
+	if !r.h.HandleMessage(context.Background(), photoMsg(11, "look", "/saved/x.jpg"), th) {
+		t.Fatal("consumed")
+	}
+	if got := r.tg.lastSend(t); !strings.Contains(got.text, "Couldn't read the attachments") || *got.reply != 11 {
+		t.Fatalf("notice %+v", got)
+	}
+	if len(r.gen.got) != 0 || !r.h.HasLiveSession(threadOf7) {
+		t.Fatal("nothing generated; the next message retries")
+	}
+	r.comp.err = nil
+	r.h.HandleMessage(context.Background(), photoMsg(12, "look", "/saved/x.jpg"), th)
+	if len(r.d.sent) != 1 || len(r.d.sent[0].Images) != 1 {
+		t.Fatalf("the retry hands off with the image: %+v", r.d.sent)
 	}
 }

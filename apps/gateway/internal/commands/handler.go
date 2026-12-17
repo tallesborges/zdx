@@ -33,6 +33,8 @@ type Handler struct {
 	Blocker   TopicBlocker
 	Seeds     Seeds
 	Generator Generator
+	// Composer reads staged input that carries images.
+	Composer  Composer
 	Commands  CommandSource
 	Workers   WorkerCanceller
 	Worktrees Worktrees

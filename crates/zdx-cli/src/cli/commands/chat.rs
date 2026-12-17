@@ -32,6 +32,7 @@ pub async fn run(
             root,
             thread_opts,
             prompt,
+            images: &[],
             config,
             model_override,
             effective_prompt_override: None,

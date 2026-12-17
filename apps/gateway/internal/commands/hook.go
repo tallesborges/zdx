@@ -69,11 +69,12 @@ func (k *Hook) HandleCommand(ctx context.Context, req bot.CommandRequest) bool {
 	return false
 }
 
-// StagedInput runs a message that is not a command (typed text, or voice
-// with its transcript) as the input of a live staged command on its
-// thread. true means it was consumed and must not run a turn. The bot calls
-// it for every non-mirror message before submitting; slash text reaches it
-// through HandleCommand instead. A synthetic message is never taken.
+// StagedInput runs a message that is not a command (typed text, voice with
+// its transcript, or images read as a regular turn would read them) as the
+// input of a live staged command on its thread. true means it was consumed
+// and must not run a turn. The bot calls it for every non-mirror message
+// before submitting; slash text reaches it through HandleCommand instead. A
+// synthetic message is never taken.
 func (k *Hook) StagedInput(ctx context.Context, req bot.CommandRequest, transcript string, synthetic bool) bool {
 	m := messageOf(req)
 	m.Transcript = transcript
@@ -133,6 +134,9 @@ func messageOf(req bot.CommandRequest) Message {
 		Topic: tm.EffectiveThreadID(), ID: tm.ID, Text: req.Text, ReplyTo: req.ReplyTo,
 		HasMedia: req.HasLoadedImagesOrAudio, Synthetic: req.Synthetic, BtwCommandID: req.BtwCommandID,
 	}
+	if req.Media != nil {
+		m.Media = &Media{Compose: req.Media.Compose, Images: req.Media.Images}
+	}
 	if tm.From != nil {
 		m.UserID = tm.From.ID
 	}
@@ -156,7 +160,7 @@ type BotDispatch struct {
 func (d BotDispatch) Dispatch(ctx context.Context, s Synthetic) {
 	text := s.Text
 	forum := s.IsForum
-	d.Bot.Dispatch(ctx, bot.Incoming{Synthetic: true, Message: &telegram.Message{
+	d.Bot.Dispatch(ctx, bot.Incoming{Synthetic: true, Images: s.Images, Attachments: s.Attachments, Message: &telegram.Message{
 		ID:       s.MessageID,
 		Chat:     telegram.Chat{ID: s.Chat, Type: s.ChatType, IsForum: &forum},
 		From:     &telegram.User{ID: s.UserID},

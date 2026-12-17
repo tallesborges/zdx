@@ -35,14 +35,16 @@ import (
 // tokens (`hold_tokens`) are this server's (holds.go). `touched_workers` is
 // turn_ended's list of the workers a turn created or messaged;
 // `worker_mirror_route` the mirror topic in a worker's snapshot
-// (workers.go).
+// (workers.go). `generate_images` is `generate`'s `images` (a handoff's or
+// drafted prompt's images for the helper model), which the pinned runner of
+// the same build reads.
 var Capabilities = []string{
 	"ordinary_submit", "chat_submit", "zdit_submit", "subscribe_thread", "rerun",
 	"catalog", "update_thread", "reopen_thread", "thread_views", "thread_context",
 	"resolve_thread", "compose_user_text", "reply_parts", "record_delivery", "hold_tokens",
 	"touched_workers", "worker_mirror_route",
 	"prepare_image", "transcribe_audio",
-	"reset_thread", "set_chat_model", "topic_start", "btw_seed", "thread_root", "generate",
+	"reset_thread", "set_chat_model", "topic_start", "btw_seed", "thread_root", "generate", "generate_images",
 	"artifact_views", "monitor_views", "feedback_submit", "secret_relay",
 }
 

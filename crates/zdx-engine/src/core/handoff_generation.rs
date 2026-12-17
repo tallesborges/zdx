@@ -15,6 +15,7 @@ use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent_with_cancel};
 use crate::core::thread_persistence as tp;
 use crate::helper_capabilities::build_helper_capabilities;
+use crate::orchestration::updates::InputImage;
 
 /// Timeout for handoff generation subagent (2 minutes).
 const HANDOFF_TIMEOUT_SECS: u64 = 120;
@@ -208,6 +209,9 @@ fn fill_handoff_prompt(
 /// The result starts with a header naming the source thread and its lineage,
 /// then the user's `next_message` verbatim (when non-empty), then the
 /// LLM-generated background, each part labelled with where it came from.
+/// `images` (the user's, sent with `next_message`) reach the helper model
+/// inline; a model that cannot read images gets the engine's usual note
+/// instead.
 ///
 /// # Errors
 /// Returns an error when the thread cannot be loaded, is empty, or the
@@ -215,6 +219,7 @@ fn fill_handoff_prompt(
 pub async fn generate_handoff(
     thread_id: &str,
     next_message: &str,
+    images: Vec<InputImage>,
     handoff_model: &str,
     root: &Path,
     cancel: Option<CancellationToken>,
@@ -245,6 +250,7 @@ pub async fn generate_handoff(
         activity_parent_thread_id: Some(thread_id.to_string()),
         thread_origin_kind: Some("helper:handoff".to_string()),
         helper_prompt_parts: Some(parts),
+        images,
         ..Default::default()
     };
 

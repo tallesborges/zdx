@@ -113,13 +113,54 @@ func (b *recordingBot) Dispatch(_ context.Context, in bot.Incoming) { b.in = app
 
 func TestBotDispatchBuildsTheSyntheticMessage(t *testing.T) {
 	b := &recordingBot{}
-	BotDispatch{Bot: b}.Dispatch(context.Background(), Synthetic{Chat: forumChat, ChatType: "supergroup", IsForum: true, Topic: ptr(int64(501)), MessageID: 501, UserID: privateID, Text: "seed"})
+	images := []engine.InputImage{{MimeType: "image/png", Data: "IMG"}}
+	saved := engine.ComposeUserText{Images: []engine.ComposeImage{{Path: "/saved/p.png", Delivery: engine.ImageDelivery{Type: "inline"}}}}
+	BotDispatch{Bot: b}.Dispatch(context.Background(), Synthetic{Chat: forumChat, ChatType: "supergroup", IsForum: true, Topic: ptr(int64(501)), MessageID: 501, UserID: privateID, Text: "seed",
+		Images: images, Attachments: saved})
 	if !b.in[0].Synthetic {
 		t.Fatal("a bot-made message is marked synthetic")
 	}
 	m := b.in[0].Message
 	if m.ID != 501 || *m.Text != "seed" || m.From.ID != privateID || !m.Chat.IsForumEnabled() || *m.EffectiveThreadID() != 501 {
 		t.Fatalf("message %+v", m)
+	}
+	if len(b.in[0].Images) != 1 || b.in[0].Images[0].Data != "IMG" || b.in[0].Attachments.Images[0].Path != "/saved/p.png" {
+		t.Fatalf("the images ride along: %+v", b.in[0])
+	}
+}
+
+// The bot's request carries the message's images into staged input.
+func TestHookStagedInputReadsTheMessageImages(t *testing.T) {
+	r := newStaging(ordinary())
+	k := NewHook(r.h)
+	k.HandleCommand(context.Background(), request("/btw"))
+	in := request("what is this?")
+	in.Message.ID = 31
+	in.HasLoadedImagesOrAudio = true
+	in.Media = &bot.StagedMedia{
+		Compose: engine.ComposeUserText{Images: []engine.ComposeImage{{Path: "/saved/31.jpg", Delivery: engine.ImageDelivery{Type: "inline"}}}},
+		Images:  []engine.InputImage{{MimeType: "image/jpeg", Data: "IMG"}},
+	}
+	if !k.StagedInput(context.Background(), in, "", false) {
+		t.Fatal("the photo answers /btw")
+	}
+	if len(r.d.sent) != 1 || !strings.HasSuffix(r.d.sent[0].Text, "what is this?\n\nImage attachment saved at /saved/31.jpg.") || len(r.d.sent[0].Images) != 1 {
+		t.Fatalf("seed %+v", r.d.sent)
+	}
+
+	// A /handoff caption on a photo starts with it.
+	r.gen.text = "seed"
+	cmd := request("/handoff")
+	cmd.Message.ID = 40
+	cmd.HasLoadedImagesOrAudio = true
+	cmd.Media = in.Media
+	if !k.HandleCommand(context.Background(), cmd) || len(r.d.sent) != 2 || len(r.gen.images) != 1 || len(r.gen.images[0]) != 1 {
+		t.Fatalf("caption command: sent %+v, images %+v", r.d.sent, r.gen.images)
+	}
+	for _, s := range r.tg.of("send") {
+		if strings.Contains(s.text, "cannot handle") {
+			t.Fatalf("no refusal: %q", s.text)
+		}
 	}
 }
 

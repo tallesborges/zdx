@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -88,11 +89,16 @@ type session struct {
 	model *string
 	role  role
 	// suggestion is the full prompt-builder draft (the preview may be cut).
-	suggestion          *string
+	suggestion *string
+	// suggestionMedia is the images the draft was built from; Accept runs
+	// the draft with them.
+	suggestionMedia     *Media
 	suggestionMessageID *int64
 	botMessages         []int64
-	userMessages        []int64
-	created             time.Time
+	// userMessages are deleted with the session. A message with images is
+	// never among them: it is the only copy of the images in the chat.
+	userMessages []int64
+	created      time.Time
 }
 
 func (h *Handler) expired(s *session) bool { return h.now().Sub(s.created) > StagingTTL }
@@ -195,26 +201,32 @@ func (h *Handler) staging(ctx context.Context, m Message, t Thread) bool {
 	if m.Synthetic {
 		return false
 	}
-	if !m.HasMedia {
+	// A staged command in the caption of images starts with them as its
+	// input; other media hide a command, as in the Rust bot.
+	if !m.HasMedia || m.Media != nil {
 		if c, ok := stagedOf(m.Text); ok {
 			if !h.available(c) {
 				return false
 			}
-			h.startStaging(ctx, m, t, c)
+			if s := h.startStaging(ctx, m, t, c); s != nil && m.Media != nil {
+				h.mediaInput(ctx, m, t, s, nil)
+			}
 			return true
 		}
 	}
 	return h.stagedInput(ctx, m, t)
 }
 
-func (h *Handler) startStaging(ctx context.Context, m Message, t Thread, c staged) {
+// startStaging opens a session on t, or answers why it cannot; nil when no
+// session started.
+func (h *Handler) startStaging(ctx context.Context, m Message, t Thread, c staged) *session {
 	if c.opensTopic() && (!m.IsForum || m.Topic == nil) {
 		name := "/handoff"
 		if c == stageBtw {
 			name = "/btw"
 		}
 		h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: name + " needs a forum topic (a group with topics enabled).", MessageThreadID: m.Topic, ReplyToMessageID: m.ReplyTo})
-		return
+		return nil
 	}
 	// A new staged command replaces the topic's previous one.
 	if previous := h.take(t.ID); previous != nil {
@@ -229,12 +241,17 @@ func (h *Handler) startStaging(ctx context.Context, m Message, t Thread, c stage
 	})
 	if err != nil {
 		h.log().Warn("failed to start a staged command", "chat_id", m.Chat, "err", err)
-		return
+		return nil
 	}
-	h.put(t.ID, &session{
+	s := &session{
 		command: c, commandMessageID: m.ID, role: r,
-		botMessages: []int64{ask.ID}, userMessages: []int64{m.ID}, created: h.now(),
-	})
+		botMessages: []int64{ask.ID}, created: h.now(),
+	}
+	if m.Media == nil {
+		s.userMessages = []int64{m.ID}
+	}
+	h.put(t.ID, s)
+	return s
 }
 
 func inputText(m Message) string {
@@ -245,7 +262,6 @@ func inputText(m Message) string {
 }
 
 func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) bool {
-	input := inputText(m)
 	h.mu.Lock()
 	s := h.sessions[t.ID]
 	if s == nil || m.BtwCommandID != 0 && (s.command != stageBtw || s.commandMessageID != m.BtwCommandID) {
@@ -262,21 +278,71 @@ func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) bool {
 		h.mu.Unlock()
 		return false
 	}
-	s.userMessages = append(s.userMessages, m.ID)
+	if m.Media == nil {
+		s.userMessages = append(s.userMessages, m.ID)
+	}
 	if strings.TrimSpace(m.Text) == "/cancel" {
 		delete(h.sessions, t.ID)
 		h.mu.Unlock()
 		h.cleanup(ctx, m.Chat, s)
 		return true
 	}
+	h.mu.Unlock()
+	if m.Media != nil {
+		var caption *string
+		if text := strings.TrimSpace(m.Text); text != "" {
+			caption = &text
+		}
+		return h.mediaInput(ctx, m, t, s, caption)
+	}
+	return h.runInput(ctx, m, t, s, inputText(m), nil)
+}
+
+// mediaInput reads a message with images as a regular turn would (text,
+// then a line per saved image or file) and runs that, with the images, as
+// the input of session want. text stands for the caption; nil: none (the
+// caption was the command). false: want ended meanwhile.
+func (h *Handler) mediaInput(ctx context.Context, m Message, t Thread, want *session, text *string) bool {
+	req := m.Media.Compose
+	req.Text = text
+	var input string
+	err := errors.New("this gateway build cannot read attachments for a staged command")
+	if h.Composer != nil {
+		input, err = h.Composer.ComposeUserText(ctx, req)
+	}
+	if err != nil {
+		h.mu.Lock()
+		command, r := want.command, want.role
+		h.mu.Unlock()
+		h.log().Warn("failed to read staged input with images", "chat_id", m.Chat, "err", err)
+		reply := m.ID
+		text := "⚠️ Couldn't read the attachments:\n<pre>" + esc(err.Error()) + "</pre>\nSend them again, or /cancel."
+		if msg := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: text, MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: stagingKeyboard(command, r)}); msg != nil {
+			h.track(t.ID, msg.ID)
+		}
+		return true
+	}
+	return h.runInput(ctx, m, t, want, strings.TrimSpace(input), m.Media)
+}
+
+// runInput runs input, with media's images, as the input of session want on
+// t. false: want ended meanwhile (discarded, replaced, or taken by another
+// question).
+func (h *Handler) runInput(ctx context.Context, m Message, t Thread, want *session, input string, media *Media) bool {
+	h.mu.Lock()
+	s := h.sessions[t.ID]
+	if s != want {
+		h.mu.Unlock()
+		return false
+	}
 	// Bypassed questions run concurrently. Match and take the session under one lock.
 	if s.command == stageBtw && input != "" {
 		delete(h.sessions, t.ID)
 		h.mu.Unlock()
-		h.btwTopic(ctx, m, t, input, s)
+		h.btwTopic(ctx, m, t, input, media, s)
 		return true
 	}
-	s.suggestion = nil
+	s.suggestion, s.suggestionMedia = nil, nil
 	previous := s.suggestionMessageID
 	s.suggestionMessageID = nil
 	command, r := s.command, s.role
@@ -289,9 +355,9 @@ func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) bool {
 	reply := m.ID
 	if input == "" {
 		hint := map[staged]string{
-			stageHandoff:       "Send text or a voice note to use as the handoff message, or /cancel to abort.",
-			stageBtw:           "Send text or a voice note with your side question, or /cancel to abort.",
-			stagePromptBuilder: "Send text or a voice note describing the prompt you want, or /cancel to abort.",
+			stageHandoff:       "Send text, a voice note, or images to use as the handoff message, or /cancel to abort.",
+			stageBtw:           "Send text, a voice note, or images with your side question, or /cancel to abort.",
+			stagePromptBuilder: "Send text, a voice note, or images describing the prompt you want, or /cancel to abort.",
 		}[command]
 		if msg := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: hint, MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: stagingKeyboard(command, r)}); msg != nil {
 			h.track(t.ID, msg.ID)
@@ -299,20 +365,20 @@ func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) bool {
 		return true
 	}
 	if command == stageHandoff {
-		h.handoffTopic(ctx, m, t, input)
+		h.handoffTopic(ctx, m, t, input, media)
 	} else {
-		h.buildPrompt(ctx, m, t, input)
+		h.buildPrompt(ctx, m, t, input, media)
 	}
 	return true
 }
 
-func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input string) {
+func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input string, media *Media) {
 	reply := m.ID
 	pending := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: "⏳ Building prompt…", MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: telegram.EmptyKeyboard()})
 	if pending == nil {
 		return
 	}
-	suggestion, err := h.Generator.PromptBuilder(ctx, m.Chat, t.ID, input)
+	suggestion, err := h.Generator.PromptBuilder(ctx, m.Chat, t.ID, input, media.images())
 	if err != nil {
 		h.edit(ctx, m.Chat, pending.ID, "⚠️ Generation failed:\n<pre>"+esc(err.Error())+"</pre>\nSend another message to retry, or /cancel.", nil)
 		h.track(t.ID, pending.ID)
@@ -322,7 +388,7 @@ func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input st
 	h.mu.Lock()
 	s := h.sessions[t.ID]
 	if s != nil {
-		s.suggestion = &suggestion
+		s.suggestion, s.suggestionMedia = &suggestion, media
 		id := pending.ID
 		s.suggestionMessageID = &id
 	}
@@ -335,11 +401,11 @@ func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input st
 
 // btwTopic opens the side topic at once: no LLM call, no Accept. On
 // failure the session stays so the next message retries.
-func (h *Handler) btwTopic(ctx context.Context, m Message, t Thread, question string, s *session) {
+func (h *Handler) btwTopic(ctx context.Context, m Message, t Thread, question string, media *Media, s *session) {
 	seed, err := h.Seeds.SideQuestionSeed(ctx, t.ID, question)
 	var topic seededTopic
 	if err == nil {
-		topic, err = h.seedTopic(ctx, m, t.ID, "Btw", seed, btwRecord(question, sourceURL(m)), "", s.model)
+		topic, err = h.seedTopic(ctx, m, t.ID, "Btw", seed, btwRecord(question, sourceURL(m)), "", s.model, media)
 	}
 	if err == nil {
 		h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: topicCreatedText("💬 <b>Side question created</b>", m.Chat, topic), MessageThreadID: m.Topic, DisablePreview: true})
@@ -365,7 +431,7 @@ func (h *Handler) btwTopic(ctx context.Context, m Message, t Thread, question st
 
 // handoffTopic generates the handoff context and opens the new topic at
 // once. On failure the session stays so the next message retries.
-func (h *Handler) handoffTopic(ctx context.Context, m Message, t Thread, goal string) {
+func (h *Handler) handoffTopic(ctx context.Context, m Message, t Thread, goal string, media *Media) {
 	reply := m.ID
 	pending := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: "⏳ Generating handoff…", MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: telegram.EmptyKeyboard()})
 	if pending == nil {
@@ -382,10 +448,10 @@ func (h *Handler) handoffTopic(ctx context.Context, m Message, t Thread, goal st
 	if r == roleNone {
 		r = roleOf(t.Profile)
 	}
-	suggestion, err := h.Generator.Handoff(ctx, m.Chat, t.ID, goal)
+	suggestion, err := h.Generator.Handoff(ctx, m.Chat, t.ID, goal, media.images())
 	var topic seededTopic
 	if err == nil {
-		topic, err = h.seedTopic(ctx, m, t.ID, "Handoff", suggestion, handoffRecord(suggestion, sourceURL(m)), r.profile(), model)
+		topic, err = h.seedTopic(ctx, m, t.ID, "Handoff", suggestion, handoffRecord(suggestion, sourceURL(m)), r.profile(), model, media)
 	}
 	if err == nil {
 		s := h.take(t.ID)
@@ -410,10 +476,11 @@ type seededTopic struct {
 }
 
 // seedTopic opens a forum topic and dispatches seed as its first message
-// (Rust seed_new_topic). record, posted into the new topic first, is the
+// (Rust seed_new_topic), with media's images inline: the seed already holds
+// their saved-file lines. record, posted into the new topic first, is the
 // visible trace of the seed, which runs synthetically and never shows. The
 // source thread is never written.
-func (h *Handler) seedTopic(ctx context.Context, m Message, source, prefix, seed, record, profile string, model *string) (seededTopic, error) {
+func (h *Handler) seedTopic(ctx context.Context, m Message, source, prefix, seed, record, profile string, model *string, media *Media) (seededTopic, error) {
 	start, err := h.Seeds.StartModel(ctx, m.Chat, source, profile)
 	if err != nil {
 		return seededTopic{}, err
@@ -444,6 +511,7 @@ func (h *Handler) seedTopic(ctx context.Context, m Message, source, prefix, seed
 	}
 	h.Dispatch.Dispatch(ctx, Synthetic{
 		Chat: m.Chat, ChatType: "supergroup", IsForum: true, Topic: &topicID, MessageID: topicID, UserID: m.UserID, Text: seed,
+		Images: media.images(),
 	})
 	return seededTopic{id: topicID, name: name}, nil
 }
@@ -518,8 +586,10 @@ func (h *Handler) stagingCallback(ctx context.Context, q *telegram.CallbackQuery
 	}
 }
 
-// acceptPrompt runs the drafted prompt as the user's message in this topic.
-// The preview stays as the turn's reply anchor.
+// acceptPrompt runs the drafted prompt as the user's message in this topic,
+// with the images it was drafted from (inline, and their saved-file lines
+// after the prompt, as for a photo the user sends). The preview stays as the
+// turn's reply anchor.
 func (h *Handler) acceptPrompt(ctx context.Context, q *telegram.CallbackQuery, threadID string, s *session) {
 	msg := q.Message
 	if s.suggestion == nil {
@@ -531,10 +601,14 @@ func (h *Handler) acceptPrompt(ctx context.Context, q *telegram.CallbackQuery, t
 	s.suggestionMessageID = nil
 	h.cleanup(ctx, msg.Chat.ID, s)
 	h.answer(ctx, q, "Running prompt ✓")
-	h.Dispatch.Dispatch(ctx, Synthetic{
+	accepted := Synthetic{
 		Chat: msg.Chat.ID, ChatType: syntheticChatType(msg.Chat.Type), IsForum: msg.Chat.IsForumEnabled(),
 		Topic: msg.EffectiveThreadID(), MessageID: msg.ID, UserID: q.From.ID, Text: *s.suggestion,
-	})
+	}
+	if media := s.suggestionMedia; media != nil {
+		accepted.Images, accepted.Attachments = media.Images, media.Compose
+	}
+	h.Dispatch.Dispatch(ctx, accepted)
 }
 
 func (h *Handler) openPicker(ctx context.Context, q *telegram.CallbackQuery, threadID string) {
@@ -594,9 +668,9 @@ func stagingKeyboard(c staged, r role) *telegram.InlineKeyboardMarkup {
 
 func askText(c staged, model *string) string {
 	base := map[staged]string{
-		stageHandoff:       "🔀 <b>Handoff</b>\nSend the message (text or voice) to start the new topic with — I'll generate the context and open it straight away. Send /cancel to abort.",
-		stageBtw:           "💬 <b>Side question</b>\nSend your question (text or voice) — I'll answer it in a new topic that reads this thread, leaving this one untouched. Send /cancel to abort.",
-		stagePromptBuilder: "🛠 <b>Prompt builder</b>\nSend your intent (text or voice) — I'll draft a prompt you can accept to run here, or discard. Send /cancel to abort.",
+		stageHandoff:       "🔀 <b>Handoff</b>\nSend the message (text, voice, or images) to start the new topic with — I'll generate the context and open it straight away. Send /cancel to abort.",
+		stageBtw:           "💬 <b>Side question</b>\nSend your question (text, voice, or images) — I'll answer it in a new topic that reads this thread, leaving this one untouched. Send /cancel to abort.",
+		stagePromptBuilder: "🛠 <b>Prompt builder</b>\nSend your intent (text, voice, or images) — I'll draft a prompt you can accept to run here, or discard. Send /cancel to abort.",
 	}[c]
 	if model != nil && c.opensTopic() {
 		return base + "\n\nNew topic model: <code>" + esc(*model) + "</code>"

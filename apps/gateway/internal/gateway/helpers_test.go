@@ -59,7 +59,7 @@ func helperService(t *testing.T, caps []string, answer func(req map[string]any) 
 // The adapters send Rust's wire shapes (chat root, scope names, optional
 // thread ids) and map the replies field by field.
 func TestServiceHelpersWireShapes(t *testing.T) {
-	caps := []string{engine.CapGenerate, engine.CapBtwSeed, engine.CapTopicStart, engine.CapCatalog, engine.CapSetChatModel, engine.CapUpdateThread}
+	caps := []string{engine.CapGenerate, engine.CapGenerateImages, engine.CapBtwSeed, engine.CapTopicStart, engine.CapCatalog, engine.CapSetChatModel, engine.CapUpdateThread}
 	eng, sent := helperService(t, caps, func(req map[string]any) string {
 		switch req["op"] {
 		case "generate":
@@ -109,9 +109,12 @@ func TestServiceHelpersWireShapes(t *testing.T) {
 	if out, err := s.TLDR(ctx, -100, "t"); err != nil || out != "gen:tldr" {
 		t.Fatal(out, err)
 	}
-	_, err := s.Handoff(ctx, -100, "t", "goal")
+	image := []engine.InputImage{{MimeType: "image/png", Data: "iVBOR"}}
+	_, err := s.Handoff(ctx, -100, "t", "goal", nil)
 	must(err)
-	_, err = s.PromptBuilder(ctx, -100, "", "intent")
+	_, err = s.Handoff(ctx, -100, "t", "look", image)
+	must(err)
+	_, err = s.PromptBuilder(ctx, -100, "", "intent", image)
 	must(err)
 	start, err := s.StartModel(ctx, -100, "src", "orchestrator")
 	if err != nil || start.Pin != nil || start.Label != "default label" {
@@ -156,7 +159,8 @@ func TestServiceHelpersWireShapes(t *testing.T) {
 	want := []string{
 		`{"kind":"tldr","op":"generate","root":"/chat-root","thread_id":"t"}`,
 		`{"goal":"goal","kind":"handoff","op":"generate","root":"/chat-root","thread_id":"t"}`,
-		`{"kind":"prompt_builder","op":"generate","root":"/chat-root","text":"intent"}`,
+		`{"goal":"look","images":[{"data":"iVBOR","mime_type":"image/png"}],"kind":"handoff","op":"generate","root":"/chat-root","thread_id":"t"}`,
+		`{"images":[{"data":"iVBOR","mime_type":"image/png"}],"kind":"prompt_builder","op":"generate","root":"/chat-root","text":"intent"}`,
 		`{"op":"topic_start","profile":"orchestrator","root":"/chat-root","source_thread_id":"src"}`,
 		`{"op":"topic_start","pick":"p:m","root":"/chat-root","source_thread_id":"src"}`,
 		`{"op":"btw_seed","question":"q?","thread_id":"src"}`,
@@ -178,6 +182,28 @@ func TestServiceHelpersWireShapes(t *testing.T) {
 		if string(b) != want[i] {
 			t.Errorf("request %d:\n got %s\nwant %s", i, b, want[i])
 		}
+	}
+}
+
+// A service without generate_images would drop the images: a generation
+// that carries them is refused before anything is sent.
+func TestGenerateWithImagesNeedsItsCapability(t *testing.T) {
+	eng, sent := helperService(t, []string{engine.CapGenerate}, func(map[string]any) string {
+		return `{"reply":"generated","text":"g"}`
+	})
+	s := serviceHelpers{engine: eng, root: func(int64) string { return "/chat-root" }}
+	image := []engine.InputImage{{MimeType: "image/png", Data: "iVBOR"}}
+	if _, err := s.Handoff(context.Background(), -100, "t", "look", image); err == nil || !strings.Contains(err.Error(), engine.CapGenerateImages) {
+		t.Fatalf("handoff with images: %v", err)
+	}
+	if _, err := s.PromptBuilder(context.Background(), -100, "t", "look", image); err == nil {
+		t.Fatal("prompt builder with images needs the capability")
+	}
+	if _, err := s.Handoff(context.Background(), -100, "t", "text only", nil); err != nil {
+		t.Fatal(err)
+	}
+	if reqs := sent(); len(reqs) != 1 || reqs[0]["goal"] != "text only" {
+		t.Fatalf("only the text generation is sent: %v", reqs)
 	}
 }
 

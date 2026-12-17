@@ -328,6 +328,7 @@ const (
 	CapRecordDelivery    = protocol.CapRecordDelivery
 	CapResetThread       = protocol.CapResetThread
 	CapGenerate          = protocol.CapGenerate
+	CapGenerateImages    = protocol.CapGenerateImages
 	CapFeedbackSubmit    = protocol.CapFeedbackSubmit
 	CapThreadViews       = protocol.CapThreadViews
 	CapThreadRoot        = protocol.CapThreadRoot

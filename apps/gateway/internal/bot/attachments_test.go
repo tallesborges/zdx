@@ -256,3 +256,102 @@ func TestBuiltinCommandsSkipMessagesWithLoadedImages(t *testing.T) {
 		t.Fatalf("the photo runs as a turn: %v", svc.ops())
 	}
 }
+
+// inlinePreparer prepares every image inline; the data names its file.
+type inlinePreparer struct{}
+
+func (inlinePreparer) PrepareImage(_ context.Context, f intake.ImageFile) (intake.PreparedImage, error) {
+	return intake.PreparedImage{Delivery: engine.ImageDelivery{Type: "inline"}, Inline: &engine.InputImage{MimeType: "image/jpeg", Data: "IMG:" + filepath.Base(f.Path)}}, nil
+}
+
+// stagedLog is a staging hook that takes every message and records it.
+type stagedLog struct {
+	cmdLog
+	staged []CommandRequest
+}
+
+func (s *stagedLog) StagedInput(_ context.Context, req CommandRequest, _ string, _ bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.staged = append(s.staged, req)
+	return true
+}
+
+func (s *stagedLog) HasLiveSession(string) bool { return true }
+
+// Staged input gets an album's images as a regular turn would submit them:
+// every saved image for compose_user_text (without the caption or reply
+// context, which the hook decides on) and every inline copy. A text
+// message carries none.
+func TestStagedInputGetsTheMessageImages(t *testing.T) {
+	t.Parallel()
+	tg := newFakeTG(t)
+	tg.files = map[string]string{"docs/p1": "one", "docs/p2": "two"}
+	svc := newFakeSvc(t, append(mediaCaps, engine.CapPrepareImage))
+	h, store := mediaHandler(t, tg, svc)
+	h.Attachments.(*intake.Collector).Images = inlinePreparer{}
+	hook := &stagedLog{}
+	h.Commands = hook
+	base := `"chat":{"id":-100,"type":"supergroup","is_forum":true},"message_thread_id":5,"from":{"id":7,"is_bot":false},"media_group_id":"g"`
+	head := msg(t, `{"message_id":42,`+base+`,"caption":" is this right? ","photo":[{"file_id":"p1","width":1,"height":1}]}`)
+	second := msg(t, `{"message_id":43,`+base+`,"photo":[{"file_id":"p2","width":1,"height":1}]}`)
+	h.Dispatch(context.Background(), Incoming{Message: head, Grouped: []*telegram.Message{second}})
+	h.Queues.Wait()
+	h.Dispatch(context.Background(), userMessage(t, 44, "plain"))
+	h.Queues.Wait()
+
+	hook.mu.Lock()
+	defer hook.mu.Unlock()
+	if len(hook.staged) != 2 {
+		t.Fatalf("want 2 staged inputs, got %+v", hook.staged)
+	}
+	album := hook.staged[0]
+	if album.Text != "is this right?" || !album.HasLoadedImagesOrAudio || album.Media == nil {
+		t.Fatalf("album request %+v", album)
+	}
+	c := album.Media.Compose
+	if c.Text != nil || c.ReplyTo != nil || len(c.Images) != 2 ||
+		c.Images[0].Path != filepath.Join(store, "-100", "42_p1") || c.Images[1].Path != filepath.Join(store, "-100", "43_p2") {
+		t.Fatalf("saved images %+v", c)
+	}
+	if imgs := album.Media.Images; len(imgs) != 2 || imgs[0].Data != "IMG:42_p1" || imgs[1].Data != "IMG:43_p2" {
+		t.Fatalf("inline images %+v", imgs)
+	}
+	if hook.staged[1].Media != nil {
+		t.Fatal("a text message carries no media")
+	}
+	if len(svc.requests("compose_user_text")) != 0 || len(svc.requests("submit")) != 0 {
+		t.Fatalf("staged input runs no turn: %v", svc.ops())
+	}
+}
+
+// A synthetic message with a staged command's images runs with them: the
+// saved files reach compose_user_text after its text, the inline copies the
+// submit.
+func TestSyntheticImagesReachTheTurn(t *testing.T) {
+	t.Parallel()
+	tg := newFakeTG(t)
+	svc := newFakeSvc(t, append(mediaCaps, engine.CapOrdinarySubmit))
+	svc.submit = func(sc svcConn) {
+		write(sc.conn, map[string]any{"reply": "submitted", "thread_id": thread, "input_id": 2, "queued_ahead": 0, "in_turn": true})
+		sc.conn.Close()
+	}
+	h, _ := newHandler(tg, svc, TopicInfo{ThreadID: thread, Kind: TopicOrdinary})
+	in := userMessage(t, 50, "Describe the screen.")
+	in.Synthetic = true
+	in.Images = []engine.InputImage{{MimeType: "image/png", Data: "IMG"}}
+	in.Attachments = engine.ComposeUserText{Images: []engine.ComposeImage{{Path: "/saved/screen.png", Delivery: engine.ImageDelivery{Type: "inline"}}}}
+	h.Dispatch(context.Background(), in)
+	tg.waitFor(t, "the submit", func() bool { return len(svc.requests("submit")) == 1 })
+
+	compose := svc.requests("compose_user_text")[0]
+	images, _ := compose["images"].([]any)
+	if compose["text"] != "Describe the screen." || len(images) != 1 || images[0].(map[string]any)["path"] != "/saved/screen.png" {
+		t.Fatalf("compose %v", compose)
+	}
+	sub := svc.requests("submit")[0]
+	inline, _ := sub["images"].([]any)
+	if len(inline) != 1 || inline[0].(map[string]any)["data"] != "IMG" || sub["delivery"] != "queue" || sub["authored_text"] != nil {
+		t.Fatalf("submit %v", sub)
+	}
+}

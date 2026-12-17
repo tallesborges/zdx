@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent_with_cancel};
 use crate::helper_capabilities::build_helper_capabilities;
+use crate::orchestration::updates::InputImage;
 
 /// Timeout for prompt-builder generation subagent (2 minutes).
 const PROMPT_BUILDER_TIMEOUT_SECS: u64 = 120;
@@ -35,12 +36,15 @@ fn build_prompt_builder_prompt(
 }
 
 /// Generates a polished, ready-to-use prompt from a short user `intent`.
+/// `images` sent with the intent reach the helper model inline; a model that
+/// cannot read images gets the engine's usual note instead.
 ///
 /// # Errors
 /// Returns an error when the intent is empty or the subagent fails / times
 /// out / is cancelled.
 pub async fn generate_prompt_builder(
     intent: &str,
+    images: Vec<InputImage>,
     model: Option<String>,
     root: &Path,
     cancel: Option<CancellationToken>,
@@ -78,6 +82,7 @@ pub async fn generate_prompt_builder(
         activity_parent_thread_id: parent_thread_id,
         thread_origin_kind: Some("helper:prompt_builder".to_string()),
         helper_prompt_parts: Some(parts),
+        images,
         ..Default::default()
     };
 

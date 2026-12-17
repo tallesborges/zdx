@@ -117,6 +117,11 @@ enum Commands {
         #[arg(long = "prompt-file", hide = true, conflicts_with = "prompt")]
         prompt_file: Option<PathBuf>,
 
+        /// Internal: images sent inline with the prompt, as a JSON list of
+        /// `{mime_type, data}` (base64), already prepared by the caller.
+        #[arg(long = "images-file", hide = true, value_name = "FILE")]
+        images_file: Option<PathBuf>,
+
         /// Comma-separated list of event types to emit
         #[arg(long, value_name = "EVENTS")]
         filter: Option<String>,
@@ -1641,6 +1646,7 @@ enum DeliveryArg {
 struct ExecCommandInput {
     prompt: Option<String>,
     prompt_file: Option<PathBuf>,
+    images_file: Option<PathBuf>,
     filter: Option<String>,
     stream: bool,
     effective_system_prompt_file: Option<PathBuf>,
@@ -1707,6 +1713,15 @@ async fn run_exec_command(context: &DispatchContext<'_>, input: ExecCommandInput
     let root_path = resolve_root(context.root, context.worktree_id)?;
     let root_string = root_path.to_string_lossy().to_string();
     let prompt = resolve_exec_prompt(input.prompt, input.prompt_file.as_deref())?;
+    let images: Vec<zdx_engine::orchestration::updates::InputImage> = input
+        .images_file
+        .as_deref()
+        .map(|path| read_exec_input_file(path, "images file"))
+        .transpose()?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .context("parse --images-file")?
+        .unwrap_or_default();
     let helper_prompt_parts = input
         .helper_prompt_parts
         .as_deref()
@@ -1727,6 +1742,7 @@ async fn run_exec_command(context: &DispatchContext<'_>, input: ExecCommandInput
         root: &root_string,
         thread_opts: &thread_opts,
         prompt: &prompt,
+        images: &images,
         config: context.config,
         model_override: input.model.as_deref(),
         effective_prompt_override: effective_prompt.as_ref(),
@@ -1800,6 +1816,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
         Commands::Exec {
             prompt,
             prompt_file,
+            images_file,
             filter,
             stream,
             no_system_prompt,
@@ -1826,6 +1843,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
                 ExecCommandInput {
                     prompt,
                     prompt_file,
+                    images_file,
                     filter,
                     stream,
                     effective_system_prompt_file,

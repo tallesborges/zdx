@@ -724,6 +724,7 @@ fn build_exec_options(
         steer_file: None,
         env: ctx.env.clone(),
         helper_prompt_parts: None,
+        images: Vec::new(),
     }
 }
 

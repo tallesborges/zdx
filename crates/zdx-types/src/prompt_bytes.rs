@@ -194,14 +194,39 @@ pub fn measure(assembly: &PromptAssembly<'_>) -> PromptBytes {
                 }
                 _ => bytes.messages = bytes.messages.saturating_add(len(text)),
             },
-            MessageContent::Blocks(blocks) => {
-                for block in blocks {
-                    add_block(&mut bytes, block, replays);
+            MessageContent::Blocks(blocks) => match helper {
+                // A helper prompt sent with images: its text blocks are the
+                // filled template.
+                Some(parts)
+                    if message.role == "user" && parts.helper_total() == text_len(blocks) =>
+                {
+                    add_helper(&mut bytes, parts);
+                    for block in blocks {
+                        if !matches!(block, ChatContentBlock::Text { .. }) {
+                            add_block(&mut bytes, block, replays);
+                        }
+                    }
                 }
-            }
+                _ => {
+                    for block in blocks {
+                        add_block(&mut bytes, block, replays);
+                    }
+                }
+            },
         }
     }
     bytes
+}
+
+/// Bytes of the text blocks of a message.
+fn text_len(blocks: &[ChatContentBlock]) -> u64 {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ChatContentBlock::Text { text, .. } => len(text),
+            _ => 0,
+        })
+        .fold(0, u64::saturating_add)
 }
 
 fn add_helper(bytes: &mut PromptBytes, parts: PromptBytes) {
@@ -452,6 +477,32 @@ mod tests {
         });
         assert_eq!(measured.messages, 0);
         assert_eq!(measured.helper_parts(), parts);
+
+        // Sent with an image, the text block is still the assembled prompt;
+        // the image is counted.
+        let with_image = vec![ChatMessage {
+            role: "user".to_string(),
+            phase: None,
+            context: None,
+            context_key: None,
+            content: MessageContent::Blocks(vec![
+                ChatContentBlock::text(prompt.clone()),
+                ChatContentBlock::Image {
+                    mime_type: "image/png".to_string(),
+                    data: "A".repeat(100),
+                },
+            ]),
+        }];
+        let measured = measure(&PromptAssembly {
+            system_prompt: None,
+            tools_json_bytes: 0,
+            messages: &with_image,
+            helper: Some((0, parts)),
+        });
+        assert_eq!(
+            (measured.messages, measured.images, measured.helper_parts()),
+            (0, 1, parts)
+        );
 
         // A message that is not the assembled prompt stays a plain message.
         let other = vec![ChatMessage::user(format!("{prompt}!"))];

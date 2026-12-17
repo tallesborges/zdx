@@ -14,7 +14,8 @@ use zdx_engine::config::Config;
 use zdx_engine::core::agent::{AgentOptions, ToolConfig};
 use zdx_engine::core::events::{AgentEvent, TurnStatus};
 use zdx_engine::core::thread_persistence::{self, Thread, ThreadEvent};
-use zdx_engine::providers::ChatMessage;
+use zdx_engine::orchestration::updates::InputImage;
+use zdx_engine::providers::{ChatContentBlock, ChatMessage, MessageContent};
 
 /// The exec layer, plus the worker layer on an orchestrator worker's run.
 pub(crate) fn exec_instruction_layers(worker: bool) -> Vec<&'static str> {
@@ -129,8 +130,12 @@ fn log_effective_context(effective: &zdx_engine::core::context::EffectivePrompt)
 }
 
 /// This is a backward-compatible wrapper that uses the agent internally.
+///
+/// `images` go inline with the prompt to this turn only; the thread records
+/// the text, as a chat turn does.
 pub async fn run_exec(
     prompt: &str,
+    images: &[InputImage],
     config: &Config,
     mut thread: Option<Thread>,
     options: &ExecOptions,
@@ -202,7 +207,7 @@ pub async fn run_exec(
         Some(attach) => (Some(attach.block), Some(attach.key)),
         None => (None, None),
     };
-    messages.push(ChatMessage::user(prompt).with_runtime_context(block.clone(), key.clone()));
+    messages.push(user_message(prompt, images).with_runtime_context(block.clone(), key.clone()));
 
     // Log user message to thread (ensures meta is written for new threads)
     if let Some(ref mut s) = thread {
@@ -266,6 +271,21 @@ pub async fn run_exec(
     emit_final_turn_finished(&final_text, &options.event_filter);
 
     Ok(final_text)
+}
+
+/// The run's user message: the prompt, then each image as an image block.
+fn user_message(prompt: &str, images: &[InputImage]) -> ChatMessage {
+    let mut message = ChatMessage::user(prompt);
+    if !images.is_empty() {
+        let mut blocks = Vec::with_capacity(1 + images.len());
+        blocks.push(ChatContentBlock::text(prompt));
+        blocks.extend(images.iter().map(|image| ChatContentBlock::Image {
+            mime_type: image.mime_type.clone(),
+            data: image.data.clone(),
+        }));
+        message.content = MessageContent::Blocks(blocks);
+    }
+    message
 }
 
 /// Writes the closing steer marker on drop, so a worker's manager knows the

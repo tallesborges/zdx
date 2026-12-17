@@ -79,6 +79,9 @@ pub struct ExecSubagentOptions {
     /// `--helper-prompt-parts` so the child records its request sizes per
     /// part. Sizes only.
     pub helper_prompt_parts: Option<zdx_types::PromptBytes>,
+    /// Images sent inline with the prompt, passed to the child in a temp
+    /// file (`--images-file`). Empty: none.
+    pub images: Vec<crate::orchestration::updates::InputImage>,
 }
 
 #[derive(Debug)]
@@ -202,6 +205,7 @@ impl SpawnedSubagent {
 struct PromptFiles {
     _prompt: TempPromptFile,
     _system_prompt: Option<TempPromptFile>,
+    _images: Option<TempPromptFile>,
 }
 
 /// Spawns a child `zdx exec` subagent with piped stdout/stderr.
@@ -229,7 +233,7 @@ pub async fn spawn_exec_subagent(
         .filter(|value| !value.is_empty())
         .map(write_effective_system_prompt_file)
         .transpose()?;
-    let args = build_exec_args(
+    let mut args = build_exec_args(
         root,
         prompt_file.as_path(),
         options,
@@ -237,6 +241,11 @@ pub async fn spawn_exec_subagent(
             .as_ref()
             .map(TempPromptFile::as_path),
     );
+    let images_file = write_images_file(&options.images)?;
+    if let Some(file) = &images_file {
+        args.push(OsString::from("--images-file"));
+        args.push(file.as_path().as_os_str().to_os_string());
+    }
 
     #[cfg(unix)]
     let child = {
@@ -271,6 +280,7 @@ pub async fn spawn_exec_subagent(
         prompt_files: PromptFiles {
             _prompt: prompt_file,
             _system_prompt: effective_system_prompt_file,
+            _images: images_file,
         },
     })
 }
@@ -798,6 +808,18 @@ fn write_effective_system_prompt_file(system_prompt: &str) -> Result<TempPromptF
     write_temp_text_file("zdx-effective-system-prompt", system_prompt)
 }
 
+/// The child's `--images-file`: the images as a JSON list, `None` without
+/// images.
+fn write_images_file(
+    images: &[crate::orchestration::updates::InputImage],
+) -> Result<Option<TempPromptFile>> {
+    if images.is_empty() {
+        return Ok(None);
+    }
+    let json = serde_json::to_string(images).context("encode subagent images")?;
+    write_temp_text_file("zdx-subagent-images", &json).map(Some)
+}
+
 fn write_temp_text_file(prefix: &str, contents: &str) -> Result<TempPromptFile> {
     let mut file = Builder::new()
         .prefix(prefix)
@@ -942,6 +964,7 @@ mod tests {
                 steer_file: None,
                 env: zdx_tools::ToolEnv::default(),
                 helper_prompt_parts: None,
+                images: Vec::new(),
             },
             Some(system_prompt_file),
         );

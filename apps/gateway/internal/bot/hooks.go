@@ -29,13 +29,30 @@ type CommandRequest struct {
 	// HasLoadedImagesOrAudio: intake loaded at least one image or audio file
 	// from the message or its album (intake.Result, not the raw message).
 	// The Rust bot reads no command from such a message; staged input it
-	// still takes.
+	// still takes, and a staged command in the caption of images starts with
+	// them (Media).
 	HasLoadedImagesOrAudio bool
+	// Media is set when the message or an album member carries an image
+	// (loaded or not): a staged command takes the message as a regular turn
+	// would, with its images. nil for other messages.
+	Media *StagedMedia
 	// Synthetic: a bot-made message (Incoming.Synthetic). It never starts
 	// or answers a staged command.
 	Synthetic bool
 	// BtwCommandID binds a bypassed question to the command that requested it.
 	BtwCommandID int64
+}
+
+// StagedMedia is what a message with images gives a staged command
+// (/handoff, /btw, /prompt_builder) besides its text: what a regular turn
+// of the message submits.
+type StagedMedia struct {
+	// Compose is the message's compose_user_text request without its text
+	// and reply context: the saved images, any other attachments, and the
+	// notices of those that did not load.
+	Compose engine.ComposeUserText
+	// Images are the inline images, in order (intake.Result.Images).
+	Images []engine.InputImage
 }
 
 // Synthetic messages. Rule: text the bot builds itself and dispatches as a
@@ -70,8 +87,8 @@ type StagingHook interface {
 	CommandHook
 	// StagedInput runs a message that is not a command as the input of a
 	// live staged command on its thread; true means it was consumed and
-	// runs no turn. transcript is the first voice transcript; synthetic
-	// marks a bot-made message.
+	// runs no turn. transcript is the first voice transcript; req.Media
+	// carries the message's images; synthetic marks a bot-made message.
 	StagedInput(ctx context.Context, req CommandRequest, transcript string, synthetic bool) bool
 	// HasLiveSession reports a live staged command on threadID. Its input
 	// is never steered into a running turn.
@@ -90,8 +107,9 @@ type CallbackHook interface {
 // first (the hook first in General, where /new opens a topic), then the
 // hook. It reports whether the message was consumed. With loaded images or
 // audio the bot's own commands do not run, as in the Rust bot; the hook
-// decides for its commands from CommandRequest.HasLoadedImagesOrAudio.
-func (h *Handler) command(ctx context.Context, in Incoming, info TopicInfo, text string, loaded bool, reply *int64) bool {
+// decides for its commands from CommandRequest.HasLoadedImagesOrAudio and
+// Media.
+func (h *Handler) command(ctx context.Context, in Incoming, info TopicInfo, text string, loaded bool, media *StagedMedia, reply *int64) bool {
 	m := in.Message
 	general := m.Chat.IsForumEnabled() && m.EffectiveThreadID() == nil
 	// /new in General opens a topic: the hook's.
@@ -102,14 +120,14 @@ func (h *Handler) command(ctx context.Context, in Incoming, info TopicInfo, text
 	if h.Commands == nil || len(text) == 0 || text[0] != '/' {
 		return false
 	}
-	return h.Commands.HandleCommand(ctx, h.commandRequest(in, info, text, loaded, reply))
+	return h.Commands.HandleCommand(ctx, h.commandRequest(in, info, text, loaded, media, reply))
 }
 
 // The session can end while a voice note is transcribed. A bypassed
 // question that staging declines must not fall through to a normal turn.
-func (h *Handler) staged(ctx context.Context, in Incoming, info TopicInfo, text, transcript string, loaded bool, reply *int64) bool {
+func (h *Handler) staged(ctx context.Context, in Incoming, info TopicInfo, text, transcript string, loaded bool, media *StagedMedia, reply *int64) bool {
 	s, ok := h.Commands.(StagingHook)
-	if ok && s.StagedInput(ctx, h.commandRequest(in, info, text, loaded, reply), transcript, in.Synthetic) {
+	if ok && s.StagedInput(ctx, h.commandRequest(in, info, text, loaded, media, reply), transcript, in.Synthetic) {
 		return true
 	}
 	if in.btw == nil {
@@ -119,11 +137,11 @@ func (h *Handler) staged(ctx context.Context, in Incoming, info TopicInfo, text,
 	return true
 }
 
-func (h *Handler) commandRequest(in Incoming, info TopicInfo, text string, loaded bool, reply *int64) CommandRequest {
+func (h *Handler) commandRequest(in Incoming, info TopicInfo, text string, loaded bool, media *StagedMedia, reply *int64) CommandRequest {
 	m := in.Message
 	req := CommandRequest{
 		Message: m, Text: text, Topic: info, Root: h.RootForChat(m.Chat.ID), ReplyTo: reply,
-		HasLoadedImagesOrAudio: loaded, Synthetic: in.Synthetic,
+		HasLoadedImagesOrAudio: loaded, Media: media, Synthetic: in.Synthetic,
 	}
 	if in.btw != nil {
 		req.BtwCommandID = in.btw.commandID

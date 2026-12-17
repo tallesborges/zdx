@@ -99,6 +99,12 @@ func newFlowTelegram(t *testing.T) *flowTelegram {
 		f.mu.Unlock()
 		switch method {
 		case "getFile":
+			// A file id starting with "img" is a photo (flowPNG); every
+			// other file is a voice note.
+			if id, _ := body["file_id"].(string); strings.HasPrefix(id, "img") {
+				fmt.Fprintf(w, `{"ok":true,"result":{"file_id":%q,"file_path":"photos/%s.png"}}`, id, id)
+				return
+			}
 			io.WriteString(w, `{"ok":true,"result":{"file_id":"note","file_path":"voice.oga"}}`)
 		case "voice.oga":
 			io.WriteString(w, "synthetic audio")
@@ -107,6 +113,10 @@ func newFlowTelegram(t *testing.T) *flowTelegram {
 		case "createForumTopic":
 			fmt.Fprintf(w, `{"ok":true,"result":{"message_thread_id":%v,"name":"x"}}`, topic)
 		default:
+			if strings.HasSuffix(method, ".png") && strings.Contains(r.URL.Path, "/photos/") {
+				w.Write(flowPNG)
+				return
+			}
 			io.WriteString(w, `{"ok":true,"result":true}`)
 		}
 	}))
@@ -215,7 +225,9 @@ const slowMark = "SLOW-SYNTHETIC"
 
 func (g *realGateway) releaseSlow() { g.slowOnce.Do(func() { close(g.slow) }) }
 
-func startRealGateway(t *testing.T, config string) *realGateway {
+// startRealGateway starts the service and the gateway; env is added to
+// the service's environment.
+func startRealGateway(t *testing.T, config string, env ...string) *realGateway {
 	t.Helper()
 	bin := sandbox.RustBinary(t)
 	home, err := os.MkdirTemp("", "zf")
@@ -271,6 +283,7 @@ func startRealGateway(t *testing.T, config string) *realGateway {
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR"), "HOME=" + home, "ZDX_HOME=" + home,
 		"ANTHROPIC_API_KEY=test-api-key", "ANTHROPIC_BASE_URL=" + provider.URL,
 		"HTTPS_PROXY=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "ALL_PROXY=http://127.0.0.1:9", "NO_PROXY=127.0.0.1,localhost"}
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

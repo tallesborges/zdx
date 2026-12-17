@@ -95,6 +95,9 @@ const (
 	CapReopenThread = "reopen_thread"
 	// CapSubscribeThread: subscribe.thread_id, one thread's events only.
 	CapSubscribeThread = "subscribe_thread"
+	// CapGenerateImages: generate.images, the images a handoff or a
+	// drafted prompt sends inline to its helper model.
+	CapGenerateImages = "generate_images"
 )
 
 // StatusReport is the body of a status reply.

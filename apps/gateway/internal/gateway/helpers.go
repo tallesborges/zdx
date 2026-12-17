@@ -41,12 +41,12 @@ func (s serviceHelpers) TLDR(ctx context.Context, chat int64, threadID string) (
 	return s.engine.Generate(ctx, engine.Generate{Kind: engine.GenerateTLDR, Root: s.root(chat), ThreadID: &threadID})
 }
 
-func (s serviceHelpers) Handoff(ctx context.Context, chat int64, threadID, goal string) (string, error) {
-	return s.engine.Generate(ctx, engine.Generate{Kind: engine.GenerateHandoff, Root: s.root(chat), ThreadID: &threadID, Goal: goal})
+func (s serviceHelpers) Handoff(ctx context.Context, chat int64, threadID, goal string, images []engine.InputImage) (string, error) {
+	return s.engine.Generate(ctx, engine.Generate{Kind: engine.GenerateHandoff, Root: s.root(chat), ThreadID: &threadID, Goal: goal, Images: images})
 }
 
-func (s serviceHelpers) PromptBuilder(ctx context.Context, chat int64, threadID, intent string) (string, error) {
-	return s.engine.Generate(ctx, engine.Generate{Kind: engine.GeneratePromptBuilder, Root: s.root(chat), ThreadID: optionalID(threadID), Text: intent})
+func (s serviceHelpers) PromptBuilder(ctx context.Context, chat int64, threadID, intent string, images []engine.InputImage) (string, error) {
+	return s.engine.Generate(ctx, engine.Generate{Kind: engine.GeneratePromptBuilder, Root: s.root(chat), ThreadID: optionalID(threadID), Text: intent, Images: images})
 }
 
 func (s serviceHelpers) StartModel(ctx context.Context, chat int64, source, profile string) (commands.StartModel, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
@@ -23,8 +24,12 @@ type Message struct {
 	// there is no text.
 	Transcript string
 	// HasMedia: the message carries images or audio. Commands are never
-	// read from such a message (Rust handlers), staged input still is.
+	// read from such a message (Rust handlers), except a staged command in
+	// the caption of images; staged input still is.
 	HasMedia bool
+	// Media is set when the message carries images: staged input reads it
+	// as a regular turn would (Text is then its caption).
+	Media *Media
 	// Synthetic: a bot-generated prompt (Mini App feedback, a dispatched
 	// seed). It never starts or completes a staged command.
 	Synthetic bool
@@ -37,6 +42,25 @@ type Message struct {
 
 // InGeneral reports a forum chat's General topic.
 func (m Message) InGeneral() bool { return m.IsForum && m.Topic == nil }
+
+// Media is what a message with images gives a staged command besides its
+// text: what a regular turn of the message submits.
+type Media struct {
+	// Compose is the message's compose_user_text request without its text
+	// and reply context: the saved images, any other attachments, and the
+	// notices of those that did not load.
+	Compose engine.ComposeUserText
+	// Images are the inline images the model sees, in order.
+	Images []engine.InputImage
+}
+
+// images is m's inline images, nil for no media.
+func (m *Media) images() []engine.InputImage {
+	if m == nil {
+		return nil
+	}
+	return m.Images
+}
 
 // Thread is Rust's view of the conversation (resolve_thread).
 type Thread struct {
@@ -126,6 +150,13 @@ type Synthetic struct {
 	MessageID int64
 	UserID    int64
 	Text      string
+	// Images go inline with Text to the turn's model, as a user's photo
+	// does (a staged command's images).
+	Images []engine.InputImage
+	// Attachments are saved files whose lines Rust adds to Text
+	// (compose_user_text), as for the user's own message. Its Text and
+	// ReplyTo are not read.
+	Attachments engine.ComposeUserText
 }
 
 // Generator runs the engine's one-shot generations. Each needs the Rust
@@ -137,11 +168,19 @@ type Generator interface {
 	// TLDR recaps a thread (core::tldr_generation::generate_tldr).
 	TLDR(ctx context.Context, chat int64, threadID string) (string, error)
 	// Handoff builds the seed of a /handoff topic from the thread and the
-	// user's goal (core::handoff_generation::generate_handoff).
-	Handoff(ctx context.Context, chat int64, threadID, goal string) (string, error)
-	// PromptBuilder drafts a prompt from a short intent
+	// user's goal (core::handoff_generation::generate_handoff). images go
+	// inline to the helper model (capability generate_images).
+	Handoff(ctx context.Context, chat int64, threadID, goal string, images []engine.InputImage) (string, error)
+	// PromptBuilder drafts a prompt from a short intent and its images
 	// (core::prompt_builder_generation::generate_prompt_builder).
-	PromptBuilder(ctx context.Context, chat int64, threadID, intent string) (string, error)
+	PromptBuilder(ctx context.Context, chat int64, threadID, intent string, images []engine.InputImage) (string, error)
+}
+
+// Composer is Rust's compose_user_text (*engine.Client): the user text a
+// turn records for one message. Staged input with images reads the message
+// through it, as a regular turn does.
+type Composer interface {
+	ComposeUserText(ctx context.Context, req engine.ComposeUserText) (string, error)
 }
 
 // StartModel is the model a seeded topic starts with when nothing is picked
@@ -468,4 +507,5 @@ type Statuses interface {
 var (
 	_ Telegram = (*telegram.Client)(nil)
 	_ Topics   = (*telegram.Client)(nil)
+	_ Composer = (*engine.Client)(nil)
 )

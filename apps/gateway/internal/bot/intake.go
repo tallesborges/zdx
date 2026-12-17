@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
 	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
@@ -39,6 +40,13 @@ type Incoming struct {
 	// Its answers quote the original across topics; its text titles the
 	// topic.
 	FromGeneral bool
+	// Images and Attachments come only with a synthetic message: the images
+	// of a staged command's input, reaching the turn it starts. Images are
+	// the submit's inline images; Attachments are the saved files
+	// compose_user_text adds to the text, as for the user's own message
+	// (its Text and ReplyTo are not read).
+	Images      []engine.InputImage
+	Attachments engine.ComposeUserText
 	// Keep the original /btw destination through transcription and download retries.
 	btw *btwInput
 }

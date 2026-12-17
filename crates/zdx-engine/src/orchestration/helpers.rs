@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::protocol::ErrorCode;
 use super::thread_ops::{coded, validate_thread_id};
+use super::updates::InputImage;
 use crate::config::Config;
 use crate::core::thread_persistence;
 use crate::core::topic_start::TopicStart;
@@ -30,19 +31,25 @@ pub enum Generate {
     /// A recap of a thread (`tldr_model`).
     Tldr { root: PathBuf, thread_id: String },
     /// A `/handoff` seed: source header, the user's goal, generated
-    /// background (`handoff_model`).
+    /// background (`handoff_model`). `images` go inline with the goal to
+    /// the helper model (capability `generate_images`).
     Handoff {
         root: PathBuf,
         thread_id: String,
         #[serde(default)]
         goal: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<InputImage>,
     },
-    /// A prompt drafted from a short intent (`prompt_builder_model`).
+    /// A prompt drafted from a short intent (`prompt_builder_model`), with
+    /// `images` inline as for a handoff.
     PromptBuilder {
         root: PathBuf,
         text: String,
         #[serde(default)]
         thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<InputImage>,
     },
 }
 
@@ -134,6 +141,7 @@ pub async fn generate(request: Generate) -> Result<String> {
             root,
             thread_id,
             goal,
+            images,
         } => {
             existing_thread(&thread_id)?;
             let config = load_config(&root)?;
@@ -141,6 +149,7 @@ pub async fn generate(request: Generate) -> Result<String> {
             crate::core::handoff_generation::generate_handoff(
                 &thread_id,
                 &goal,
+                images,
                 &config.handoff_model,
                 &run_root,
                 None,
@@ -151,6 +160,7 @@ pub async fn generate(request: Generate) -> Result<String> {
             root,
             text,
             thread_id,
+            images,
         } => {
             if text.trim().is_empty() {
                 return Err(coded(
@@ -165,6 +175,7 @@ pub async fn generate(request: Generate) -> Result<String> {
             let run_root = run_root(thread_id.as_deref(), &root)?;
             crate::core::prompt_builder_generation::generate_prompt_builder(
                 &text,
+                images,
                 Some(config.prompt_builder_model.clone()),
                 &run_root,
                 None,

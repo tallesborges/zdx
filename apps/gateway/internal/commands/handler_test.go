@@ -206,6 +206,8 @@ type fakeGen struct {
 	text string
 	err  error
 	got  []string
+	// images are the images of each Handoff and PromptBuilder call.
+	images [][]engine.InputImage
 }
 
 func (g *fakeGen) TLDR(_ context.Context, _ int64, thread string) (string, error) {
@@ -213,13 +215,15 @@ func (g *fakeGen) TLDR(_ context.Context, _ int64, thread string) (string, error
 	return g.text, g.err
 }
 
-func (g *fakeGen) Handoff(_ context.Context, _ int64, thread, goal string) (string, error) {
+func (g *fakeGen) Handoff(_ context.Context, _ int64, thread, goal string, images []engine.InputImage) (string, error) {
 	g.got = append(g.got, "handoff:"+thread+":"+goal)
+	g.images = append(g.images, images)
 	return g.text, g.err
 }
 
-func (g *fakeGen) PromptBuilder(_ context.Context, _ int64, thread, intent string) (string, error) {
+func (g *fakeGen) PromptBuilder(_ context.Context, _ int64, thread, intent string, images []engine.InputImage) (string, error) {
 	g.got = append(g.got, "prompt:"+thread+":"+intent)
+	g.images = append(g.images, images)
 	return g.text, g.err
 }
 

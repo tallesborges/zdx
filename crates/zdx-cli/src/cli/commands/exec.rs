@@ -20,6 +20,8 @@ pub struct ExecRunOptions<'a> {
     pub root: &'a str,
     pub thread_opts: &'a ThreadPersistenceOptions,
     pub prompt: &'a str,
+    /// Images sent inline with the prompt (`--images-file`).
+    pub images: &'a [zdx_engine::orchestration::updates::InputImage],
     pub config: &'a config::Config,
     pub model_override: Option<&'a str>,
     /// Prebuilt prompt (system prompt plus runtime-context snapshot). Ignored
@@ -204,7 +206,8 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
     };
 
     // Use streaming variant - response is printed incrementally, final newline added at end
-    let result = modes::exec::run_exec(options.prompt, &config, thread, &exec_opts).await;
+    let result =
+        modes::exec::run_exec(options.prompt, options.images, &config, thread, &exec_opts).await;
 
     // A foreground command that outran its bound was moved to the background
     // rather than killed; this process owns its lease, so it must wait for the

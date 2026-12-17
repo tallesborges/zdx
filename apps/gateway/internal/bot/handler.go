@@ -240,15 +240,7 @@ func (in Incoming) hasMedia() bool {
 // must not run without them: it would drop the image or the transcript
 // without telling anyone. The checks mirror the ones in intake.Collect.
 func (in Incoming) mediaCapabilities() []string {
-	var images, audio bool
-	for _, m := range in.members() {
-		mime := ""
-		if d := m.Document; d != nil && d.MimeType != nil && m.Animation == nil {
-			mime = *d.MimeType
-		}
-		images = images || len(m.Photo) > 0 || strings.HasPrefix(mime, "image/")
-		audio = audio || m.Voice != nil || m.Audio != nil || strings.HasPrefix(mime, "audio/")
-	}
+	images, audio := in.mediaKinds()
 	var caps []string
 	if images {
 		caps = append(caps, engine.CapPrepareImage)
@@ -257,6 +249,27 @@ func (in Incoming) mediaCapabilities() []string {
 		caps = append(caps, engine.CapTranscribeAudio)
 	}
 	return caps
+}
+
+// hasImages: the message or an album member carries a photo or an image
+// file intake loads as an image.
+func (in Incoming) hasImages() bool {
+	images, _ := in.mediaKinds()
+	return images
+}
+
+// mediaKinds reports images and audio across the message and its album,
+// as intake.Collect reads them.
+func (in Incoming) mediaKinds() (images, audio bool) {
+	for _, m := range in.members() {
+		mime := ""
+		if d := m.Document; d != nil && d.MimeType != nil && m.Animation == nil {
+			mime = *d.MimeType
+		}
+		images = images || len(m.Photo) > 0 || strings.HasPrefix(mime, "image/")
+		audio = audio || m.Voice != nil || m.Audio != nil || strings.HasPrefix(mime, "audio/")
+	}
+	return images, audio
 }
 
 // ownsCommand: text is a command this handler or its hook answers in
@@ -415,7 +428,7 @@ func (h *Handler) intake(ctx context.Context, in Incoming) {
 			h.log().Debug("ignoring empty message", "chat_id", chat)
 			return
 		}
-		if text := strings.TrimSpace(*plain); h.command(ctx, in, info, text, false, reply) || h.staged(ctx, in, info, text, "", false, reply) {
+		if text := strings.TrimSpace(*plain); h.command(ctx, in, info, text, false, nil, reply) || h.staged(ctx, in, info, text, "", false, nil, reply) {
 			return
 		}
 	}
@@ -466,17 +479,24 @@ func (h *Handler) intake(ctx context.Context, in Incoming) {
 			return
 		}
 		// A command in a caption still runs, as in the Rust bot; a voice
-		// transcript can answer a staged command.
+		// transcript can answer a staged command, and so can images, with
+		// the message read as a regular turn would read it.
 		if !mirror {
 			caption := ""
 			if res.Compose.Text != nil {
 				caption = *res.Compose.Text
 			}
 			loaded := len(res.Compose.Images) > 0 || len(res.Compose.Audios) > 0
-			if caption != "" && h.command(ctx, in, info, caption, loaded, reply) {
+			var media *StagedMedia
+			if in.hasImages() {
+				c := res.Compose
+				c.Text, c.ReplyTo = nil, nil
+				media = &StagedMedia{Compose: c, Images: res.Images}
+			}
+			if caption != "" && h.command(ctx, in, info, caption, loaded, media, reply) {
 				return
 			}
-			if h.staged(ctx, in, info, caption, firstTranscript(res), loaded, reply) {
+			if h.staged(ctx, in, info, caption, firstTranscript(res), loaded, media, reply) {
 				return
 			}
 		}
@@ -486,7 +506,10 @@ func (h *Handler) intake(ctx context.Context, in Incoming) {
 			return
 		}
 		trimmed := strings.TrimSpace(*plain)
+		// A synthetic message may carry a staged command's images.
+		res.Compose = in.Attachments
 		res.Compose.Text = &trimmed
+		res.Images = in.Images
 	}
 	res.Compose.ReplyTo = repliedTo(m)
 	var text string

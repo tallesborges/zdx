@@ -326,6 +326,7 @@ fn job_exec_options<'a>(
         root,
         thread_opts,
         prompt: &input.prompt,
+        images: &[],
         config: &prepared.config,
         model_override: Some(prepared.settings.model.spec.as_str()),
         effective_prompt_override: Some(&prepared.effective_prompt),

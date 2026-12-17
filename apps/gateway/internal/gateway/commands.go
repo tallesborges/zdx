@@ -33,6 +33,7 @@ func commandHook(d Deps, settings Settings, intake *bot.Handler, blocks *bot.Top
 		Workers:   workerCanceller{d.Engine},
 		Seeds:     helpers,
 		Generator: helpers,
+		Composer:  d.Engine,
 		Commands:  helpers,
 		Models:    helpers,
 		Defaults:  helpers,

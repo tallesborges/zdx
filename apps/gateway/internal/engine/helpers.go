@@ -39,13 +39,16 @@ const (
 )
 
 // Generate asks Rust for helper text (capability generate). Root is the
-// chat's root; ThreadID is required for tldr and handoff.
+// chat's root; ThreadID is required for tldr and handoff. Images go inline
+// to the helper model of a handoff or a drafted prompt (capability
+// generate_images).
 type Generate struct {
-	Kind     string  `json:"kind"`
-	Root     string  `json:"root"`
-	Text     string  `json:"text,omitempty"`
-	ThreadID *string `json:"thread_id,omitempty"`
-	Goal     string  `json:"goal,omitempty"`
+	Kind     string       `json:"kind"`
+	Root     string       `json:"root"`
+	Text     string       `json:"text,omitempty"`
+	ThreadID *string      `json:"thread_id,omitempty"`
+	Goal     string       `json:"goal,omitempty"`
+	Images   []InputImage `json:"images,omitempty"`
 }
 
 func (Generate) op() string { return "generate" }
@@ -53,8 +56,13 @@ func (Generate) op() string { return "generate" }
 // Generate runs one generation and returns its text. A helper failure
 // (timeout, model error) is a *ServiceError without a code. The service
 // finishes a generation whose client went away and drops the answer.
+// Images need generate_images: an older service would drop them.
 func (c *Client) Generate(ctx context.Context, g Generate) (string, error) {
-	if err := c.Require(ctx, CapGenerate); err != nil {
+	caps := []string{CapGenerate}
+	if len(g.Images) > 0 {
+		caps = append(caps, CapGenerateImages)
+	}
+	if err := c.RequireAll(ctx, caps...); err != nil {
 		return "", err
 	}
 	reply, err := c.CallWithin(ctx, g, HelperTimeout)
