@@ -315,7 +315,7 @@ models = ["grok-4.6"]
 enabled = true
 # api_key = "..."  # Overrides MISTRAL_API_KEY env var
 # base_url = "https://api.mistral.ai/v1"
-models = ["voxtral-mini-latest"]
+models = ["mistral-5-flash", "mistral-5-nano"]
 
 # Worker settings (read when the engine starts). Workers run as a child
 # `zdx exec` in the worker's root.

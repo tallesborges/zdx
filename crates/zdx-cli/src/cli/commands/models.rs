@@ -304,7 +304,7 @@ impl UpdateState {
 }
 
 #[allow(clippy::too_many_lines)]
-fn provider_specs(config: &config::Config) -> [ProviderSpec<'_>; 23] {
+fn provider_specs(config: &config::Config) -> [ProviderSpec<'_>; 24] {
     [
         ProviderSpec {
             provider_id: "anthropic",
@@ -389,6 +389,12 @@ fn provider_specs(config: &config::Config) -> [ProviderSpec<'_>; 23] {
             api_id: "opencode-go",
             prefix: Some("opencode-go"),
             provider_cfg: &config.providers.opencode_go,
+        },
+        ProviderSpec {
+            provider_id: "mistral",
+            api_id: "mistral",
+            prefix: Some("mistral"),
+            provider_cfg: &config.providers.mistral,
         },
         ProviderSpec {
             provider_id: "minimax",
@@ -945,6 +951,7 @@ fn lookup_openrouter_model(
         "stepfun" => "stepfun",
         "moonshot" => "moonshotai",
         "zai" => "z-ai",
+        "mistral" => "mistralai",
         other => other,
     };
 
@@ -1413,6 +1420,7 @@ mod tests {
             ("xiaomi-plan", "xiaomi"),
             ("alibaba", "alibaba"),
             ("qwen-code", "alibaba-coding-plan"),
+            ("mistral", "mistral"),
         ] {
             assert!(
                 specs.iter().any(|s| {

@@ -1067,6 +1067,40 @@ output_limit = 384000
 api = "openai-completions"
 
 [[model]]
+id = "mistral:mistral-5-flash"
+provider = "mistral"
+display_name = "Mistral 5 Flash"
+context_limit = 1048576
+
+[model.pricing]
+input = 0.21
+output = 0.6
+cache_read = 0.025
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 262144
+
+[[model]]
+id = "mistral:mistral-5-nano"
+provider = "mistral"
+display_name = "Mistral 5 Nano"
+context_limit = 1048576
+
+[model.pricing]
+input = 0.105
+output = 0.3
+cache_read = 0.0125
+cache_write = 0.0
+
+[model.capabilities]
+reasoning = true
+input_images = true
+output_limit = 262144
+
+[[model]]
 id = "minimax:MiniMax-M4"
 provider = "minimax"
 display_name = "MiniMax-M4"

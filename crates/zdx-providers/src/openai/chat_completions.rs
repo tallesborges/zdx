@@ -38,10 +38,22 @@ pub struct OpenAIChatCompletionsConfig {
     pub thinking: Option<ThinkingConfig>,
 }
 
+/// How replayed reasoning is written into an assistant message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningReplayWire {
+    /// A `reasoning_content` string next to `content` (`DeepSeek`, Kimi, `MiMo`, ...).
+    #[default]
+    ReasoningContent,
+    /// A `thinking` chunk first in a `content` array (Mistral). Mistral
+    /// rejects unknown message fields, so `reasoning_content` is never sent.
+    ThinkingChunk,
+}
+
 /// OpenAI-compatible chat completions client.
 pub struct OpenAIChatCompletionsClient {
     config: OpenAIChatCompletionsConfig,
     extra_body: HashMap<String, Value>,
+    reasoning_wire: ReasoningReplayWire,
     http: reqwest::Client,
 }
 
@@ -62,13 +74,35 @@ impl OpenAIChatCompletionsClient {
         Self {
             config,
             extra_body,
+            reasoning_wire: ReasoningReplayWire::default(),
             http: crate::shared::streaming_http_client(),
         }
+    }
+
+    /// Sets how replayed reasoning is written into assistant messages.
+    #[must_use]
+    pub fn with_reasoning_wire(mut self, wire: ReasoningReplayWire) -> Self {
+        self.reasoning_wire = wire;
+        self
     }
 
     #[cfg(test)]
     pub(crate) fn replays_historical_tool_turns(&self) -> bool {
         self.config.replay_historical_tool_turns
+    }
+
+    /// The request body this client sends for `messages` (no tools, no system).
+    #[cfg(test)]
+    pub(crate) fn request_json_for_test(&self, messages: &[ChatMessage]) -> Value {
+        serde_json::to_value(ChatCompletionRequest::build(
+            &self.config,
+            &self.extra_body,
+            self.reasoning_wire,
+            messages,
+            &[],
+            None,
+        ))
+        .expect("chat completions request should serialize")
     }
 
     ///
@@ -106,8 +140,14 @@ impl OpenAIChatCompletionsClient {
         tools: &[ToolDefinition],
         system: Option<&str>,
     ) -> Result<ProviderStream> {
-        let request =
-            ChatCompletionRequest::new(&self.config, &self.extra_body, messages, tools, system);
+        let request = ChatCompletionRequest::build(
+            &self.config,
+            &self.extra_body,
+            self.reasoning_wire,
+            messages,
+            tools,
+            system,
+        );
         let trace =
             DebugTrace::from_env(&self.config.model, self.config.prompt_cache_key.as_deref());
 
@@ -252,6 +292,8 @@ enum ChatContentPart {
     Text { text: String },
     /// Image URL content part (supports both URLs and base64 data URLs)
     ImageUrl { image_url: ImageUrlData },
+    /// Mistral thinking chunk; `thinking` holds `Text` parts.
+    Thinking { thinking: Vec<ChatContentPart> },
 }
 
 /// Image URL data structure.
@@ -307,9 +349,28 @@ impl From<&ToolDefinition> for ChatToolDefinition {
 }
 
 impl ChatCompletionRequest {
+    #[cfg(test)]
     fn new(
         config: &OpenAIChatCompletionsConfig,
         extra_body: &HashMap<String, Value>,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        system: Option<&str>,
+    ) -> Self {
+        Self::build(
+            config,
+            extra_body,
+            ReasoningReplayWire::default(),
+            messages,
+            tools,
+            system,
+        )
+    }
+
+    fn build(
+        config: &OpenAIChatCompletionsConfig,
+        extra_body: &HashMap<String, Value>,
+        reasoning_wire: ReasoningReplayWire,
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: Option<&str>,
@@ -327,7 +388,13 @@ impl ChatCompletionRequest {
                 || historical_tool_turns
                     .as_ref()
                     .is_some_and(|turns| turns[index]);
-            append_chat_message(config, msg, &mut out_messages, replay_reasoning);
+            append_chat_message(
+                config,
+                reasoning_wire,
+                msg,
+                &mut out_messages,
+                replay_reasoning,
+            );
         }
 
         Self {
@@ -410,6 +477,7 @@ fn push_system_message(system: Option<&str>, out_messages: &mut Vec<ChatCompleti
 
 fn append_chat_message(
     config: &OpenAIChatCompletionsConfig,
+    reasoning_wire: ReasoningReplayWire,
     msg: &ChatMessage,
     out_messages: &mut Vec<ChatCompletionMessage>,
     replay_reasoning: bool,
@@ -428,9 +496,12 @@ fn append_chat_message(
             ));
         }
         ("assistant", MessageContent::Blocks(blocks)) => {
-            if let Some(message) =
-                assistant_blocks_message(blocks, config.include_reasoning_content, replay_reasoning)
-            {
+            if let Some(message) = assistant_blocks_message(
+                blocks,
+                config.include_reasoning_content,
+                replay_reasoning,
+                reasoning_wire,
+            ) {
                 out_messages.push(message);
             }
         }
@@ -455,6 +526,7 @@ fn assistant_blocks_message(
     blocks: &[ChatContentBlock],
     include_reasoning_content: bool,
     replay_reasoning: bool,
+    reasoning_wire: ReasoningReplayWire,
 ) -> Option<ChatCompletionMessage> {
     let mut text = String::new();
     let mut reasoning_content = String::new();
@@ -494,6 +566,15 @@ fn assistant_blocks_message(
 
     let has_tool_calls = !tool_calls.is_empty();
 
+    if reasoning_wire == ReasoningReplayWire::ThinkingChunk {
+        return Some(ChatCompletionMessage {
+            role: "assistant".to_string(),
+            content: thinking_chunk_content(reasoning_content, text),
+            reasoning_content: None,
+            tool_calls: has_tool_calls.then_some(tool_calls),
+            tool_call_id: None,
+        });
+    }
     // DeepSeek, Moonshot/Kimi, and MiMo require `reasoning_content` to be present
     // on assistant tool-call messages when thinking is enabled — otherwise they
     // reject the next turn with HTTP 400. MiMo additionally receives the full
@@ -518,6 +599,21 @@ fn assistant_blocks_message(
         tool_calls: has_tool_calls.then_some(tool_calls),
         tool_call_id: None,
     })
+}
+
+/// Assistant `content` for the thinking-chunk wire: a plain string without
+/// reasoning (the shape earlier turns keep), otherwise `[thinking, text]`.
+fn thinking_chunk_content(reasoning: String, text: String) -> Option<ChatMessageContent> {
+    if reasoning.is_empty() {
+        return (!text.is_empty()).then_some(ChatMessageContent::Text(text));
+    }
+    let mut parts = vec![ChatContentPart::Thinking {
+        thinking: vec![ChatContentPart::Text { text: reasoning }],
+    }];
+    if !text.is_empty() {
+        parts.push(ChatContentPart::Text { text });
+    }
+    Some(ChatMessageContent::Parts(parts))
 }
 
 fn user_blocks_messages(blocks: &[ChatContentBlock]) -> Vec<ChatCompletionMessage> {
@@ -584,7 +680,7 @@ fn collapse_user_content_parts(content_parts: Vec<ChatContentPart>) -> ChatMessa
 
     let mut text_parts = content_parts.iter().filter_map(|part| match part {
         ChatContentPart::Text { text } => Some(text.as_str()),
-        ChatContentPart::ImageUrl { .. } => None,
+        ChatContentPart::ImageUrl { .. } | ChatContentPart::Thinking { .. } => None,
     });
     let Some(first) = text_parts.next() else {
         return ChatMessageContent::Parts(content_parts);
@@ -896,29 +992,55 @@ impl<S> ChatCompletionsSseParser<S> {
         }
     }
 
-    fn process_delta_content(&mut self, delta: &Value) {
-        if let Some(text) = delta
-            .get("content")
-            .and_then(|v| v.as_str())
-            .filter(|text| !text.is_empty())
-        {
-            if self.text_index.is_none() {
-                let index = self.next_index;
-                self.next_index += 1;
-                self.text_index = Some(index);
-                self.pending.push_back(StreamEvent::ContentBlockStart {
-                    index,
-                    block_type: ContentBlockType::Text,
-                    id: None,
-                    name: None,
-                    data: None,
-                    id_origin: None,
-                });
-            }
-            self.pending.push_back(StreamEvent::TextDelta {
-                index: self.text_index.unwrap_or(0),
-                text: text.to_string(),
+    fn emit_text_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let index = if let Some(index) = self.text_index {
+            index
+        } else {
+            let index = self.next_index;
+            self.next_index += 1;
+            self.text_index = Some(index);
+            self.pending.push_back(StreamEvent::ContentBlockStart {
+                index,
+                block_type: ContentBlockType::Text,
+                id: None,
+                name: None,
+                data: None,
+                id_origin: None,
             });
+            index
+        };
+        self.pending.push_back(StreamEvent::TextDelta {
+            index,
+            text: text.to_string(),
+        });
+    }
+
+    fn process_delta_content(&mut self, delta: &Value) {
+        match delta.get("content") {
+            Some(Value::String(text)) => self.emit_text_delta(text),
+            // Mistral streams reasoning as a chunk list: `thinking` chunks,
+            // then one list with the closing `thinking` and the first `text`
+            // chunk, then plain strings.
+            Some(Value::Array(chunks)) => {
+                for chunk in chunks {
+                    match chunk.get("type").and_then(Value::as_str) {
+                        Some("thinking") => {
+                            let thinking = thinking_chunk_text(chunk);
+                            self.emit_reasoning_delta(&thinking);
+                        }
+                        Some("text") => {
+                            if let Some(text) = chunk.get("text").and_then(Value::as_str) {
+                                self.emit_text_delta(text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
 
         // Handle tool calls
@@ -1017,6 +1139,20 @@ where
                 Poll::Pending => return Poll::Pending,
             }
         }
+    }
+}
+
+/// Text of a Mistral `thinking` chunk, whose `thinking` field is a list of
+/// text chunks (other chunk kinds, such as tool references, carry no text).
+fn thinking_chunk_text(chunk: &Value) -> String {
+    match chunk.get("thinking") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str).unwrap_or("text") == "text")
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => String::new(),
     }
 }
 
@@ -1847,6 +1983,39 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn mistral_thinking_chunks_stream_as_reasoning_then_text() {
+        let sse = r#"data: {"choices":[{"delta":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"Let me "}]}]}}]}
+
+data: {"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"think."}]},{"type":"text","text":"The "}]}}]}
+
+data: {"choices":[{"delta":{"content":"answer."}}]}
+
+data: {"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}
+
+data: [DONE]
+"#;
+
+        let events = parse_sse(sse, "mistral-5-flash").await;
+        assert_eq!(
+            extract_block_starts(&events),
+            vec![
+                (0, ContentBlockType::Reasoning),
+                (1, ContentBlockType::Text)
+            ]
+        );
+        assert_eq!(extract_reasoning_deltas(&events).concat(), "Let me think.");
+        let text: String = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "The answer.");
+        assert_eq!(extract_block_completions(&events), vec![0, 1]);
     }
 
     #[tokio::test]

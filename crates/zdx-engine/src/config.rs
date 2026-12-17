@@ -2749,7 +2749,7 @@ fn default_google_antigravity_provider() -> ProviderConfig {
 fn default_mistral_provider() -> ProviderConfig {
     ProviderConfig {
         enabled: Some(true),
-        models: vec!["voxtral-mini-latest".to_string()],
+        models: vec!["mistral-5-flash".to_string(), "mistral-5-nano".to_string()],
         ..Default::default()
     }
 }

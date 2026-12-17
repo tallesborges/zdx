@@ -414,6 +414,35 @@ context_limit = 872000
 id = "gpt-5.6-terra"
 context_limit = 872000
 
+# Mistral 5 Flash and Nano previews (released 2026-12-17): not yet in models.dev.
+# OpenRouter lists them at half these rates; pin Mistral's own preview prices.
+# Both take text and image input and always reason (effort low/high/max).
+# Context 1M (vLLM max-model-len 1048576), max output 256K.
+# https://mistral.ai/news/mistral-5, https://docs.mistral.ai/models/mistral-5-flash,
+# https://docs.mistral.ai/models/mistral-5-nano,
+# https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview — verified 2026-12-17
+[[override]]
+id = "mistral:mistral-5-flash"
+input = 0.21
+output = 0.6
+cache_read = 0.025
+cache_write = 0.0
+context_limit = 1048576
+output_limit = 262144
+reasoning = true
+input_images = true
+
+[[override]]
+id = "mistral:mistral-5-nano"
+input = 0.105
+output = 0.3
+cache_read = 0.0125
+cache_write = 0.0
+context_limit = 1048576
+output_limit = 262144
+reasoning = true
+input_images = true
+
 # Audio input for `ask_media` (`input_audio`, optional `audio_formats`).
 # These fields are read at call time from this file and then
 # `$ZDX_HOME/model_overrides.toml`; `zdx models update` never writes them to
