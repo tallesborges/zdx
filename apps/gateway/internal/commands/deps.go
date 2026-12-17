@@ -424,15 +424,19 @@ type StatusWorker struct {
 }
 
 // ThreadStatus is Rust's status projection of a thread (/status, the
-// pinned header). Model sources are default, orchestrator or topic.
+// pinned header). Model sources are default, orchestrator, subagent (a
+// specialist worker's), or topic.
 type ThreadStatus struct {
 	// ConfigError: the card shows only this (the chat's config or the
 	// thread root's modes do not load).
 	ConfigError string
 	// Orchestrator: an orchestrator thread; Workers is its worker list.
 	Orchestrator bool
-	// Refused is why the stored selection does not resolve here.
+	// Refused is why the stored selection does not resolve here, and
+	// RefusedSource the layer that does not (topic, orchestrator, or
+	// subagent).
 	Refused        string
+	RefusedSource  string
 	Model          string
 	ModelSource    string
 	Mode           string

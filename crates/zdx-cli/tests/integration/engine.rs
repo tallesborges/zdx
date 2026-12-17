@@ -1515,3 +1515,580 @@ async fn test_helper_ops_generate_seed_and_topic_start() {
     assert_eq!(set["reply"], "chat_model", "{set}");
     service.kill().await.ok();
 }
+
+/// The text of a request's last message: its text blocks joined.
+fn last_message_text(body: &serde_json::Value) -> String {
+    let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
+    match last {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The output of tool call `id` when the request's last message answers it.
+fn last_tool_result(body: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
+    let blocks = body["messages"].as_array()?.last()?["content"].as_array()?;
+    let block = blocks
+        .iter()
+        .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == id)?;
+    let text = match &block["content"] {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<String>(),
+        _ => return None,
+    };
+    serde_json::from_str(&text).ok()
+}
+
+/// The id of the worker whose `[worker update]` in `text` holds `marker`.
+fn updated_worker(text: &str, marker: &str) -> Option<String> {
+    text.split("[worker update] Worker thread `")
+        .skip(1)
+        .find(|update| update.contains(marker))
+        .and_then(|update| update.split('`').next())
+        .map(str::to_string)
+}
+
+fn tool_names(body: &serde_json::Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap_or_default().to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs `zdx engine send --wait` on the orchestrator thread until it settles.
+fn send_and_settle(zdx_home: &TempDir, root: &TempDir, thread: &str, text: &str, create: bool) {
+    let mut cmd = crate::fixtures::zdx_cmd();
+    cmd.env("ZDX_HOME", zdx_home.path())
+        .args(["--root", root.path().to_str().unwrap()])
+        .args(["engine", "send", "--thread", thread, "-p", text, "--wait"]);
+    if create {
+        cmd.args(["--model", MOCK_MODEL]);
+    }
+    let output = cmd
+        .timeout(Duration::from_mins(3))
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+    assert!(
+        stdout.lines().last().unwrap().contains("\"settled\""),
+        "{stdout}"
+    );
+}
+
+/// What the mock provider of the specialist-worker test has seen: every
+/// request, the HTML worker it was told about, and whether it asked for the
+/// revision yet.
+#[derive(Default)]
+struct Seen {
+    bodies: Vec<serde_json::Value>,
+    html_worker: Option<String>,
+    revised: bool,
+}
+
+/// Specialist workers through the engine service, end to end: the
+/// orchestrator sees every subagent it can start, and its `Create_Thread`
+/// starts the HTML specialist (its root's model), Oracle (on the explicit
+/// model, not its own), and a general worker, and refuses an unknown
+/// profile. Each worker's model request carries its role, tools, and model.
+/// A follow-up, and another after the service restarts (the worker is
+/// re-attached), run as the same specialist with its history. The worker
+/// updates keep their wording, and a long answer's cut notice leaves the
+/// rest to the orchestrator's choice.
+#[allow(clippy::too_many_lines)] // one flow checked end to end
+#[tokio::test]
+async fn test_specialist_workers_keep_their_role_across_follow_ups_and_restarts() {
+    let Some(go) = crate::fixtures::engine_service_bin() else {
+        return;
+    };
+    let zdx_home = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let worker_root = TempDir::new().unwrap();
+    let worker_root_path = worker_root.path().canonicalize().unwrap();
+    // Worker results wait for the orchestrator's turn instead of steering
+    // into it, so each turn's requests are predictable.
+    fs::write(
+        zdx_home.path().join("config.toml"),
+        "model = \"anthropic:claude-haiku-5-5\"\n\n[workers]\nupdate_delivery = \"queue\"\n",
+    )
+    .unwrap();
+
+    let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Seen::default()));
+    let state = Arc::clone(&seen);
+    let worker_root_json = serde_json::json!(worker_root_path);
+    let long_answer = format!("ORACLE-START {} ORACLE-END", "x".repeat(9000));
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |req: &Request| {
+            let body: serde_json::Value = req.body_json().unwrap();
+            let mut seen = state.lock().unwrap();
+            seen.bodies.push(body.clone());
+            let system = body["system"].to_string();
+            let text = last_message_text(&body);
+            let create = |id: &str, input: serde_json::Value| {
+                let mut input = input;
+                input["root"] = worker_root_json.clone();
+                sse_response(&crate::fixtures::tool_use_sse(
+                    id,
+                    "Create_Thread",
+                    &input.to_string(),
+                ))
+            };
+            let send = |id: &str, thread: &str, message: &str| {
+                sse_response(&crate::fixtures::tool_use_sse(
+                    id,
+                    "Send_Thread_Message",
+                    &serde_json::json!({"thread_id": thread, "message": message}).to_string(),
+                ))
+            };
+            if system.contains("ZDX Orchestrator") {
+                if let Some(result) = last_tool_result(&body, "toolu_html") {
+                    seen.html_worker = result["data"]["thread_id"].as_str().map(str::to_string);
+                    return create(
+                        "toolu_oracle",
+                        serde_json::json!({"prompt": "ORACLE-TASK", "subagent": "oracle", "model": MOCK_MODEL}),
+                    );
+                }
+                if last_tool_result(&body, "toolu_oracle").is_some() {
+                    return create(
+                        "toolu_unknown",
+                        serde_json::json!({"prompt": "NOPE-TASK", "subagent": "no-such-specialist"}),
+                    );
+                }
+                if last_tool_result(&body, "toolu_unknown").is_some() {
+                    return create("toolu_plain", serde_json::json!({"prompt": "PLAIN-TASK"}));
+                }
+                for (id, answer) in [
+                    ("toolu_plain", "STARTED"),
+                    ("toolu_rev", "SENT"),
+                    ("toolu_rev2", "SENT-AGAIN"),
+                ] {
+                    if last_tool_result(&body, id).is_some() {
+                        return sse_response(&text_sse(answer));
+                    }
+                }
+                if text.contains("start the specialists") {
+                    return create(
+                        "toolu_html",
+                        serde_json::json!({"prompt": "HTML-TASK", "subagent": "html-artifact-specialist"}),
+                    );
+                }
+                if text.contains("revise it again") {
+                    let html = seen.html_worker.clone().unwrap_or_default();
+                    return send("toolu_rev2", &html, "SECOND-REVISION");
+                }
+                if !seen.revised
+                    && let Some(html) = updated_worker(&text, "HTML-DONE-1")
+                {
+                    seen.revised = true;
+                    return send("toolu_rev", &html, "REVISION-TASK");
+                }
+                return sse_response(&text_sse("UPDATE-OK"));
+            }
+            let answer = if system.contains("HTML Artifact Specialist") {
+                if text.contains("SECOND-REVISION") {
+                    "HTML-DONE-3".to_string()
+                } else if text.contains("REVISION-TASK") {
+                    "HTML-DONE-2".to_string()
+                } else {
+                    "HTML-DONE-1".to_string()
+                }
+            } else if system.contains("You are Oracle") {
+                long_answer.clone()
+            } else if text.contains("PLAIN-TASK") {
+                "PLAIN-DONE".to_string()
+            } else {
+                "OK".to_string()
+            };
+            sse_response(&text_sse(&answer))
+        })
+        .mount(&mock_server)
+        .await;
+
+    let orchestrator = "spec-orch";
+    let mut service = start_service(&go, &zdx_home, &root, &mock_server).await;
+    send_and_settle(
+        &zdx_home,
+        &root,
+        orchestrator,
+        "start the specialists",
+        true,
+    );
+
+    let bodies = seen.lock().unwrap().bodies.clone();
+    let orchestrator_bodies: Vec<&serde_json::Value> = bodies
+        .iter()
+        .filter(|body| body["system"].to_string().contains("ZDX Orchestrator"))
+        .collect();
+    let html: Vec<&serde_json::Value> = bodies
+        .iter()
+        .filter(|body| {
+            body["system"]
+                .to_string()
+                .contains("HTML Artifact Specialist")
+        })
+        .collect();
+    let oracle: Vec<&serde_json::Value> = bodies
+        .iter()
+        .filter(|body| body["system"].to_string().contains("You are Oracle"))
+        .collect();
+    let plain: Vec<&serde_json::Value> = bodies
+        .iter()
+        .filter(|body| last_message_text(body).contains("PLAIN-TASK"))
+        .collect();
+    assert_eq!((html.len(), oracle.len(), plain.len()), (2, 1, 1));
+
+    // The orchestrator sees what it can start, names and descriptions only,
+    // and `Create_Thread` takes `subagent`; it still has no subagent call.
+    let first = orchestrator_bodies[0];
+    let first_text = first["messages"].to_string();
+    assert!(first_text.contains("# Worker Subagents"), "{first_text}");
+    for name in ["explorer", "oracle", "html-artifact-specialist"] {
+        assert!(first_text.contains(&format!("- `{name}` — ")), "{name}");
+    }
+    assert!(!first_text.contains("You are Oracle"));
+    let create = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "Create_Thread")
+        .unwrap();
+    assert!(create["input_schema"]["properties"]["subagent"].is_object());
+    assert!(!tool_names(first).contains(&"invoke_subagent".to_string()));
+
+    // Each created worker's result names its subagent; the unknown one is
+    // refused and creates nothing.
+    let result_of = |id: &str| {
+        bodies
+            .iter()
+            .find_map(|body| last_tool_result(body, id))
+            .unwrap_or_else(|| panic!("no result for {id}"))
+    };
+    let html_result = result_of("toolu_html");
+    assert_eq!(html_result["data"]["subagent"], "html-artifact-specialist");
+    assert_eq!(
+        html_result["data"]["worker"]["subagent"],
+        "html-artifact-specialist"
+    );
+    let html_id = html_result["data"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let oracle_result = result_of("toolu_oracle");
+    assert_eq!(oracle_result["data"]["subagent"], "oracle");
+    let oracle_id = oracle_result["data"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unknown = result_of("toolu_unknown");
+    assert_eq!(unknown["ok"], false, "{unknown}");
+    assert!(
+        unknown.to_string().contains("unknown_subagent"),
+        "{unknown}"
+    );
+    let plain_result = result_of("toolu_plain");
+    assert!(plain_result["data"]["subagent"].is_null(), "{plain_result}");
+    let workers: Vec<String> = fs::read_dir(zdx_home.path().join("threads"))
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let id = name.strip_suffix(".jsonl")?.to_string();
+            let meta = fs::read_to_string(zdx_home.path().join("threads").join(&name)).ok()?;
+            meta.lines()
+                .next()?
+                .contains(&format!("\"parent_thread_id\":\"{orchestrator}\""))
+                .then_some(id)
+        })
+        .collect();
+    assert_eq!(workers.len(), 3, "{workers:?}");
+
+    // The HTML specialist: its prompt under the project rules and the
+    // worker layer, exactly its own tools, the root's model (it names none).
+    let worker_layer = "This thread is a worker of the ZDX orchestrator";
+    for body in &html {
+        let system = body["system"].to_string();
+        assert!(system.contains(worker_layer));
+        assert!(system.contains("# Skill: html-artifacts"));
+        let tools = tool_names(body);
+        for tool in ["read", "write", "edit", "bash", "read_thread"] {
+            assert!(tools.contains(&tool.to_string()), "{tools:?}");
+        }
+        for tool in ["create_thread", "invoke_subagent", "apply_patch", "skill"] {
+            assert!(!tools.contains(&tool.to_string()), "{tools:?}");
+        }
+        assert_eq!(body["model"], "claude-haiku-5-5");
+    }
+    // The follow-up ran in the same thread, with its first turn.
+    assert!(last_message_text(html[1]).contains("REVISION-TASK"));
+    assert!(html[1]["messages"].to_string().contains("HTML-DONE-1"));
+
+    // Oracle on the explicit model, read-only.
+    let tools = tool_names(oracle[0]);
+    assert!(tools.contains(&"read".to_string()));
+    assert!(!tools.contains(&"bash".to_string()) && !tools.contains(&"write".to_string()));
+    assert_eq!(oracle[0]["model"], "claude-sonnet-5");
+
+    // The general worker is unchanged.
+    let tools = tool_names(plain[0]);
+    assert!(tools.contains(&"bash".to_string()) && tools.contains(&"edit".to_string()));
+    assert!(!plain[0]["system"].to_string().contains("Specialist"));
+
+    // Updates keep their wording; a long answer is cut with a notice that
+    // leaves reading the rest to the orchestrator.
+    let updates: String = orchestrator_bodies
+        .iter()
+        .map(|body| last_message_text(body))
+        .filter(|text| text.contains("[worker update]"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(updates.contains(&format!(
+        "[worker update] Worker thread `{html_id}` finished a turn with status: completed.\n\nFinal message:\nHTML-DONE-1\n"
+    )));
+    assert!(updates.contains(&format!(
+        "[worker update] Worker thread `{oracle_id}` finished a turn with status: completed."
+    )));
+    assert!(
+        updates.contains("[truncated: showing the first 8000 of"),
+        "{updates}"
+    );
+    assert!(
+        updates.contains("If you need the exact rest, use Read on that file with offset 1.]"),
+        "{updates}"
+    );
+    assert!(!updates.contains("ORACLE-END"));
+    let spill = updates
+        .split("The exact full text is in `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap()
+        .to_string();
+    assert!(fs::read_to_string(&spill).unwrap().ends_with("ORACLE-END"));
+    let _ = fs::remove_file(&spill);
+
+    // After a restart the worker is not managed: a follow-up re-attaches it,
+    // and it still runs as the HTML specialist, with its history.
+    service.kill().await.unwrap();
+    let _ = service.wait().await;
+    let mut service = start_service(&go, &zdx_home, &root, &mock_server).await;
+    send_and_settle(&zdx_home, &root, orchestrator, "revise it again", false);
+    let bodies = seen.lock().unwrap().bodies.clone();
+    let html: Vec<&serde_json::Value> = bodies
+        .iter()
+        .filter(|body| {
+            body["system"]
+                .to_string()
+                .contains("HTML Artifact Specialist")
+        })
+        .collect();
+    assert_eq!(html.len(), 3);
+    let resumed = html[2];
+    assert!(last_message_text(resumed).contains("SECOND-REVISION"));
+    assert!(resumed["messages"].to_string().contains("HTML-DONE-2"));
+    assert!(resumed["system"].to_string().contains(worker_layer));
+    assert!(!tool_names(resumed).contains(&"create_thread".to_string()));
+    assert_eq!(resumed["model"], "claude-haiku-5-5");
+    let reattached = bodies
+        .iter()
+        .find_map(|body| last_tool_result(body, "toolu_rev2"))
+        .unwrap();
+    assert_eq!(reattached["data"]["worker"]["thread_id"], html_id.as_str());
+    assert_eq!(
+        reattached["data"]["worker"]["subagent"],
+        "html-artifact-specialist"
+    );
+    service.kill().await.ok();
+}
+
+/// Writes a worker thread's meta line in `zdx_home`: rooted at `root`,
+/// owned by an orchestrator, running as `subagent` when given.
+fn write_worker_thread(zdx_home: &TempDir, root: &TempDir, id: &str, subagent: Option<&str>) {
+    let threads = zdx_home.path().join("threads");
+    fs::create_dir_all(&threads).unwrap();
+    let mut meta = serde_json::json!({
+        "type": "meta",
+        "schema_version": 1,
+        "root_path": root.path().canonicalize().unwrap(),
+        "parent_thread_id": "orchestrator-1",
+        "ts": "2026-01-01T00:00:00Z",
+    });
+    if let Some(subagent) = subagent {
+        meta["worker_subagent"] = serde_json::json!(subagent);
+    }
+    fs::write(threads.join(format!("{id}.jsonl")), format!("{meta}\n")).unwrap();
+}
+
+/// One chat submit (the chat TUI's: `ordinary`, `chat`) on the engine
+/// socket, followed until its turn ends; the lines it got.
+async fn chat_submit(zdx_home: &TempDir, root: &TempDir, thread: &str, text: &str) -> Vec<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let socket = zdx_home.path().join("run").join("engine.sock");
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    let submit = serde_json::json!({
+        "op": "submit", "thread_id": thread, "root": root.path().canonicalize().unwrap(),
+        "ordinary": true, "chat": true, "text": text, "images": [],
+        "follow": "turn", "delivery": "queue",
+    });
+    write
+        .write_all(format!("{submit}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = BufReader::new(read).lines();
+    let mut seen = Vec::new();
+    loop {
+        let line = tokio::time::timeout(Duration::from_mins(1), lines.next_line())
+            .await
+            .expect("no chat turn reply")
+            .unwrap()
+            .expect("the service closed the chat submit");
+        let ended = line.contains(r#""type":"turn_ended""#) || line.contains(r#""reply":"error""#);
+        seen.push(line);
+        if ended {
+            return seen;
+        }
+    }
+}
+
+/// A chat turn (the chat TUI resuming a thread) on a specialist worker
+/// thread runs as its subagent: the profile's prompt under the project
+/// rules and the chat layer (not the worker layer), exactly its tools, its
+/// model, and a status that names that model. A general worker thread's
+/// chat turn stays the ordinary chat agent. A specialist thread whose
+/// profile no longer resolves fails its turn before any model request
+/// instead of running as the ordinary agent.
+#[allow(clippy::too_many_lines)] // one flow checked end to end
+#[tokio::test]
+async fn test_chat_turn_on_a_specialist_worker_keeps_its_role() {
+    let Some(go) = crate::fixtures::engine_service_bin() else {
+        return;
+    };
+    let zdx_home = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("AGENTS.md"), "PROJECT-RULE-MARKER\n").unwrap();
+    fs::write(
+        zdx_home.path().join("config.toml"),
+        "model = \"anthropic:claude-haiku-5-5\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(zdx_home.path().join("subagents")).unwrap();
+    fs::write(
+        zdx_home.path().join("subagents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews one change.\nmodel: anthropic:claude-opus-5-5\ntools:\n  - read\n  - grep\n---\nYou are the Test Reviewer.\n",
+    )
+    .unwrap();
+    write_worker_thread(&zdx_home, &root, "worker-spec", Some("reviewer"));
+    write_worker_thread(&zdx_home, &root, "worker-plain", None);
+    write_worker_thread(&zdx_home, &root, "worker-gone", Some("gone"));
+
+    let bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&bodies);
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |req: &Request| {
+            let mut bodies = seen.lock().unwrap();
+            bodies.push(req.body_json().unwrap());
+            sse_response(&text_sse(&format!("CHAT-DONE-{}", bodies.len())))
+        })
+        .mount(&mock_server)
+        .await;
+    let mut service = start_service(&go, &zdx_home, &root, &mock_server).await;
+
+    for thread in ["worker-spec", "worker-plain"] {
+        let lines = chat_submit(&zdx_home, &root, thread, "CHAT-PROMPT").await;
+        assert!(
+            lines.iter().any(|line| line.contains("CHAT-DONE-")),
+            "{thread}: {lines:?}"
+        );
+    }
+    let gone = chat_submit(&zdx_home, &root, "worker-gone", "CHAT-PROMPT").await;
+    let gone = gone.join("\n");
+    assert!(gone.contains("Subagent 'gone' not found"), "{gone}");
+
+    let bodies = bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 2, "the broken specialist asked the model");
+    let (spec, plain) = (&bodies[0], &bodies[1]);
+    let system = spec["system"].to_string();
+    assert!(system.contains("You are the Test Reviewer."), "{system}");
+    assert!(system.contains("PROJECT-RULE-MARKER"));
+    assert!(system.contains("ZDX terminal chat"));
+    assert!(!system.contains("This thread is a worker of the ZDX orchestrator"));
+    let mut tools = tool_names(spec);
+    tools.sort();
+    assert_eq!(tools, ["grep", "read"]);
+    assert_eq!(spec["model"], "claude-opus-5-5");
+
+    let system = plain["system"].to_string();
+    assert!(!system.contains("Test Reviewer"));
+    assert!(system.contains("ZDX terminal chat"));
+    let tools = tool_names(plain);
+    assert!(tools.contains(&"bash".to_string()) && tools.contains(&"edit".to_string()));
+    assert_eq!(plain["model"], "claude-haiku-5-5");
+
+    // The status the chat TUI shows names the model that runs.
+    let socket = zdx_home.path().join("run").join("engine.sock");
+    let status = |thread: &str| {
+        let socket = socket.clone();
+        let request = serde_json::json!({
+            "op": "catalog", "kind": "thread_status",
+            "root": root.path(), "thread_id": thread,
+        });
+        async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+            let (read, mut write) = stream.into_split();
+            write
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let line = BufReader::new(read)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap();
+            let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["reply"], "catalog", "{reply}");
+            reply["body"].clone()
+        }
+    };
+    let spec_status = status("worker-spec").await;
+    let model = spec_status["model"].as_str().unwrap_or_default();
+    assert!(
+        model.starts_with("anthropic:claude-opus-5-5"),
+        "{spec_status}"
+    );
+    assert!(spec_status["refused"].is_null(), "{spec_status}");
+    let plain_status = status("worker-plain").await;
+    let model = plain_status["model"].as_str().unwrap_or_default();
+    assert!(
+        model.starts_with("anthropic:claude-haiku-5-5"),
+        "{plain_status}"
+    );
+    let gone_status = status("worker-gone").await;
+    assert!(
+        gone_status["refused"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("'gone'"),
+        "{gone_status}"
+    );
+    service.kill().await.ok();
+}

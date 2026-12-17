@@ -282,7 +282,9 @@ impl WorkerMirror {
 /// Writes a new worker thread's meta line (so it exists on disk, visible in
 /// listings and re-attachable after a restart, before its first turn runs)
 /// and returns its id: rooted at `root` (a checked worker root), with its
-/// orchestrator as parent, its title, and the model it runs with.
+/// orchestrator as parent, its title, the model it runs with, and the
+/// subagent profile it runs as (`subagent`, checked by the caller; every
+/// worker run of the thread reads it).
 ///
 /// # Errors
 /// When the thread cannot be written.
@@ -292,9 +294,11 @@ pub fn write_worker_thread(
     title: Option<&str>,
     model: Option<&str>,
     thinking_level: Option<ThinkingLevel>,
+    subagent: Option<&str>,
 ) -> Result<String> {
     let mut thread = thread_persistence::Thread::new_with_root(root)
         .context("Failed to create worker thread")?;
+    thread.set_worker_subagent(subagent.map(str::to_string));
     // The owning orchestrator is the worker's parent (lineage only: no
     // `origin_kind`, so the worker stays a visible top-level thread).
     // Persisted so surfaces can link back to the orchestrator after a

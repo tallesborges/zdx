@@ -139,14 +139,7 @@ pub fn prepare_ordinary_turn(
     root: &Path,
     layer: OrdinaryLayer,
 ) -> Result<OrdinaryPrompt> {
-    let layer = match layer {
-        OrdinaryLayer::Telegram => crate::assets::bundled().telegram_instruction_layer,
-        OrdinaryLayer::Chat => crate::assets::bundled().chat_instruction_layer,
-        OrdinaryLayer::Zdit => crate::assets::bundled().zdit_instruction_layer,
-        OrdinaryLayer::Exec => crate::assets::bundled().exec_instruction_layer,
-    }
-    .trim();
-    let layers: Vec<&str> = (!layer.is_empty()).then_some(layer).into_iter().collect();
+    let layers = ordinary_layers(layer);
     let effective = crate::core::context::build_prompt_with_context_and_layers(
         config,
         root,
@@ -163,6 +156,46 @@ pub fn prepare_ordinary_turn(
         system_prompt: effective.prompt,
         runtime_context: effective.runtime_context,
     })
+}
+
+/// Builds the system prompt of an ordinary turn on a specialist worker
+/// thread: the subagent's prompt with the project instructions, Safety/Git
+/// rules, memory, and runtime context, as `zdx exec` of the thread renders
+/// it, with the instruction layer of the turn's surface instead of the exec
+/// and worker layers.
+///
+/// # Errors
+/// Returns an error if the prompt cannot be rendered.
+pub fn prepare_specialist_turn(
+    config: &Config,
+    root: &Path,
+    definition: &SubagentDefinition,
+    layer: OrdinaryLayer,
+) -> Result<OrdinaryPrompt> {
+    let (prompt, runtime_context) = subagents::render_prompt_with_layers(
+        config,
+        root,
+        definition,
+        &config.model,
+        PromptContextInclusion::default(),
+        &ordinary_layers(layer),
+    )?;
+    Ok(OrdinaryPrompt {
+        system_prompt: Some(prompt),
+        runtime_context,
+    })
+}
+
+/// The instruction layer of an ordinary turn's surface.
+fn ordinary_layers(layer: OrdinaryLayer) -> Vec<&'static str> {
+    let layer = match layer {
+        OrdinaryLayer::Telegram => crate::assets::bundled().telegram_instruction_layer,
+        OrdinaryLayer::Chat => crate::assets::bundled().chat_instruction_layer,
+        OrdinaryLayer::Zdit => crate::assets::bundled().zdit_instruction_layer,
+        OrdinaryLayer::Exec => crate::assets::bundled().exec_instruction_layer,
+    }
+    .trim();
+    (!layer.is_empty()).then_some(layer).into_iter().collect()
 }
 
 /// Telegram **workspace** groups bound to the bot, so the orchestrator can pick
@@ -187,15 +220,19 @@ pub fn telegram_workspaces_block(config: &Config, chat_id: Option<i64>) -> Optio
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let skills = workspace_skills(config);
+    let subagents = workspace_subagents(config);
 
     let mut block = String::from(
-        "# Telegram Workspaces\n\nWorkspace groups bound to this bot (profile — root), the project roots workers usually run in.\n\nWorkers in a root automatically discover that project's skills (listed under it); you do not have them yourself. Use them to know what a workspace can do and to point a worker at the right one by name when the task matches.\n\n",
+        "# Telegram Workspaces\n\nWorkspace groups bound to this bot (profile — root), the project roots workers usually run in.\n\nWorkers in a root automatically discover that project's skills and subagents (listed under it); you do not have them yourself. Use them to know what a workspace can do and to point a worker at the right one by name when the task matches. A subagent listed under a workspace works only for a worker in that root.\n\n",
     );
     for (name, profile) in workspaces {
         let root = shorten_home(&profile.cwd_path().display().to_string(), &home);
         let _ = writeln!(block, "- {name} (chat {}) — `{root}`", profile.chat_id);
         for (skill_name, description) in skills.get(name).into_iter().flatten() {
             let _ = writeln!(block, "  - skill `{skill_name}`: {description}");
+        }
+        for (subagent_name, description) in subagents.get(name).into_iter().flatten() {
+            let _ = writeln!(block, "  - subagent `{subagent_name}`: {description}");
         }
     }
 
@@ -296,6 +333,43 @@ fn workspace_skills(config: &Config) -> HashMap<String, Vec<(String, String)>> {
     }
     for skills in by_profile.values_mut() {
         skills.sort();
+    }
+    by_profile
+}
+
+/// The subagents each Telegram workspace's root defines itself
+/// (`<root>/.zdx/subagents`), keyed by profile name: a worker in that root
+/// can run as one or call it. Built-in and user subagents are in the
+/// orchestrator's own `# Worker Subagents`. Descriptions are cut as skill
+/// descriptions are.
+fn workspace_subagents(config: &Config) -> HashMap<String, Vec<(String, String)>> {
+    let mut by_profile = HashMap::new();
+    for (name, profile) in &config.telegram.profiles {
+        if !profile.is_routable_workspace() {
+            continue;
+        }
+        match subagents::project_summaries(&profile.cwd_path()) {
+            Ok(summaries) => {
+                let listed: Vec<(String, String)> = summaries
+                    .into_iter()
+                    .map(|summary| {
+                        (
+                            summary.name,
+                            truncate_description(
+                                &summary.description,
+                                WORKSPACE_SKILL_DESCRIPTION_CHARS,
+                            ),
+                        )
+                    })
+                    .collect();
+                if !listed.is_empty() {
+                    by_profile.insert(name.clone(), listed);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(profile = %name, err = %format!("{err:#}"), "Failed to list workspace subagents");
+            }
+        }
     }
     by_profile
 }
@@ -709,6 +783,44 @@ mod tests {
     /// Workers discover a workspace's project skills, the orchestrator does
     /// not, so the workspace list names them. A skill living in an umbrella
     /// root is attributed to that umbrella, not repeated under nested roots.
+    /// A workspace lists the subagents only its root defines, by name and
+    /// first description line; built-in ones stay in the orchestrator's own
+    /// list.
+    #[test]
+    fn telegram_workspaces_block_lists_project_subagents() {
+        let _home = crate::test_support::temp_zdx_home();
+        let dir = temp_dir();
+        let subagents_dir = dir.path().join(".zdx/subagents");
+        std::fs::create_dir_all(&subagents_dir).unwrap();
+        std::fs::write(
+            subagents_dir.join("auditor.md"),
+            "---\nname: auditor\ndescription: Audit the release notes.\ntools:\n  - read\n---\nYou audit.\n",
+        )
+        .unwrap();
+        let config = Config {
+            telegram: TelegramConfig {
+                profiles: BTreeMap::from([(
+                    "app".to_string(),
+                    TelegramProfileConfig {
+                        chat_id: -1001,
+                        cwd: dir.path().display().to_string(),
+                        orchestrator: false,
+                        worker_root: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let block = telegram_workspaces_block(&config, None).unwrap();
+        assert!(
+            block.contains("  - subagent `auditor`: Audit the release notes."),
+            "{block}"
+        );
+        assert!(!block.contains("You audit."), "{block}");
+        assert!(!block.contains("subagent `explorer`"), "{block}");
+    }
+
     #[test]
     fn telegram_workspaces_block_lists_project_skills_once_under_their_root() {
         let _home = crate::test_support::temp_zdx_home();

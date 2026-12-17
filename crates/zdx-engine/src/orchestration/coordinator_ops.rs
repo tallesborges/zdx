@@ -179,9 +179,12 @@ enum Effect {
 /// the coordinator's workers refuses at once: a build from before the
 /// contract rejects the unknown argument or field, a build with another
 /// number refuses here. Bump it with any change a coordinator's workers
-/// depend on: the exec arguments or lines, or the worker operations'
-/// requests and answers.
-pub const WORKER_EXEC: u32 = 2;
+/// depend on: the exec arguments or lines, the worker operations' requests
+/// and answers, or what a worker run is allowed to be. 3: a worker thread
+/// can record the subagent it runs as (`Create_Thread`'s `subagent`), and
+/// every exec of it must run as that subagent; a runner from before would
+/// run it as a general worker.
+pub const WORKER_EXEC: u32 = 3;
 
 /// Refuses a worker exec contract that is not this build's
 /// ([`WORKER_EXEC`]), and none where one is required.
@@ -709,6 +712,7 @@ impl WorkerControl for PlannedWorkers {
         title: Option<&str>,
         model: Option<String>,
         thinking_level: Option<ThinkingLevel>,
+        subagent: Option<&str>,
     ) -> Result<String> {
         ensure!(!prompt.trim().is_empty(), "Worker prompt cannot be empty");
         let root = local_root(root)?;
@@ -718,6 +722,7 @@ impl WorkerControl for PlannedWorkers {
             title,
             model.as_deref(),
             thinking_level,
+            subagent,
         )?;
         let exec_model = model.map(|model| {
             thinking_level.map_or_else(

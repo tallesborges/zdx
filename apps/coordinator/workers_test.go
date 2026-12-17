@@ -5,6 +5,7 @@ package coordinator
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -112,7 +113,7 @@ printf '%s\n' '` + finishedLine + `' '"persisted"'
 	// The thread control goes with --worker-exec; opening the thread does
 	// not decide on workers.
 	opargs := strings.Split(strings.TrimSpace(f.read("opargs")), "\n")
-	if len(opargs) != 2 || strings.Contains(opargs[0], "--worker-exec") || !strings.Contains(opargs[1], "--worker-exec 2") {
+	if len(opargs) != 2 || strings.Contains(opargs[0], "--worker-exec") || !strings.Contains(opargs[1], fmt.Sprintf("--worker-exec %d", WorkerExec)) {
 		t.Fatalf("thread-op arguments: %q", opargs)
 	}
 	replies := strings.Split(strings.TrimSpace(f.read("replies")), "\n")

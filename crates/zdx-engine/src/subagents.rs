@@ -242,6 +242,87 @@ pub fn capability_catalog(
     Ok(capabilities)
 }
 
+/// The subagents an orchestrator worker can run as in every root: the
+/// built-in and user-level ones, by [`discover_global`], without the
+/// reserved `orchestrator`. A root's own subagents are listed per workspace
+/// ([`project_summaries`]). Not gated by `[subagents] enabled`, which turns
+/// off `invoke_subagent` only.
+///
+/// # Errors
+/// Returns an error if discovery fails.
+pub fn worker_catalog() -> Result<Vec<SubagentSummary>> {
+    discover_global().map(|definitions| {
+        definitions
+            .into_iter()
+            .filter(|definition| definition.name != ORCHESTRATOR_SUBAGENT_NAME)
+            .map(|definition| SubagentSummary {
+                name: definition.name,
+                description: definition.description,
+            })
+            .collect()
+    })
+}
+
+/// The subagents `root` defines itself (`<root>/.zdx/subagents`), as
+/// [`discover`] resolves them there: a project file that replaces a
+/// built-in or user subagent of the same name is listed too.
+///
+/// # Errors
+/// Returns an error if discovery fails.
+pub fn project_summaries(root: &Path) -> Result<Vec<SubagentSummary>> {
+    discover(root).map(|definitions| {
+        definitions
+            .into_iter()
+            .filter(|definition| {
+                definition.source == SubagentSource::Project
+                    && definition.name != ORCHESTRATOR_SUBAGENT_NAME
+            })
+            .map(|definition| SubagentSummary {
+                name: definition.name,
+                description: definition.description,
+            })
+            .collect()
+    })
+}
+
+/// The subagent a specialist worker thread runs as (`worker_subagent` in its
+/// meta), resolved in `root`, the thread's run root, as every run of the
+/// thread resolves it: `zdx exec`, and an interactive or routed turn of the
+/// engine service. `None` for any other thread.
+///
+/// # Errors
+/// When the meta line cannot be read, or the recorded name no longer
+/// resolves in `root`: the run must fail, never run as another agent.
+pub fn thread_worker_subagent(thread_id: &str, root: &Path) -> Result<Option<SubagentDefinition>> {
+    let Some(name) = crate::core::thread_persistence::read_thread_worker_subagent(thread_id)
+        .context("read the thread's worker subagent")?
+    else {
+        return Ok(None);
+    };
+    load_by_name(root, &name)
+        .with_context(|| format!("thread '{thread_id}' runs as subagent '{name}'"))
+        .map(Some)
+}
+
+/// Checks that a run of `definition` can start with `config` (a root's
+/// config) in `root`: its model and `[subagents.overrides.<name>]` model
+/// resolve, and its declared skills exist. The same steps a run takes
+/// first, so a worker is refused when it is created instead of failing on
+/// every turn.
+///
+/// # Errors
+/// The first step that fails.
+pub fn check_runnable(
+    config: &crate::config::Config,
+    root: &Path,
+    definition: &SubagentDefinition,
+) -> Result<()> {
+    let mut config = config.clone();
+    apply_persistent_profile_model(&mut config, definition)?;
+    resolve_subagent_skills(&config, root, definition)?;
+    Ok(())
+}
+
 /// Returns a built-in fallback specialized capability catalog.
 #[must_use]
 pub fn fallback_capability_catalog(delegation_enabled: bool) -> Vec<CapabilityDescriptor> {
@@ -1381,6 +1462,20 @@ mod tests {
             "Manage the team backlog.",
             "# Team",
         );
+        let user_subagents = paths::profile_home().join("subagents");
+        fs::create_dir_all(&user_subagents).unwrap();
+        fs::write(
+            user_subagents.join("reviewer.md"),
+            "---\nname: reviewer\ndescription: Review a change.\ntools:\n  - read\n---\nReview.\n",
+        )
+        .unwrap();
+        let project_subagents = root.path().join(".zdx/subagents");
+        fs::create_dir_all(&project_subagents).unwrap();
+        fs::write(
+            project_subagents.join("local-only.md"),
+            "---\nname: local-only\ndescription: Only this root.\ntools:\n  - read\n---\nLocal.\n",
+        )
+        .unwrap();
 
         let mut config = crate::config::Config::default();
         config.skills.sources.zdx_user = false;
@@ -1416,10 +1511,21 @@ mod tests {
         assert!(update.contains("<available_skills>"));
         assert!(update.contains("team-mgmt"));
 
-        // The orchestrator has no `invoke_subagent`: the subagents are its
-        // workers', without a call it cannot make.
+        // The orchestrator has no `invoke_subagent`: the subagents are what
+        // its workers can run as, by name and description, without a call it
+        // cannot make. Every built-in and user subagent is listed, never the
+        // reserved orchestrator or a subagent only one root defines.
         assert!(update.contains("# Worker Subagents"));
-        assert!(update.contains("Explorer (`explorer`)"));
+        for name in ["explorer", "oracle", "html-artifact-specialist", "reviewer"] {
+            assert!(update.contains(&format!("- `{name}` — ")), "{update}");
+        }
+        assert!(
+            update.contains("- `reviewer` — Review a change."),
+            "{update}"
+        );
+        assert!(!update.contains("- `orchestrator`"), "{update}");
+        assert!(!update.contains("local-only"), "{update}");
+        assert!(!update.contains("You are Oracle"), "{update}");
         assert!(!update.contains("invoke_subagent(subagent:"));
         assert!(!update.contains("# Available Specialized Capabilities"));
 

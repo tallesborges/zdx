@@ -89,6 +89,22 @@ func TestStatusText(t *testing.T) {
 	if got := StatusText(ThreadStatus{ConfigError: "bad <toml>"}, "<b>Status</b>", ""); got != "<b>Status</b>\n⚠️ <pre>bad &lt;toml&gt;</pre>" {
 		t.Fatalf("config error %q", got)
 	}
+
+	// A specialist worker's model comes from its subagent, and a subagent
+	// that does not resolve is not something /model fixes.
+	spec := ThreadStatus{Model: "anthropic:claude-opus-5-5@high", ModelSource: "subagent", Thinking: "high", ThinkingSource: "subagent"}
+	if got := StatusText(spec, "h", ""); !strings.Contains(got, "Model: <code>anthropic:claude-opus-5-5@high</code> (subagent model)\nThinking: <code>high</code> (subagent model)") {
+		t.Fatalf("specialist sources:\n%s", got)
+	}
+	spec = ThreadStatus{Refused: "Subagent 'gone' not found", RefusedSource: "subagent", ModelSource: "default", ThinkingSource: "default"}
+	got = StatusText(spec, "h", "")
+	if !strings.Contains(got, "⚠️ Turns here are refused: Subagent 'gone' not found. Fix the subagent in this root, or start a new worker.") || strings.Contains(got, "/model") {
+		t.Fatalf("specialist refusal:\n%s", got)
+	}
+	spec.RefusedSource = "topic"
+	if got := StatusText(spec, "h", ""); !strings.Contains(got, "Pick another model with /model.") {
+		t.Fatalf("topic refusal:\n%s", got)
+	}
 }
 
 func TestStatusCommand(t *testing.T) {

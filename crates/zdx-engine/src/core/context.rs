@@ -708,7 +708,7 @@ fn build_runtime_context_blocks(vars: &PromptTemplateVars, extra: Option<&str>) 
         let mut capabilities = match vars.capability_access {
             CapabilityAccess::Direct => String::from("# Available Specialized Capabilities\n\n"),
             CapabilityAccess::Workers => String::from(
-                "# Worker Subagents\n\nWorkers can call these subagents with `invoke_subagent`; you cannot. When a task needs one, name it in the worker's `Orchestrator instructions:`.\n\n",
+                "# Worker Subagents\n\nSubagents a worker can run as in every root. A workspace's own subagents are listed under it in `# Telegram Workspaces`. You cannot call them yourself: pass a name as `subagent` to `create_thread` to start a worker that runs as that subagent. A general worker can also call them with `invoke_subagent`.\n\n",
             ),
         };
         for capability in &vars.specialized_capabilities {
@@ -724,8 +724,8 @@ fn build_runtime_context_blocks(vars: &PromptTemplateVars, extra: Option<&str>) 
                 ),
                 CapabilityAccess::Workers => writeln!(
                     capabilities,
-                    "- {} (`{}`) — {}",
-                    capability.title, capability.name, capability.description,
+                    "- `{}` — {}",
+                    capability.name, capability.description,
                 ),
             };
         }
@@ -848,6 +848,30 @@ fn fallback_prompt_template_capabilities(
         .into_iter()
         .map(prompt_template_capability)
         .collect()
+}
+
+/// The orchestrator's `# Worker Subagents`: every built-in and user-level
+/// subagent, by name and description ([`subagents::worker_catalog`]). When
+/// discovery fails (a broken user subagent file), the built-in Explorer and
+/// Oracle entries are listed and the failure is logged.
+fn worker_prompt_template_capabilities() -> Vec<PromptTemplateCapability> {
+    match subagents::worker_catalog() {
+        Ok(summaries) => summaries
+            .into_iter()
+            .map(|summary| {
+                prompt_template_capability(subagents::CapabilityDescriptor {
+                    title: summary.name.clone(),
+                    subagent: summary.name.clone(),
+                    name: summary.name,
+                    description: summary.description,
+                })
+            })
+            .collect(),
+        Err(err) => {
+            tracing::warn!(err = %format!("{err:#}"), "Failed to list worker subagents");
+            fallback_prompt_template_capabilities(true)
+        }
+    }
 }
 
 fn prompt_template_capability(
@@ -1034,9 +1058,13 @@ fn render_standalone_inner(
         load_skills_with_config(config, root)
     };
 
-    let specialized_capabilities =
-        build_prompt_template_capabilities(root, config.subagents.enabled)
-            .unwrap_or_else(|_| fallback_prompt_template_capabilities(config.subagents.enabled));
+    let specialized_capabilities = match capability_access {
+        CapabilityAccess::Direct => {
+            build_prompt_template_capabilities(root, config.subagents.enabled)
+                .unwrap_or_else(|_| fallback_prompt_template_capabilities(config.subagents.enabled))
+        }
+        CapabilityAccess::Workers => worker_prompt_template_capabilities(),
+    };
 
     let vars = build_prompt_template_vars(
         root,

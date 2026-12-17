@@ -47,8 +47,10 @@ const Protocol = 2
 // and the runner's decisions on them (`thread-op --worker-exec N`, a
 // profile turn's child input `worker_exec`). Every process started for
 // workers checks it before it does anything, so a runner that cannot run
-// them refuses there, whatever binary the path holds by then.
-const WorkerExec = 2
+// them refuses there, whatever binary the path holds by then. 3: a worker
+// can run as the subagent its thread records, which an older runner would
+// ignore.
+const WorkerExec = 3
 
 // goLine starts the turn: the first line the runner reads on its stdin.
 var goLine = []byte("\"go\"\n")
