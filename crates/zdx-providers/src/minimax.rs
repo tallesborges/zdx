@@ -63,6 +63,11 @@ pub struct MinimaxClient {
 }
 
 impl MinimaxClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: MinimaxConfig) -> Self {
         // MiniMax requires reasoning_split=true to return thinking in reasoning_details field.
         let mut extra_body = HashMap::new();

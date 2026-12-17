@@ -60,6 +60,11 @@ pub struct StepfunClient {
 }
 
 impl StepfunClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: StepfunConfig) -> Self {
         Self {
             inner: OpenAIChatCompletionsClient::new(OpenAIChatCompletionsConfig {

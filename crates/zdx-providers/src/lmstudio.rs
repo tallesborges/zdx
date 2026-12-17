@@ -63,6 +63,11 @@ pub struct LMStudioClient {
 }
 
 impl LMStudioClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: LMStudioConfig) -> Self {
         Self {
             inner: OpenAIChatCompletionsClient::new(OpenAIChatCompletionsConfig {

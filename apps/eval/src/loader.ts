@@ -154,7 +154,7 @@ function normalizeRunExecution(r: Record<string, unknown>): Partial<BenchmarkRun
   }
   if (typeof r.bash_commands === "number") out.bash_commands = r.bash_commands;
   if (typeof r.retries === "number") out.retries = r.retries;
-  if (typeof r.alias === "string" && /^[A-P]$/.test(r.alias)) out.alias = r.alias;
+  if (typeof r.alias === "string" && /^[A-Z]$/.test(r.alias)) out.alias = r.alias;
   if (Array.isArray(r.effort_retries)) out.effort_retries = r.effort_retries.map(String);
   if (Array.isArray(r.evidence)) out.evidence = r.evidence.filter((e) => e && typeof e === "object");
   if (Array.isArray(r.served_by)) out.served_by = r.served_by.filter((v): v is string => typeof v === "string");
@@ -165,6 +165,22 @@ function normalizeRunExecution(r: Record<string, unknown>): Partial<BenchmarkRun
     out.files_written = r.files_written.filter((w): w is Record<string, unknown> => Boolean(w) && typeof w === "object" && typeof (w as Record<string, unknown>).path === "string") as BenchmarkRun["files_written"];
   }
   if (typeof r.zdx_thread === "string") out.zdx_thread = r.zdx_thread;
+  if (typeof r.engine_thinking === "string") out.engine_thinking = r.engine_thinking;
+  if (typeof r.thinking_requested === "string") out.thinking_requested = r.thinking_requested;
+  if (typeof r.fidelity === "string" && ["new", "exact", "reconstructed", "edited"].includes(r.fidelity)) out.fidelity = r.fidelity;
+  if (typeof r.cost_basis === "string") out.cost_basis = r.cost_basis;
+  if (r.usage && typeof r.usage === "object") {
+    out.usage = Object.fromEntries(Object.entries(r.usage as Record<string, unknown>).filter(([, v]) => typeof v === "number")) as Record<string, number>;
+  }
+  if (r.reference === true) out.reference = true;
+  if (r.original_input === "saved" || r.original_input === "not saved") out.original_input = r.original_input;
+  if (r.route && typeof r.route === "object") {
+    const route = r.route as Record<string, unknown>;
+    if (typeof route.model === "string" && typeof route.destination === "string") {
+      out.route = { model: route.model, destination: route.destination, destination_id: typeof route.destination_id === "string" ? route.destination_id : "" };
+    }
+  }
+  if (typeof r.decision_calls === "number") out.decision_calls = r.decision_calls;
   for (const k of ["config", "trial", "trials"] as const) {
     if (typeof r[k] === "number" && Number.isInteger(r[k])) out[k] = r[k] as number;
   }
@@ -194,6 +210,11 @@ function normalizeExperiment(obj: Record<string, unknown>): Partial<BenchmarkCas
   if (obj.tool_profile && typeof obj.tool_profile === "object") {
     out.tool_profile = obj.tool_profile as BenchmarkCaseDetail["tool_profile"];
   }
+  if (typeof obj.preset === "string") out.preset = obj.preset;
+  if (typeof obj.task_kind === "string") out.task_kind = obj.task_kind;
+  if (typeof obj.criteria === "string") out.criteria = obj.criteria;
+  if (obj.source && typeof obj.source === "object") out.source = obj.source as Record<string, unknown>;
+  if (obj.tools && typeof obj.tools === "object") out.tools = obj.tools as BenchmarkCaseDetail["tools"];
   out.judgments = Array.isArray(obj.judgments)
     ? (obj.judgments.filter((j) => j && typeof j === "object") as BenchmarkCaseDetail["judgments"])
     : [];
@@ -511,14 +532,22 @@ export function toCaseSummary(detail: BenchmarkCaseDetail): BenchmarkCaseSummary
 export function reviewCase(detail: BenchmarkCaseDetail) {
   if (!detail.blind) return detail;
   const summary = toCaseSummary(detail);
+  const ready = (run: BenchmarkRun) => !detail.active && run.status === "completed";
   const runs = detail.runs.map((run) => ({
     id: run.alias!, label: run.alias!, trial: run.trial,
-    has_artifact: !detail.active && run.status === "completed" && run.has_artifact,
+    has_artifact: ready(run) && run.has_artifact,
+    has_output: ready(run) && run.has_output && detail.role !== "html-artifact-specialist",
+    status: detail.active ? "queued" : run.status === "completed" ? "completed" : "unavailable",
     timing: {},
   })).sort((a, b) => a.label.localeCompare(b.label));
+  const byAlias = new Map(detail.runs.map((r) => [r.id, r.alias]));
+  const ratings = Object.fromEntries(Object.entries(detail.verdict.ratings ?? {})
+    .map(([id, rating]) => [byAlias.get(id), rating]).filter(([alias]) => alias));
   return {
     ...summary, runs, blind: true, repeats: detail.repeats, prompt: detail.prompt,
-    verdict: { ...detail.verdict, winner: summary.winner_id, ratings: {} },
+    criteria: detail.criteria, preset: detail.preset, task_kind: detail.task_kind,
+    title: summary.title, role: summary.role,
+    verdict: { ...detail.verdict, winner: summary.winner_id, ratings },
   };
 }
 

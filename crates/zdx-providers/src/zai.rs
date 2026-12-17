@@ -65,6 +65,11 @@ pub struct ZaiClient {
 }
 
 impl ZaiClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: ZaiConfig) -> Self {
         let (chat_config, extra_body) = zai_chat_config(config);
         Self {

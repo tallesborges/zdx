@@ -104,6 +104,11 @@ pub struct AnthropicClient {
 }
 
 impl AnthropicClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     /// Creates a new Anthropic client with the given configuration.
     ///
     /// # Panics

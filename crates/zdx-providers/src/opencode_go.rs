@@ -161,6 +161,11 @@ pub struct OpencodeGoClient {
 }
 
 impl OpencodeGoClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.destination()
+    }
+
     /// Creates a new `OpencodeGoClient`, selecting the inner provider based on the registry hint.
     pub fn new(config: OpencodeGoConfig) -> Self {
         let route = resolve_go_route(config.api_hint.as_deref());

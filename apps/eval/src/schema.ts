@@ -51,7 +51,13 @@ export interface RequestEvidence {
   skill_sha256?: string;
   system_sha256?: string;
   tools_sha256?: string;
+  // The reasoning setting a captured request carried: a named level
+  // (`reasoning_effort`, `reasoning.effort`, `output_config.effort`, or
+  // Gemini's `thinkingConfig.thinkingLevel`), or Gemini's token budget
+  // (`thinkingConfig.thinkingBudget`, which can be 0). A budget is not
+  // turned into a level.
   effort?: string;
+  thinking_budget?: number;
 }
 
 export interface BenchmarkRun {
@@ -94,6 +100,18 @@ export interface BenchmarkRun {
   artifact?: Record<string, unknown>;
   files_written?: Array<{ path: string; tool?: string; in_artifact_dir?: boolean }>;
   zdx_thread?: string;
+  engine_thinking?: string;
+  thinking_requested?: string;
+  fidelity?: string;
+  cost_basis?: string;
+  usage?: Record<string, number>;
+  reference?: boolean;
+  // The original answer: whether the input it answered was saved for the judge.
+  original_input?: "saved" | "not saved";
+  // Where the run was sent, as reviewed: the account-qualified model and the
+  // destination without a path, query or credentials.
+  route?: { model: string; destination: string; destination_id: string };
+  decision_calls?: number;
 }
 
 export interface BenchmarkCaseSummary {
@@ -155,6 +173,11 @@ export interface BenchmarkCaseDetail extends BenchmarkCaseSummary {
   request_capture?: Record<string, unknown>;
   repeats?: number;
   judge_metrics?: Array<Record<string, unknown>>;
+  preset?: string;
+  task_kind?: string;
+  criteria?: string;
+  source?: Record<string, unknown>;
+  tools?: { mode: string; names: string[] };
 }
 
 export interface LoadError {

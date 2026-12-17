@@ -50,6 +50,10 @@ pub struct ExecRunOptions<'a> {
     pub worker: bool,
     /// Parts a helper assembled the prompt from (`--helper-prompt-parts`).
     pub helper_prompt_parts: Option<zdx_engine::core::usage_request::PromptBytes>,
+    /// End at the first response that asks for tools without running them.
+    pub stop_at_tool_calls: bool,
+    /// Eval's check of the first request (`--eval-resolve`/`--eval-expect`).
+    pub eval_input: Option<zdx_engine::core::agent::EvalInputCheck>,
 }
 
 /// The config this run uses: the loaded layers, then the subagent's model and
@@ -182,6 +186,8 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
         steer_file: options.steer_file.clone(),
         worker: options.worker,
         helper_prompt_parts: options.helper_prompt_parts,
+        stop_at_tool_calls: options.stop_at_tool_calls,
+        eval_input: options.eval_input.clone(),
     };
 
     // Use streaming variant - response is printed incrementally, final newline added at end

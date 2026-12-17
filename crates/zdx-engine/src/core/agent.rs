@@ -71,6 +71,26 @@ pub struct AgentOptions {
     /// those parts instead of one message. Boxed, like the other per-request
     /// sizes here: the turn's futures hold it across awaits.
     pub helper_prompt_parts: Option<Box<zdx_types::PromptBytes>>,
+    /// End the turn at the first response that asks for tools, without
+    /// running them. The model is offered the tools and its calls are
+    /// reported (`ToolInputCompleted`), but nothing executes. Eval's
+    /// decision runs use it (`zdx exec --stop-at-tool-calls`); off everywhere
+    /// else.
+    pub stop_at_tool_calls: bool,
+    /// Eval's check of what the first request carries (`zdx exec
+    /// --eval-resolve`/`--eval-expect`). `None` everywhere else.
+    pub eval_input: Option<EvalInputCheck>,
+}
+
+/// Eval's check of a trial's input, made before any provider request.
+#[derive(Debug, Clone)]
+pub enum EvalInputCheck {
+    /// Write what the first request would carry (system prompt, tools,
+    /// messages, model, effort) to this file and end the turn without
+    /// contacting the provider.
+    Resolve(PathBuf),
+    /// Send only when the first request's input has this digest.
+    Expect(String),
 }
 
 /// Tool configuration for agent execution.
@@ -1436,6 +1456,31 @@ fn finish_turn_early(
     (final_text, messages)
 }
 
+/// Closes a turn whose response asked for tools, without running them
+/// (`AgentOptions::stop_at_tool_calls`). The calls were already reported as
+/// `ToolInputCompleted` while streaming; the transcript keeps them unanswered.
+fn finish_at_tool_calls(
+    mut messages: Vec<ChatMessage>,
+    turn: &mut AssistantTurnBuilder,
+    sender: &EventSender,
+    prior_message_count: usize,
+) -> (String, Vec<ChatMessage>) {
+    let finalized = std::mem::take(turn).finalize();
+    emit_assistant_completed_if_present(sender, &finalized.final_text);
+    emit_turn_diagnostics(&finalized.diagnostics, sender);
+    let final_text = finalized.final_text;
+    if !finalized.blocks.is_empty() {
+        messages.push(ChatMessage::assistant_blocks(finalized.blocks));
+    }
+    sender.send(AgentEvent::TurnFinished {
+        status: TurnStatus::Completed,
+        final_text: final_text.clone(),
+        messages: messages.clone(),
+        prior_message_count,
+    });
+    (final_text, messages)
+}
+
 /// Rebuilds the run setup one thinking level down, for the single retry the
 /// loop guard attempts. Returns `None` when there is nothing left to lower or
 /// the rebuild fails; the caller then closes the turn with a notice.
@@ -1643,6 +1688,49 @@ async fn run_turn_inner(
     };
     let mut setup = build_run_turn_setup(config, options, thread_id, &messages, None)
         .map_err(|e| (TurnError::from_anyhow(e), messages.clone()))?;
+    if let Some(check) = &options.eval_input {
+        let replace = crate::eval_inputs::run_placeholders(&options.root, thread_id);
+        let destination = setup.client.destination();
+        let input = crate::eval_inputs::request_input(
+            &crate::eval_inputs::RequestParts {
+                model: &setup.model,
+                provider: &setup.provider,
+                account: setup.account.as_deref(),
+                destination: &destination,
+                thinking: setup.thinking_level,
+                system_prompt,
+                tools: &setup.tools,
+                messages: &messages,
+            },
+            &replace,
+        );
+        match check {
+            EvalInputCheck::Expect(digest) if *digest != input.digest => {
+                return Err((
+                    TurnError::Internal(anyhow!(
+                        "Eval input changed after review. Nothing was sent; review it again."
+                    )),
+                    messages,
+                ));
+            }
+            EvalInputCheck::Expect(_) => {}
+            EvalInputCheck::Resolve(path) => {
+                let written = serde_json::to_vec(&input.report)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|body| std::fs::write(path, body).map_err(anyhow::Error::from));
+                if let Err(err) = written {
+                    return Err((TurnError::Internal(err), messages));
+                }
+                sender.send(AgentEvent::TurnFinished {
+                    status: TurnStatus::Completed,
+                    final_text: String::new(),
+                    messages: messages.clone(),
+                    prior_message_count: messages.len(),
+                });
+                return Ok((String::new(), messages));
+            }
+        }
+    }
     // Background work started by this turn's tool calls is stopped when the
     // guard drops, however the turn ends.
     let (_turn_tasks_guard, turn_tasks) = crate::tools::subagent_job::TurnTasksGuard::new();
@@ -1951,6 +2039,15 @@ async fn run_turn_inner(
         }
 
         if stream_state.needs_tool_execution() {
+            if options.stop_at_tool_calls {
+                close_steer(options);
+                return Ok(finish_at_tool_calls(
+                    messages,
+                    &mut stream_state.turn,
+                    sender,
+                    initial_message_count,
+                ));
+            }
             let stats = process_tool_turn(
                 &mut messages,
                 &mut stream_state.turn,
@@ -4047,6 +4144,8 @@ mod tests {
             steer: None,
             run_lease: None,
             helper_prompt_parts: None,
+            stop_at_tool_calls: false,
+            eval_input: None,
         }
     }
 
@@ -4428,6 +4527,8 @@ mod tests {
             steer: None,
             run_lease: None,
             helper_prompt_parts: None,
+            stop_at_tool_calls: false,
+            eval_input: None,
         };
         for (suffix, expected) in [
             ("@high", ThinkingLevel::High),
@@ -6576,6 +6677,10 @@ mod tests {
             Box<dyn std::future::Future<Output = anyhow::Result<ProviderStream>> + Send + 'a>,
         > {
             Box::pin(std::future::pending())
+        }
+
+        fn destination(&self) -> String {
+            "http://127.0.0.1:9".to_string()
         }
     }
 

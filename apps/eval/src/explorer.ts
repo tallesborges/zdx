@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { collectChild, modelSpec, trialEnv } from "./backend";
+import { collectChild, modelSpec, runError, trialEnv } from "./backend";
+import { WorkspaceError } from "./workspace";
 
 export const EXPLORER_EVENT_FILTER = [
   "turn_finished",
@@ -20,13 +21,15 @@ export const EXPLORER_EVENT_FILTER = [
 // it is saved under that id, which also gives the run its own
 // `$ZDX_HOME/artifacts/threads/<id>` artifact folder.
 // `--debug-trace <dir>` is a top-level flag and must come before `exec`.
+// `check` is Eval's input gate: `resolve` writes what the first request
+// would carry and sends nothing; `expect` sends only that reviewed input.
 export function nativeExplorerArgs(
   bin: string,
   root: string,
   spec: string,
   promptFile: string,
   traceDir?: string,
-  opts: { role?: string; threadId?: string } = {},
+  opts: { role?: string; threadId?: string; exec?: ExecShape; check?: { resolve: string } | { expect: string } } = {},
 ): string[] {
   return [
     bin,
@@ -35,14 +38,35 @@ export function nativeExplorerArgs(
     "--root",
     root,
     "exec",
-    "--subagent",
-    opts.role ?? "explorer",
+    ...(opts.exec ? execFlags(opts.exec) : ["--subagent", opts.role ?? "explorer"]),
     "-m",
     spec,
     "--filter",
     EXPLORER_EVENT_FILTER.join(","),
+    ...(opts.check && "resolve" in opts.check ? ["--eval-resolve", opts.check.resolve] : []),
+    ...(opts.check && "expect" in opts.check ? ["--eval-expect", opts.check.expect] : []),
     "--prompt-file",
     promptFile,
+  ];
+}
+
+// A run without a role: the system prompt file (or none) and the tools
+// (none, offered only, or run). Same flags a ZDX helper or subagent child
+// uses (`core::subagent::build_exec_args`), plus `--stop-at-tool-calls`.
+// Background execution is always off, so the tools sent are exactly the
+// ones chosen: no `background` option and no job tools are added.
+export interface ExecShape {
+  systemFile?: string;
+  tools: string[];
+  stop: boolean;
+}
+
+export function execFlags(shape: ExecShape): string[] {
+  return [
+    ...(shape.systemFile ? ["--effective-system-prompt-file", shape.systemFile] : ["--no-system-prompt"]),
+    ...(shape.tools.length ? ["--tools", shape.tools.join(",")] : ["--no-tools"]),
+    "--no-background-commands",
+    ...(shape.tools.length && shape.stop ? ["--stop-at-tool-calls"] : []),
   ];
 }
 
@@ -67,8 +91,24 @@ export interface FileWriteRecord {
   in_artifact_dir: boolean;
 }
 
+// Token counts as the shared usage report counts them: a record with prompt
+// tokens (input, cache read, or cache write) starts one request; output-only
+// fragments and timing-only records add none. `completed` counts responses
+// that finished (records with a duration), so a response whose prompt
+// tokens were never reported shows up as missing usage, not as zero.
+export interface UsageSplit {
+  input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+  requests: number;
+  completed: number;
+}
+
 export interface ExplorerObservation {
   answer: string | null;
+  usage?: UsageSplit;
+  tool_inputs?: Array<{ name: string; input: unknown }>;
   turn_status?: string;
   errors: string[];
   retries: number;
@@ -129,9 +169,12 @@ export class ExplorerEventCollector {
     bash_commands: 0,
   };
 
-  constructor(root: string | null, artifactDir: string | null = null) {
+  private keepInputs: boolean;
+
+  constructor(root: string | null, artifactDir: string | null = null, keepInputs = false) {
     this.root = root;
     this.artifactDir = artifactDir;
+    this.keepInputs = keepInputs;
   }
 
   // Returns true when the event changed visible progress.
@@ -144,6 +187,7 @@ export class ExplorerEventCollector {
         this.obs.tool_counts[name] = (this.obs.tool_counts[name] ?? 0) + 1;
         if (name === "bash") this.obs.bash_commands += 1;
         this.obs.tool_calls.push({ id: String(ev.id), name, summary: this.summarize(name, input) });
+        if (this.keepInputs) (this.obs.tool_inputs ??= []).push({ name, input: ev.input ?? null });
         return true;
       }
       case "tool_completed": {
@@ -183,13 +227,20 @@ export class ExplorerEventCollector {
         return true;
       }
       case "usage_update": {
-        this.sawUsage = true;
-        this.obs.tokens_in =
-          (this.obs.tokens_in ?? 0) +
-          (Number(ev.input_tokens) || 0) +
-          (Number(ev.cache_read_input_tokens) || 0) +
-          (Number(ev.cache_creation_input_tokens) || 0);
-        this.obs.tokens_out = (this.obs.tokens_out ?? 0) + (Number(ev.output_tokens) || 0);
+        const input = Number(ev.input_tokens) || 0;
+        const read = Number(ev.cache_read_input_tokens) || 0;
+        const write = Number(ev.cache_creation_input_tokens) || 0;
+        const output = Number(ev.output_tokens) || 0;
+        const u = (this.obs.usage ??= { input: 0, cache_read: 0, cache_write: 0, output: 0, requests: 0, completed: 0 });
+        if (input || read || write || output) this.sawUsage = true;
+        u.input += input;
+        u.cache_read += read;
+        u.cache_write += write;
+        u.output += output;
+        if (input || read || write) u.requests += 1;
+        if (typeof ev.duration_ms === "number") u.completed += 1;
+        this.obs.tokens_in = (this.obs.tokens_in ?? 0) + input + read + write;
+        this.obs.tokens_out = (this.obs.tokens_out ?? 0) + output;
         if (this.obs.ttft_ms === undefined && typeof ev.ttft_ms === "number") this.obs.ttft_ms = ev.ttft_ms;
         if (typeof ev.model === "string" && ev.model) {
           const served = `${ev.provider ? `${String(ev.provider)}:` : ""}${ev.model}`;
@@ -225,6 +276,7 @@ export class ExplorerEventCollector {
     if (!this.sawUsage) {
       delete this.obs.tokens_in;
       delete this.obs.tokens_out;
+      delete this.obs.usage;
     }
     return this.obs;
   }
@@ -258,9 +310,32 @@ export interface ExplorerRunRequest {
   role?: string;
   threadId?: string;
   artifactDir?: string;
+  // Without a role: the system prompt (null sends none) and tool shape.
+  exec?: { system: string | null; tools: string[]; stop: boolean };
+  // The reviewed input digest: zdx refuses to send anything else.
+  expect?: string;
   signal: AbortSignal;
   onProgress?: (obs: ExplorerObservation) => void;
 }
+
+// What `zdx exec --eval-resolve` reports a run's first request carries,
+// with the trial's own folder, home and thread shown as placeholders.
+// `route` is where it goes, as the built client resolved it: the
+// account-qualified model and the destination without a path, query or
+// credentials; `destination_id` fingerprints the whole URL.
+export interface ResolvedInput {
+  digest: string;
+  model: string;
+  provider: string;
+  route: { model: string; provider: string; account: string | null; destination: string; destination_id: string };
+  thinking: string;
+  system: string | null;
+  tools: Array<{ name: string; description: string; input_schema: unknown }>;
+  messages: Array<{ role: string; content: unknown }>;
+  added_by_route: Array<{ label: string; text: string }>;
+}
+
+export type ResolveRequest = Omit<ExplorerRunRequest, "signal" | "onProgress" | "expect" | "traceDir" | "rootIsEmptyDir" | "artifactDir">;
 
 export interface ExplorerRunResult {
   obs: ExplorerObservation;
@@ -273,7 +348,9 @@ export interface ExplorerBackend {
   readonly id: string;
   version?(): Promise<string>;
   run(req: ExplorerRunRequest): Promise<ExplorerRunResult>;
+  resolve(req: ResolveRequest): Promise<ResolvedInput>;
 }
+
 
 export class NativeExplorerBackend implements ExplorerBackend {
   readonly id = "zdx-native-explorer";
@@ -291,21 +368,68 @@ export class NativeExplorerBackend implements ExplorerBackend {
     return code === 0 ? text.trim() : "unknown";
   }
 
-  async run(req: ExplorerRunRequest): Promise<ExplorerRunResult> {
+  private async prepare(req: ResolveRequest) {
     await fs.mkdir(req.runDir, { recursive: true, mode: 0o700 });
     const promptFile = path.join(req.runDir, "prompt.txt");
     await fs.writeFile(promptFile, req.prompt, { mode: 0o600 });
+    let exec: ExecShape | undefined;
+    if (req.exec) {
+      exec = { tools: req.exec.tools, stop: req.exec.stop };
+      if (req.exec.system !== null) {
+        exec.systemFile = path.join(req.runDir, "system.txt");
+        await fs.writeFile(exec.systemFile, req.exec.system, { mode: 0o600 });
+      }
+    }
+    const env = trialEnv(this.env, req.runDir);
+    if (req.skillDigest) env.ZDX_EVAL_SKILL_SHA256 = req.skillDigest;
+    return { promptFile, exec, env };
+  }
+
+  // Runs the same command as the trial, up to the first provider request,
+  // and returns what that request would carry. Nothing is sent.
+  async resolve(req: ResolveRequest): Promise<ResolvedInput> {
+    const { promptFile, exec, env } = await this.prepare(req);
+    const out = path.join(req.runDir, "resolved.json");
+    const args = nativeExplorerArgs(this.bin, req.root, modelSpec(req.model, req.thinking), promptFile, undefined, {
+      role: req.role, threadId: req.threadId, exec, check: { resolve: out },
+    });
+    const proc = Bun.spawn({
+      cmd: ["/bin/sh", "-c", 'umask 077; exec "$@"', "zbench-resolve", ...args],
+      cwd: req.root,
+      stdin: this.env.ZDX_EVAL_PROFILE ? 0 : "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env,
+    });
+    const [stdout, stderr, code] = await collectChild(proc);
+    const resolved = await fs.readFile(out, "utf8").then((text) => JSON.parse(text) as ResolvedInput).catch(() => null);
+    if (!resolved || typeof resolved.digest !== "string") {
+      const errors = stdout.split("\n").flatMap((line) => {
+        try {
+          const ev = JSON.parse(line);
+          return ev?.type === "error" ? [`${String(ev.kind ?? "error")}: ${String(ev.message ?? "")}`] : [];
+        } catch {
+          return [];
+        }
+      });
+      throw new WorkspaceError(`ZDX could not prepare this setup. ${runError(code, errors, stderr)}`, 400);
+    }
+    return resolved;
+  }
+
+  async run(req: ExplorerRunRequest): Promise<ExplorerRunResult> {
+    const { promptFile, exec, env } = await this.prepare(req);
     const eventsFile = path.join(req.runDir, "events.jsonl");
-    const collector = new ExplorerEventCollector(req.rootIsEmptyDir ? null : req.root, req.artifactDir ?? null);
+    const collector = new ExplorerEventCollector(req.rootIsEmptyDir ? null : req.root, req.artifactDir ?? null, Boolean(req.exec?.stop));
 
     const started = performance.now();
     // Capture is only on when this run asked for it, never from an inherited
     // ZDX_DEBUG_TRACE. umask 077 keeps trace files owner-only as zdx writes them.
-    const env = trialEnv(this.env, req.runDir);
-    if (req.skillDigest) env.ZDX_EVAL_SKILL_SHA256 = req.skillDigest;
     const args = nativeExplorerArgs(this.bin, req.root, modelSpec(req.model, req.thinking), promptFile, req.traceDir, {
       role: req.role,
       threadId: req.threadId,
+      exec,
+      ...(req.expect ? { check: { expect: req.expect } } : {}),
     });
     let proc;
     try {
@@ -354,13 +478,16 @@ export class NativeExplorerBackend implements ExplorerBackend {
     });
     const durationMs = Math.round(performance.now() - started);
     const obs = collector.finish();
+    // With request capture on, zdx keeps raw error events in the trace
+    // folder; stderr goes beside them. Both leave with the capture.
+    if (req.traceDir && stderr.trim()) {
+      await fs.writeFile(path.join(req.traceDir, "stderr.txt"), stderr, { mode: 0o600 }).catch(() => undefined);
+    }
 
     let error: string | undefined;
     if (req.signal.aborted) error = "Canceled.";
-    else if (code !== 0) {
-      const last = stderr.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").at(-1);
-      error = `zdx exited with code ${code}${obs.errors.length ? `: ${obs.errors.at(-1)}` : last ? `: ${last}` : ""}`;
-    } else if (!obs.answer) error = obs.errors.at(-1) ?? "Explorer returned no answer.";
+    else if (code !== 0) error = runError(code, obs.errors, stderr);
+    else if (!obs.answer && !obs.tool_inputs?.length) error = obs.errors.at(-1) ?? "The run returned no answer.";
     return { obs, durationMs, exitCode: code, error };
   }
 }

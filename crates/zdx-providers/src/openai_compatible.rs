@@ -20,6 +20,11 @@ pub struct OpenAICompatibleClient {
 }
 
 impl OpenAICompatibleClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     /// # Errors
     /// Returns an error if the request fails.
     pub async fn send_messages_stream(

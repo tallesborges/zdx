@@ -16,8 +16,23 @@ use crate::core::thread_persistence as tp;
 /// Builds the TLDR prompt: the rules and the transcript, nothing else. Also
 /// returns the size of each part.
 fn build_tldr_prompt(transcript: &str) -> (String, zdx_types::PromptBytes) {
-    zdx_types::fill_helper_template(
+    fill_tldr_prompt(
         crate::assets::bundled().thread_tldr_prompt_template,
+        transcript,
+    )
+}
+
+/// The TLDR helper input from `template` and the trimmed transcript.
+/// Production passes the bundled template; Eval passes the same or an edited
+/// copy.
+#[must_use]
+pub fn render_tldr_prompt(template: &str, transcript: &str) -> String {
+    fill_tldr_prompt(template, transcript).0
+}
+
+fn fill_tldr_prompt(template: &str, transcript: &str) -> (String, zdx_types::PromptBytes) {
+    zdx_types::fill_helper_template(
+        template,
         &[(
             "{{TRANSCRIPT}}",
             zdx_types::HelperPart::Transcript,

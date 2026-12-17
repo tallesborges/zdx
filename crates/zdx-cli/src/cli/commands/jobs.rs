@@ -345,6 +345,8 @@ fn job_exec_options<'a>(
         steer_file: None,
         worker: false,
         helper_prompt_parts: None,
+        stop_at_tool_calls: false,
+        eval_input: None,
     }
 }
 

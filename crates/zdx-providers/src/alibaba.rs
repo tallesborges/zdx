@@ -78,6 +78,11 @@ pub struct AlibabaClient {
 }
 
 impl AlibabaClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.inner.base_url()
+    }
+
     pub fn new(config: AlibabaConfig) -> Self {
         let mut extra_body = HashMap::new();
         if config.thinking_enabled {

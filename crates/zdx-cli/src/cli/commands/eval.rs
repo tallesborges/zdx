@@ -13,19 +13,24 @@ macro_rules! files {
 const APP: &[(&str, &[u8])] = files![
     "public/index.html",
     "public/app.js",
+    "public/compose.js",
     "public/markdown.js",
     "public/styles.css",
     "src/artifacts.ts",
     "src/backend.ts",
     "src/cli.ts",
     "src/explorer.ts",
+    "src/importer.ts",
     "src/instructions.ts",
     "src/judge.ts",
     "src/loader.ts",
     "src/picker.ts",
+    "src/prepare.ts",
     "src/runner.ts",
     "src/schema.ts",
     "src/server.ts",
+    "src/setups.ts",
+    "src/task.ts",
     "src/trace.ts",
     "src/workspace.ts",
 ];
@@ -118,4 +123,27 @@ pub fn run(port: u16, no_open: bool) -> Result<()> {
 #[cfg(not(unix))]
 pub fn run(_: u16, _: bool) -> Result<()> {
     anyhow::bail!("Eval requires Unix")
+}
+
+/// `zdx eval-prepare`: one JSON request on stdin, one JSON reply on stdout.
+/// Eval runs it with `ZDX_HOME` set to the profile it reads. Nothing is
+/// logged or written; a failure is `{"error": ...}` with exit status 1.
+pub fn prepare() -> Result<()> {
+    use std::io::Read;
+
+    let mut input = String::new();
+    std::io::stdin().take(16 << 20).read_to_string(&mut input)?;
+    let reply = serde_json::from_str(&input)
+        .map_err(anyhow::Error::new)
+        .and_then(zdx_engine::eval_inputs::answer);
+    match reply {
+        Ok(value) => {
+            println!("{value}");
+            Ok(())
+        }
+        Err(err) => {
+            println!("{}", serde_json::json!({ "error": format!("{err:#}") }));
+            std::process::exit(1);
+        }
+    }
 }

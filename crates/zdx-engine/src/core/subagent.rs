@@ -217,7 +217,7 @@ pub async fn spawn_exec_subagent(
     prompt: &str,
     options: &ExecSubagentOptions,
 ) -> Result<SpawnedSubagent> {
-    let prompt = prompt.trim();
+    let prompt = child_prompt(prompt);
     ensure!(!prompt.is_empty(), "Subagent prompt cannot be empty");
 
     let exe = std::env::current_exe().context("Failed to get executable path")?;
@@ -781,6 +781,13 @@ fn build_exec_args(
 
 fn normalize_optional(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The prompt text a child run receives: the caller's text, trimmed. Eval
+/// sends helper inputs through the same function.
+#[must_use]
+pub fn child_prompt(prompt: &str) -> &str {
+    prompt.trim()
 }
 
 fn write_prompt_file(prompt: &str) -> Result<TempPromptFile> {

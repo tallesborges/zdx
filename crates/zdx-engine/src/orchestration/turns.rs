@@ -313,6 +313,8 @@ pub async fn run_profile(turn: ProfileTurn) {
         steer: Some(steer),
         run_lease: Some(run_lease),
         helper_prompt_parts: None,
+        stop_at_tool_calls: false,
+        eval_input: None,
     };
     run_and_persist(
         &thread_id,
@@ -426,6 +428,8 @@ pub async fn run_ordinary(turn: OrdinaryTurn) {
         steer: Some(steer),
         run_lease: Some(prepared.run_lease),
         helper_prompt_parts: None,
+        stop_at_tool_calls: false,
+        eval_input: None,
     };
     run_and_persist(
         &thread_id,

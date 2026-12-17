@@ -166,9 +166,35 @@ fn build_handoff_prompt(
     next_message: &str,
     capabilities: &str,
 ) -> (String, zdx_types::PromptBytes) {
+    fill_handoff_prompt(
+        crate::assets::bundled().handoff_prompt_template,
+        thread_content,
+        next_message,
+        capabilities,
+    )
+}
+
+/// The handoff helper input from `template`. Production passes the bundled
+/// template; Eval passes the same or an edited copy.
+#[must_use]
+pub fn render_handoff_prompt(
+    template: &str,
+    thread_content: &str,
+    next_message: &str,
+    capabilities: &str,
+) -> String {
+    fill_handoff_prompt(template, thread_content, next_message, capabilities).0
+}
+
+fn fill_handoff_prompt(
+    template: &str,
+    thread_content: &str,
+    next_message: &str,
+    capabilities: &str,
+) -> (String, zdx_types::PromptBytes) {
     use zdx_types::HelperPart;
     zdx_types::fill_helper_template(
-        crate::assets::bundled().handoff_prompt_template,
+        template,
         &[
             ("{{CAPABILITIES}}", HelperPart::Capabilities, capabilities),
             ("{{THREAD_CONTENT}}", HelperPart::Transcript, thread_content),

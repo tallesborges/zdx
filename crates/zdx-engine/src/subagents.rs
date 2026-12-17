@@ -444,7 +444,9 @@ fn verify_eval_inputs(
         bail!("Eval requires the built-in role. A custom role takes precedence.");
     }
     let expected = std::env::var_os("ZDX_EVAL_SKILL_SHA256");
-    if definition.name == EXPLORER_SUBAGENT_NAME && expected.is_none() {
+    // Explorer, Oracle, and the orchestrator profile carry no skill to check;
+    // instruction variants exist only for the HTML specialist.
+    if definition.name != "html-artifact-specialist" && expected.is_none() {
         return Ok(());
     }
     let ([skill], [loaded]) = (skills.allowed.as_slice(), skills.auto_loaded.as_slice()) else {

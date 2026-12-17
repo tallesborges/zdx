@@ -238,6 +238,15 @@ pub struct GithubCopilotClient {
 }
 
 impl GithubCopilotClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        match &self.route {
+            Route::Messages(client) => client.base_url(),
+            Route::Responses { config, .. } => config.base_url.clone(),
+            Route::Completions(client) => client.base_url(),
+        }
+    }
+
     pub fn new(config: GithubCopilotConfig) -> Self {
         let api = config
             .api_hint

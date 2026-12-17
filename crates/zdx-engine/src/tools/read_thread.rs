@@ -109,8 +109,27 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
 
 /// The prompt, and the size of each part it was filled with.
 fn build_read_thread_prompt(thread_content: &str, goal: &str) -> (String, PromptBytes) {
-    fill_helper_template(
+    fill_read_thread_prompt(
         crate::assets::bundled().read_thread_prompt_template,
+        thread_content,
+        goal,
+    )
+}
+
+/// The `Read_Thread` helper input from `template`. Production passes the
+/// bundled template; Eval passes the same or an edited copy.
+#[must_use]
+pub fn render_read_thread_prompt(template: &str, thread_content: &str, goal: &str) -> String {
+    fill_read_thread_prompt(template, thread_content, goal).0
+}
+
+fn fill_read_thread_prompt(
+    template: &str,
+    thread_content: &str,
+    goal: &str,
+) -> (String, PromptBytes) {
+    fill_helper_template(
+        template,
         &[
             ("{{THREAD_CONTENT}}", HelperPart::Transcript, thread_content),
             ("{{GOAL}}", HelperPart::Goal, goal),

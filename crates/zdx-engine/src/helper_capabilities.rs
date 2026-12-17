@@ -31,13 +31,19 @@ pub fn build_helper_capabilities(root: &Path) -> String {
     let Ok(config) = Config::load_layered(&config_layer_paths_for(root)) else {
         return String::new();
     };
+    build_helper_capabilities_with(&config, root)
+}
 
+/// [`build_helper_capabilities`] with the config already loaded for `root`
+/// (Eval loads it from the profile it reads).
+#[must_use]
+pub fn build_helper_capabilities_with(config: &Config, root: &Path) -> String {
     let subagents = if config.subagents.enabled {
         subagents::list_summaries(root).unwrap_or_default()
     } else {
         Vec::new()
     };
-    let skills = load_configured_skills(&config, root).skills;
+    let skills = load_configured_skills(config, root).skills;
 
     let mut sections: Vec<String> = Vec::new();
     if let Some(section) = render_list(

@@ -5,7 +5,8 @@ import path from "node:path";
 import { ExplorerEventCollector, type ExplorerBackend, type ExplorerRunRequest, type ExplorerRunResult } from "../src/explorer";
 import { ExperimentService, type ModelCatalog } from "../src/runner";
 import { createServer } from "../src/server";
-import { buildCallView, finalizeTrace, readTraceSummary } from "../src/trace";
+import { buildCallView, finalizeTrace, inspectCapture, readTraceSummary, requestEvidence } from "../src/trace";
+import { fakeResolve, launch } from "./fakes";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -37,6 +38,7 @@ const chatBody = (msgs: unknown[]) => ({
 class TracingExplorer implements ExplorerBackend {
   readonly id = "tracing-fake";
   calls: ExplorerRunRequest[] = [];
+  resolve = fakeResolve;
   async run(req: ExplorerRunRequest): Promise<ExplorerRunResult> {
     this.calls.push(req);
     if (req.traceDir && !req.model.startsWith("google-antigravity")) {
@@ -87,6 +89,36 @@ describe("trace files", () => {
     expect(gem.tools[0].name).toBe("read");
   });
 
+  test("reads the reasoning a Gemini request sent: a level or a budget as sent, never one from the other", async () => {
+    const meta = { file: "f", ms: 1, n: 0, request_bytes: 1, response_bytes: null };
+    // Bodies shaped like zdx's Gemini serializer (`generationConfig.thinkingConfig`).
+    const gemini = (thinkingConfig?: Record<string, unknown>) => ({
+      contents: [{ role: "user", parts: [{ text: "q" }] }],
+      generationConfig: { maxOutputTokens: 1024, ...(thinkingConfig ? { thinkingConfig } : {}) },
+    });
+    const sent = (body: Record<string, unknown>) => {
+      const e = requestEvidence(buildCallView(body, meta, 0, ""));
+      return { effort: e.effort, thinking_budget: e.thinking_budget };
+    };
+    expect(sent(gemini({ thinkingLevel: "medium", includeThoughts: true }))).toEqual({ effort: "medium", thinking_budget: undefined });
+    expect(sent(gemini({ thinkingBudget: 8192, includeThoughts: true }))).toEqual({ effort: undefined, thinking_budget: 8192 });
+    expect(sent(gemini({ thinkingBudget: 0 }))).toEqual({ effort: undefined, thinking_budget: 0 });
+    // Cloud Code Assist wraps the same config under `request`.
+    expect(sent({ model: "m", project: "p", request: gemini({ thinkingBudget: 1024 }) })).toEqual({ effort: undefined, thinking_budget: 1024 });
+    // Nothing captured stays unknown, and an odd value is not read as one.
+    expect(sent(gemini())).toEqual({ effort: undefined, thinking_budget: undefined });
+    expect(sent(gemini({ thinkingLevel: 3, thinkingBudget: "high" }))).toEqual({ effort: undefined, thinking_budget: undefined });
+
+    // The same from capture files, as a run records them.
+    const dir = await tmp("zb-gemini-");
+    await fs.writeFile(path.join(dir, "gemini_1_0_request.json"), JSON.stringify(gemini({ thinkingLevel: "high" })));
+    await fs.writeFile(path.join(dir, "gemini_2_1_request.json"), JSON.stringify(gemini({ thinkingBudget: 0 })));
+    await fs.writeFile(path.join(dir, "gemini_3_2_request.json"), JSON.stringify(gemini()));
+    const { calls } = await finalizeTrace(dir);
+    const evidence = await inspectCapture(dir, calls);
+    expect(evidence.map((e) => [e.effort, e.thinking_budget])).toEqual([["high", undefined], [undefined, 0], [undefined, undefined]]);
+  });
+
   test("finalize deletes response streams, keeps requests owner-only, and summary tracks new messages", async () => {
     const dir = await tmp("zb-trace-");
     await fs.writeFile(path.join(dir, "m_1_0_request.json"), JSON.stringify(chatBody([{ role: "user", content: "q" }])), { mode: 0o644 });
@@ -111,11 +143,11 @@ describe("request capture in experiments", () => {
     const backend = new TracingExplorer();
     const experiments = new ExperimentService({ dataDir, backend, catalog });
 
-    const off = await experiments.create({ prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
+    const off = await launch(experiments, { prompt: "p", root: null, runs: [{ model: "provider-a:model-alpha" }], confirm: true });
     await experiments.waitIdle(off.id);
     expect(backend.calls[0].traceDir).toBeUndefined();
 
-    const on = await experiments.create({
+    const on = await launch(experiments, {
       prompt: "SYNTH-PROMPT",
       root: null,
       runs: [{ model: "provider-a:model-alpha" }, { model: "google-antigravity:model-g" }],

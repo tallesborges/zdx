@@ -167,6 +167,11 @@ pub struct MetaClient {
 }
 
 impl MetaClient {
+    /// The base URL requests go to.
+    pub fn base_url(&self) -> String {
+        self.config.base_url.clone()
+    }
+
     pub fn new(config: MetaConfig) -> Self {
         Self {
             api_key: config.api_key,
