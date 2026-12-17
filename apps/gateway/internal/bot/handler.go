@@ -357,7 +357,7 @@ func (h *Handler) Dispatch(ctx context.Context, in Incoming) {
 		return
 	}
 	in = queued
-	h.Queues.Enqueue(KeyOf(m.Chat.ID, topic), func(ctx context.Context) { h.intake(ctx, in, false) })
+	h.Queues.Enqueue(KeyOf(m.Chat.ID, topic), func(ctx context.Context) { h.intake(ctx, in) })
 }
 
 func (h *Handler) notify(ctx context.Context, chat int64, topic, reply *int64, text string) {
@@ -372,9 +372,9 @@ func (h *Handler) notify(ctx context.Context, chat int64, topic, reply *int64, t
 // its own goroutine. The order follows the Rust bot: worker mirror topics
 // get everything verbatim before any command interpretation.
 //
-// btw marks a message that skipped the queue as a /btw question (bypass):
+// in.btw marks a message that skipped the queue as a /btw question (bypass):
 // it never runs a turn.
-func (h *Handler) intake(ctx context.Context, in Incoming, btw bool) {
+func (h *Handler) intake(ctx context.Context, in Incoming) {
 	m := in.Message
 	chat := m.Chat.ID
 	topic := m.EffectiveThreadID()
@@ -401,14 +401,12 @@ func (h *Handler) intake(ctx context.Context, in Incoming, btw bool) {
 		return
 	}
 	h.topics.remember(KeyOf(chat, topic), info.ThreadID)
-	if btw && !h.topics.sameThread(KeyOf(chat, topic), info.ThreadID) {
-		// The topic now runs another thread than the one the bypass
-		// matched: handle the message in order after all.
-		h.Queues.Enqueue(KeyOf(chat, topic), func(ctx context.Context) { h.intake(ctx, in, false) })
-		return
-	}
 	mirror := info.Kind == TopicWorkerMirror
 	general := m.Chat.IsForumEnabled() && topic == nil
+	if b := in.btw; b != nil && (mirror || general || b.thread != info.ThreadID || h.Bypass.BtwCommandID(b.thread, in.Synthetic) != b.commandID) {
+		h.notifyHTML(ctx, chat, topic, reply, h.Bypass.StaleBtwInput())
+		return
+	}
 	media := in.hasMedia()
 	// Text or a flattened rich message (Rust plain_text).
 	plain := m.PlainText()
@@ -420,12 +418,6 @@ func (h *Handler) intake(ctx context.Context, in Incoming, btw bool) {
 		if text := strings.TrimSpace(*plain); h.command(ctx, in, info, text, false, reply) || h.staged(ctx, in, info, text, "", false, reply) {
 			return
 		}
-	}
-	if btw {
-		// The session ended before this question ran (cancelled, or taken
-		// by an earlier input). It must not become a turn.
-		h.notifyHTML(ctx, chat, topic, reply, h.Bypass.StaleBtwInput())
-		return
 	}
 	if general {
 		if h.Topics == nil {

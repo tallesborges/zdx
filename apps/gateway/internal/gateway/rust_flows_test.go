@@ -98,6 +98,10 @@ func newFlowTelegram(t *testing.T) *flowTelegram {
 		topic := body["topic"]
 		f.mu.Unlock()
 		switch method {
+		case "getFile":
+			io.WriteString(w, `{"ok":true,"result":{"file_id":"note","file_path":"voice.oga"}}`)
+		case "voice.oga":
+			io.WriteString(w, "synthetic audio")
 		case "sendMessage", "sendDocument", "sendPhoto", "forwardMessage":
 			fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"chat":{"id":-100,"type":"supergroup","is_forum":true},"date":1}}`, id)
 		case "createForumTopic":

@@ -142,7 +142,7 @@ func (h *Handler) openTopic(ctx context.Context, in Incoming) {
 		routed.Grouped = append(routed.Grouped, inTopic(g, topicID))
 	}
 	routed.FromGeneral = true
-	h.Queues.Enqueue(KeyOf(chat, &topic), func(ctx context.Context) { h.intake(ctx, routed, false) })
+	h.Queues.Enqueue(KeyOf(chat, &topic), func(ctx context.Context) { h.intake(ctx, routed) })
 	h.Topics.ScheduleLauncherRepost(ctx, chat)
 }
 

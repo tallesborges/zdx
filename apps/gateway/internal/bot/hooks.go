@@ -34,6 +34,8 @@ type CommandRequest struct {
 	// Synthetic: a bot-made message (Incoming.Synthetic). It never starts
 	// or answers a staged command.
 	Synthetic bool
+	// BtwCommandID binds a bypassed question to the command that requested it.
+	BtwCommandID int64
 }
 
 // Synthetic messages. Rule: text the bot builds itself and dispatches as a
@@ -100,28 +102,33 @@ func (h *Handler) command(ctx context.Context, in Incoming, info TopicInfo, text
 	if h.Commands == nil || len(text) == 0 || text[0] != '/' {
 		return false
 	}
-	claimed := h.Commands.HandleCommand(ctx, h.commandRequest(in, info, text, loaded, reply))
-	if claimed && !loaded && !in.Synthetic && telegram.CommandMatches(text, "/btw") {
-		h.topics.btwCommand(KeyOf(m.Chat.ID, m.EffectiveThreadID()), info.ThreadID, m.ID)
-	}
-	return claimed
+	return h.Commands.HandleCommand(ctx, h.commandRequest(in, info, text, loaded, reply))
 }
 
-// staged offers a plain message to a live staged command.
+// The session can end while a voice note is transcribed. A bypassed
+// question that staging declines must not fall through to a normal turn.
 func (h *Handler) staged(ctx context.Context, in Incoming, info TopicInfo, text, transcript string, loaded bool, reply *int64) bool {
 	s, ok := h.Commands.(StagingHook)
-	if !ok {
+	if ok && s.StagedInput(ctx, h.commandRequest(in, info, text, loaded, reply), transcript, in.Synthetic) {
+		return true
+	}
+	if in.btw == nil {
 		return false
 	}
-	return s.StagedInput(ctx, h.commandRequest(in, info, text, loaded, reply), transcript, in.Synthetic)
+	h.notifyHTML(ctx, in.Message.Chat.ID, in.Message.EffectiveThreadID(), reply, h.Bypass.StaleBtwInput())
+	return true
 }
 
 func (h *Handler) commandRequest(in Incoming, info TopicInfo, text string, loaded bool, reply *int64) CommandRequest {
 	m := in.Message
-	return CommandRequest{
+	req := CommandRequest{
 		Message: m, Text: text, Topic: info, Root: h.RootForChat(m.Chat.ID), ReplyTo: reply,
 		HasLoadedImagesOrAudio: loaded, Synthetic: in.Synthetic,
 	}
+	if in.btw != nil {
+		req.BtwCommandID = in.btw.commandID
+	}
+	return req
 }
 
 // firstTranscript is the first voice transcript of a message, "" for none.
@@ -141,11 +148,15 @@ func firstTranscript(r intake.Result) string {
 type QueueBypass interface {
 	// BypassesQueue reports a command that skips the queue.
 	BypassesQueue(text string) bool
-	// AwaitingBtwInput reports a live /btw session on threadID that takes
-	// a message (never a synthetic one).
-	AwaitingBtwInput(threadID string, synthetic bool) bool
+	// BtwCommandID is the live /btw command's message ID, or zero.
+	BtwCommandID(threadID string, synthetic bool) int64
 	// StaleBtwInput answers a bypassed question whose session ended.
 	StaleBtwInput() string
+}
+
+type btwInput struct {
+	thread    string
+	commandID int64
 }
 
 // bypass runs in off its topic's queue when QueueBypass says so. A /btw
@@ -157,72 +168,45 @@ func (h *Handler) bypass(ctx context.Context, in Incoming) bool {
 		return false
 	}
 	m := in.Message
-	key := KeyOf(m.Chat.ID, m.EffectiveThreadID())
-	btw := false
-	switch {
-	case !in.hasMedia() && m.Text != nil && h.Bypass.BypassesQueue(strings.TrimSpace(*m.Text)):
-	case h.topics.btwCandidate(key, m.ID, func(thread string) bool { return h.Bypass.AwaitingBtwInput(thread, in.Synthetic) }):
-		btw = true
-	default:
-		return false
+	command := !in.hasMedia() && m.Text != nil && h.Bypass.BypassesQueue(strings.TrimSpace(*m.Text))
+	if !command && in.btw == nil {
+		thread := h.topics.thread(KeyOf(m.Chat.ID, m.EffectiveThreadID()))
+		id := h.Bypass.BtwCommandID(thread, in.Synthetic)
+		if id == 0 || m.ID <= id {
+			return false
+		}
+		in.btw = &btwInput{thread: thread, commandID: id}
 	}
 	h.standalone.Add(1)
 	h.busy.Add(1)
 	go func() {
 		defer h.standalone.Done()
 		defer h.busy.Add(-1)
-		h.intake(ctx, in, btw)
+		h.intake(ctx, in)
 	}()
 	return true
-}
-
-// topicMemo is what intake last learned about a topic: the thread it
-// resolved to, and the newest /btw command a hook claimed there.
-type topicMemo struct {
-	thread string
-	btw    int64
 }
 
 // topicMemos remembers topics for the queue bypass, which runs on the
 // polling loop and can not ask Rust.
 type topicMemos struct {
 	mu sync.Mutex
-	m  map[TopicKey]topicMemo
+	m  map[TopicKey]string
 }
 
 func (t *topicMemos) remember(key TopicKey, thread string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.m == nil {
-		t.m = map[TopicKey]topicMemo{}
+		t.m = map[TopicKey]string{}
 	}
-	memo := t.m[key]
-	if memo.thread != thread {
-		memo = topicMemo{thread: thread}
-	}
-	t.m[key] = memo
+	t.m[key] = thread
 }
 
-func (t *topicMemos) btwCommand(key TopicKey, thread string, id int64) {
+func (t *topicMemos) thread(key TopicKey) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if memo, ok := t.m[key]; ok && memo.thread == thread && id > memo.btw {
-		memo.btw = id
-		t.m[key] = memo
-	}
-}
-
-func (t *topicMemos) sameThread(key TopicKey, thread string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.m[key].thread == thread
-}
-
-func (t *topicMemos) btwCandidate(key TopicKey, id int64, awaiting func(thread string) bool) bool {
-	t.mu.Lock()
-	memo, ok := t.m[key]
-	t.mu.Unlock()
-	return ok && memo.btw != 0 && id > memo.btw && awaiting(memo.thread)
+	return t.m[key]
 }
 
 // delivery is how a message joins its thread: as a steer into the running

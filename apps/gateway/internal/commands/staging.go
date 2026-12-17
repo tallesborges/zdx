@@ -97,13 +97,15 @@ type session struct {
 
 func (h *Handler) expired(s *session) bool { return h.now().Sub(s.created) > StagingTTL }
 
-// AwaitingBtwInput reports a live /btw session on threadID. Its question
-// opens a side topic, so the bot skips the topic's intake queue for it.
-func (h *Handler) AwaitingBtwInput(threadID string, synthetic bool) bool {
+// BtwCommandID identifies the session before the bot starts loading media.
+func (h *Handler) BtwCommandID(threadID string, synthetic bool) int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.sessions[threadID]
-	return !synthetic && s != nil && s.command == stageBtw && !h.expired(s)
+	if synthetic || s == nil || s.command != stageBtw || h.expired(s) {
+		return 0
+	}
+	return s.commandMessageID
 }
 
 // HasLiveSession reports a live staged command on threadID. Its input
@@ -189,37 +191,11 @@ func (h *Handler) track(threadID string, messageID int64) {
 	}
 }
 
-type inputKind int
-
-const (
-	notInput inputKind = iota
-	expiredInput
-	isInput
-)
-
-// classify decides whether the live session on threadID takes message id
-// as input. It removes the session only when it expired.
-func (h *Handler) classify(threadID string, id int64, synthetic bool) (inputKind, *session) {
-	if synthetic {
-		return notInput, nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	s := h.sessions[threadID]
-	switch {
-	case s == nil:
-		return notInput, nil
-	case h.expired(s):
-		delete(h.sessions, threadID)
-		return expiredInput, s
-	case id <= s.commandMessageID:
-		return notInput, nil
-	}
-	return isInput, s
-}
-
 func (h *Handler) staging(ctx context.Context, m Message, t Thread) bool {
-	if !m.Synthetic && !m.HasMedia {
+	if m.Synthetic {
+		return false
+	}
+	if !m.HasMedia {
 		if c, ok := stagedOf(m.Text); ok {
 			if !h.available(c) {
 				return false
@@ -228,23 +204,7 @@ func (h *Handler) staging(ctx context.Context, m Message, t Thread) bool {
 			return true
 		}
 	}
-	kind, s := h.classify(t.ID, m.ID, m.Synthetic)
-	switch kind {
-	case notInput:
-		return false
-	case expiredInput:
-		h.cleanup(ctx, m.Chat, s)
-		return false
-	}
-	if strings.TrimSpace(m.Text) == "/cancel" {
-		if s := h.take(t.ID); s != nil {
-			s.userMessages = append(s.userMessages, m.ID)
-			h.cleanup(ctx, m.Chat, s)
-		}
-		return true
-	}
-	h.stagedInput(ctx, m, t)
-	return true
+	return h.stagedInput(ctx, m, t)
 }
 
 func (h *Handler) startStaging(ctx context.Context, m Message, t Thread, c staged) {
@@ -284,14 +244,38 @@ func inputText(m Message) string {
 	return strings.TrimSpace(m.Transcript)
 }
 
-func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) {
+func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) bool {
+	input := inputText(m)
 	h.mu.Lock()
 	s := h.sessions[t.ID]
-	if s == nil {
+	if s == nil || m.BtwCommandID != 0 && (s.command != stageBtw || s.commandMessageID != m.BtwCommandID) {
 		h.mu.Unlock()
-		return
+		return false
+	}
+	if h.expired(s) {
+		delete(h.sessions, t.ID)
+		h.mu.Unlock()
+		h.cleanup(ctx, m.Chat, s)
+		return false
+	}
+	if m.ID <= s.commandMessageID {
+		h.mu.Unlock()
+		return false
 	}
 	s.userMessages = append(s.userMessages, m.ID)
+	if strings.TrimSpace(m.Text) == "/cancel" {
+		delete(h.sessions, t.ID)
+		h.mu.Unlock()
+		h.cleanup(ctx, m.Chat, s)
+		return true
+	}
+	// Bypassed questions run concurrently. Match and take the session under one lock.
+	if s.command == stageBtw && input != "" {
+		delete(h.sessions, t.ID)
+		h.mu.Unlock()
+		h.btwTopic(ctx, m, t, input, s)
+		return true
+	}
 	s.suggestion = nil
 	previous := s.suggestionMessageID
 	s.suggestionMessageID = nil
@@ -303,7 +287,6 @@ func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) {
 		}
 	}
 	reply := m.ID
-	input := inputText(m)
 	if input == "" {
 		hint := map[staged]string{
 			stageHandoff:       "Send text or a voice note to use as the handoff message, or /cancel to abort.",
@@ -313,16 +296,14 @@ func (h *Handler) stagedInput(ctx context.Context, m Message, t Thread) {
 		if msg := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: hint, MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: stagingKeyboard(command, r)}); msg != nil {
 			h.track(t.ID, msg.ID)
 		}
-		return
+		return true
 	}
-	switch command {
-	case stageBtw:
-		h.btwTopic(ctx, m, t, input)
-	case stageHandoff:
+	if command == stageHandoff {
 		h.handoffTopic(ctx, m, t, input)
-	default:
+	} else {
 		h.buildPrompt(ctx, m, t, input)
 	}
+	return true
 }
 
 func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input string) {
@@ -354,29 +335,29 @@ func (h *Handler) buildPrompt(ctx context.Context, m Message, t Thread, input st
 
 // btwTopic opens the side topic at once: no LLM call, no Accept. On
 // failure the session stays so the next message retries.
-func (h *Handler) btwTopic(ctx context.Context, m Message, t Thread, question string) {
-	s := h.take(t.ID)
-	var model *string
-	if s != nil {
-		model = s.model
-	}
+func (h *Handler) btwTopic(ctx context.Context, m Message, t Thread, question string, s *session) {
 	seed, err := h.Seeds.SideQuestionSeed(ctx, t.ID, question)
 	var topic seededTopic
 	if err == nil {
-		topic, err = h.seedTopic(ctx, m, t.ID, "Btw", seed, btwRecord(question, sourceURL(m)), "", model)
+		topic, err = h.seedTopic(ctx, m, t.ID, "Btw", seed, btwRecord(question, sourceURL(m)), "", s.model)
 	}
 	if err == nil {
 		h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: topicCreatedText("💬 <b>Side question created</b>", m.Chat, topic), MessageThreadID: m.Topic, DisablePreview: true})
-		if s != nil {
-			h.cleanup(ctx, m.Chat, s)
-		}
+		h.cleanup(ctx, m.Chat, s)
 		return
 	}
-	if s != nil {
-		h.put(t.ID, s)
+	text := "⚠️ Couldn't open the side topic:\n<pre>" + esc(err.Error()) + "</pre>"
+	h.mu.Lock()
+	if h.sessions[t.ID] != nil {
+		h.mu.Unlock()
+		h.cleanup(ctx, m.Chat, &session{botMessages: s.botMessages})
+		h.reply(ctx, m, text, nil)
+		return
 	}
+	h.sessions[t.ID] = s
+	h.mu.Unlock()
 	reply := m.ID
-	text := "⚠️ Couldn't open the side topic:\n<pre>" + esc(err.Error()) + "</pre>\nSend another message to retry, or /cancel."
+	text += "\nSend another message to retry, or /cancel."
 	if msg := h.send(ctx, telegram.TextSend{ChatID: m.Chat, Text: text, MessageThreadID: m.Topic, ReplyToMessageID: &reply, ReplyMarkup: stagingKeyboard(stageBtw, roleNone)}); msg != nil {
 		h.track(t.ID, msg.ID)
 	}

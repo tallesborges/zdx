@@ -39,6 +39,8 @@ type Incoming struct {
 	// Its answers quote the original across topics; its text titles the
 	// topic.
 	FromGeneral bool
+	// Keep the original /btw destination through transcription and download retries.
+	btw *btwInput
 }
 
 // MediaGroupKey identifies an album: chat, topic, sender, media group id.

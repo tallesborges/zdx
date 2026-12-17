@@ -210,7 +210,7 @@ func TestSyntheticMessagesNeverStageOrAnswer(t *testing.T) {
 	if len(r.d.sent) != 0 || len(r.topics.names) != 0 {
 		t.Fatal("no side topic opened")
 	}
-	if r.h.AwaitingBtwInput(threadOf7, true) || !r.h.AwaitingBtwInput(threadOf7, false) {
+	if r.h.BtwCommandID(threadOf7, true) != 0 || r.h.BtwCommandID(threadOf7, false) != 30 {
 		t.Fatal("only a user message skips the queue as the /btw question")
 	}
 }

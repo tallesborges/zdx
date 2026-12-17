@@ -145,8 +145,8 @@ var _ bot.QueueBypass = queueBypass{}
 
 func (q queueBypass) BypassesQueue(text string) bool { return commands.BypassesQueue(text) }
 
-func (q queueBypass) AwaitingBtwInput(threadID string, synthetic bool) bool {
-	return q.hook.AwaitingBtwInput(threadID, synthetic)
+func (q queueBypass) BtwCommandID(threadID string, synthetic bool) int64 {
+	return q.hook.BtwCommandID(threadID, synthetic)
 }
 
 func (queueBypass) StaleBtwInput() string { return commands.StaleBtwInput }

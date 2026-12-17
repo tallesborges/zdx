@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/tallesborges/zdx/apps/gateway/internal/engine"
+	"github.com/tallesborges/zdx/apps/gateway/internal/intake"
+	"github.com/tallesborges/zdx/apps/shared/telegram"
 )
 
 // btwHook is a fake commands package: /btw opens a session that takes the
 // next non-synthetic message; /cancel ends it.
 type btwHook struct {
 	mu       sync.Mutex
-	live     bool
+	command  int64
 	consumed []string
 	// expireBeforeInput ends the session between the bypass decision and
 	// the input.
@@ -28,43 +30,46 @@ func (b *btwHook) HandleCommand(_ context.Context, req CommandRequest) bool {
 	defer b.mu.Unlock()
 	switch req.Text {
 	case "/btw":
-		b.live = true
+		b.command = req.Message.ID
 		return true
 	case "/cancel":
-		b.live = false
+		b.command = 0
 		b.consumed = append(b.consumed, "/cancel")
 		return true
 	}
 	return false
 }
 
-func (b *btwHook) StagedInput(_ context.Context, req CommandRequest, _ string, synthetic bool) bool {
+func (b *btwHook) StagedInput(_ context.Context, req CommandRequest, transcript string, synthetic bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.synthetic = append(b.synthetic, synthetic)
 	if b.expireBeforeInput {
-		b.live = false
+		b.command = 0
 	}
-	if !b.live || synthetic {
+	if b.command == 0 || synthetic {
 		return false
 	}
-	b.live = false
-	b.consumed = append(b.consumed, req.Text)
+	b.command = 0
+	b.consumed = append(b.consumed, req.Text+transcript)
 	return true
 }
 
 func (b *btwHook) HasLiveSession(string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.live
+	return b.command != 0
 }
 
 func (b *btwHook) BypassesQueue(text string) bool { return text == "/btw" }
 
-func (b *btwHook) AwaitingBtwInput(_ string, synthetic bool) bool {
+func (b *btwHook) BtwCommandID(_ string, synthetic bool) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.live && !synthetic
+	if synthetic {
+		return 0
+	}
+	return b.command
 }
 
 func (b *btwHook) StaleBtwInput() string { return "STALE" }
@@ -139,6 +144,64 @@ func TestBtwCancelSkipsTheQueue(t *testing.T) {
 	h.standalone.Wait()
 	if got := hook.got(); len(got) != 1 || got[0] != "/cancel" {
 		t.Fatalf("/cancel must end the session off the queue: %v", got)
+	}
+}
+
+type voiceTranscript string
+
+func (s voiceTranscript) Transcribe(context.Context, intake.AudioFile) (*string, error) {
+	return ptr(string(s)), nil
+}
+
+func TestBtwVoiceDownloadRetry(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"live", "cancel", "replace", "reroute"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			tg := newFakeTG(t)
+			tg.files = map[string]string{"docs/note": "voice"}
+			tg.failing = map[string]bool{"docs/note": true}
+			svc := newFakeSvc(t, append(mediaCaps, engine.CapTranscribeAudio))
+			h, _ := mediaHandler(t, tg, svc)
+			h.Attachments.(*intake.Collector).Transcriber = voiceTranscript("question")
+			hook := &btwHook{}
+			h.Commands, h.Bypass = hook, hook
+			h.Dispatch(ctx, userMessage(t, 43, "/btw"))
+			h.Wait()
+			voice := userMessage(t, 44, "")
+			voice.Message.Text, voice.Message.Voice = nil, &telegram.File{FileID: "note"}
+			h.Dispatch(ctx, voice)
+			h.Wait()
+			offer := tg.of("sendMessage")
+			if len(offer) != 1 || !strings.Contains(fmtAny(offer[0].body["reply_markup"]), RetryGo) {
+				t.Fatalf("no download retry: %v", offer)
+			}
+			switch action {
+			case "cancel":
+				h.Dispatch(ctx, userMessage(t, 45, "/cancel"))
+			case "replace":
+				h.Dispatch(ctx, userMessage(t, 45, "/btw"))
+			case "reroute":
+				h.Resolver = staticResolver(TopicInfo{ThreadID: "other", Kind: TopicOrdinary})
+			}
+			h.Wait()
+			tg.mu.Lock()
+			tg.failing = nil
+			tg.mu.Unlock()
+			h.handleRetry(ctx, &telegram.CallbackQuery{ID: "retry", Message: userMessage(t, offer[0].id, "").Message}, RetryGo)
+			h.Wait()
+			h.Queues.Wait()
+			if len(svc.requests("compose_user_text")) != 0 || len(svc.requests("submit")) != 0 {
+				t.Fatal("retried side question ran a normal turn")
+			}
+			if action == "live" {
+				if got := hook.got(); len(got) != 1 || got[0] != "question" {
+					t.Fatalf("retried question: %v", got)
+				}
+			} else if sends := tg.of("sendMessage"); len(sends) != 2 || sends[1].body["text"] != "STALE" || len(tg.of("file:docs/note")) != intake.DownloadAttempts {
+				t.Fatalf("stale retry should stop before downloading: %v", sends)
+			}
+		})
 	}
 }
 

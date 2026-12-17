@@ -131,7 +131,7 @@ func messageOf(req bot.CommandRequest) Message {
 	m := Message{
 		Chat: tm.Chat.ID, ChatType: tm.Chat.Type, IsForum: tm.Chat.IsForumEnabled(),
 		Topic: tm.EffectiveThreadID(), ID: tm.ID, Text: req.Text, ReplyTo: req.ReplyTo,
-		HasMedia: req.HasLoadedImagesOrAudio, Synthetic: req.Synthetic,
+		HasMedia: req.HasLoadedImagesOrAudio, Synthetic: req.Synthetic, BtwCommandID: req.BtwCommandID,
 	}
 	if tm.From != nil {
 		m.UserID = tm.From.ID
