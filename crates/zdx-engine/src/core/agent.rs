@@ -996,32 +996,70 @@ fn floor_char_boundary(s: &str, index: usize) -> usize {
 /// typecheck) returns identical output each time. `seen` outlives the window,
 /// so a cycle that only replays old signatures (same call, or A/B alternating)
 /// still accumulates counts and trips.
+///
+/// A call the tool refused for its input ([`INPUT_REFUSAL_CODES`]) is signed
+/// by the tool and the error alone, without the input: a model that rewrites
+/// unrelated fields (a prompt, a title) around the same bad value gets the
+/// same refusal each time, and that is not progress. Such a signature counts
+/// once per round, so parallel calls that share a refusal are one attempt.
 #[derive(Default)]
 struct ToolLoopTracker {
     counts: std::collections::HashMap<u64, usize>,
     seen: std::collections::HashSet<u64>,
+    refusals: std::collections::HashMap<u64, RefusedToolInput>,
+}
+
+/// Tool error codes that mean the tool refused the call's input before doing
+/// any work. Transport, I/O, and execution failures are not in this list.
+const INPUT_REFUSAL_CODES: &[&str] = &[
+    "invalid_input",
+    "unknown_subagent",
+    "invalid_subagent",
+    "unknown_model_mode",
+    "unknown_tool",
+];
+
+/// A tool's refusal of a call's input, as the loop guard reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RefusedToolInput {
+    tool: String,
+    code: String,
+    message: String,
+}
+
+/// Why the tool-loop guard tripped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolLoopTrip {
+    /// The same call kept returning the same result.
+    Repetition,
+    /// The tool kept refusing the input with the same error.
+    RefusedInput(RefusedToolInput),
 }
 
 impl ToolLoopTracker {
     /// Records the tool calls and results appended by the most recent tool
-    /// turn, returning true once any identical call has repeated enough times
-    /// without progress in between.
-    fn record(&mut self, messages: &[ChatMessage]) -> bool {
-        let Some(calls) = messages.iter().rev().find_map(tool_call_inputs) else {
-            return false;
-        };
-        let Some(results) = messages.iter().rev().find_map(tool_result_texts) else {
-            return false;
-        };
+    /// turn, returning why it tripped once any identical call or refusal has
+    /// repeated enough times without progress in between.
+    fn record(&mut self, messages: &[ChatMessage]) -> Option<ToolLoopTrip> {
+        let calls = messages.iter().rev().find_map(tool_call_inputs)?;
+        let results = messages.iter().rev().find_map(tool_result_texts)?;
 
-        let signatures: Vec<u64> = calls
-            .iter()
-            .filter_map(|(id, (name, input))| {
-                results
-                    .get(id)
-                    .map(|result| tool_call_signature(name, input, result))
-            })
-            .collect();
+        let mut signatures: Vec<u64> = Vec::new();
+        let mut round_refusals = std::collections::HashSet::new();
+        for (id, (name, input)) in &calls {
+            let Some(result) = results.get(id) else {
+                continue;
+            };
+            match refused_tool_input(name, result) {
+                Some((signature, refusal)) => {
+                    if round_refusals.insert(signature) {
+                        self.refusals.entry(signature).or_insert(refusal);
+                        signatures.push(signature);
+                    }
+                }
+                None => signatures.push(tool_call_signature(name, input, result)),
+            }
+        }
 
         let mut progressed = false;
         for signature in &signatures {
@@ -1031,20 +1069,65 @@ impl ToolLoopTracker {
             self.counts.clear();
         }
 
-        let mut tripped = false;
+        let mut trip = None;
         for signature in signatures {
             let count = self.counts.entry(signature).or_insert(0);
             *count += 1;
             if *count >= MAX_IDENTICAL_TOOL_CALLS {
-                tripped = true;
+                match self.refusals.get(&signature) {
+                    Some(refusal) => trip = Some(ToolLoopTrip::RefusedInput(refusal.clone())),
+                    None => {
+                        trip.get_or_insert(ToolLoopTrip::Repetition);
+                    }
+                }
             }
         }
-        tripped
+        trip
     }
 
     /// Starts a fresh no-progress window, keeping the seen set.
     fn reset_counts(&mut self) {
         self.counts.clear();
+    }
+}
+
+/// The signature and description of a result in which the tool refused the
+/// call's input, keyed by the tool and the full error, not by the input.
+fn refused_tool_input(name: &str, result: &str) -> Option<(u64, RefusedToolInput)> {
+    use std::hash::{Hash, Hasher};
+    let ToolOutput::Failure { error, .. } = serde_json::from_str::<ToolOutput>(result).ok()? else {
+        return None;
+    };
+    if !INPUT_REFUSAL_CODES.contains(&error.code.as_str()) {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "refused_input".hash(&mut hasher);
+    name.hash(&mut hasher);
+    error.code.hash(&mut hasher);
+    error.message.hash(&mut hasher);
+    error.details.hash(&mut hasher);
+    Some((
+        hasher.finish(),
+        RefusedToolInput {
+            tool: name.to_string(),
+            code: error.code,
+            message: error.message,
+        },
+    ))
+}
+
+/// The turn error for a model that kept sending input a tool refused.
+fn refused_tool_input_error(refusal: &RefusedToolInput) -> TurnError {
+    TurnError::Parse {
+        message: format!(
+            "Stopped: the model kept calling {} with input it refuses, {} times without progress. Last error ({}): {}",
+            refusal.tool,
+            MAX_IDENTICAL_TOOL_CALLS,
+            refusal.code,
+            zdx_types::log_field(&refusal.message, 300)
+        ),
+        details: Some("output_loop=tool_input_refused".to_string()),
     }
 }
 
@@ -1572,8 +1655,9 @@ const RUNAWAY_REASONING_CHARS: usize = 160_000;
 const RUNAWAY_REASONING_KEEP_CHARS: usize = 4_000;
 /// Answer text kept when the guard trips on the visible answer.
 const RUNAWAY_TEXT_KEEP_CHARS: usize = 4_000;
-/// How many times one identical tool call (same tool, same input, same result)
-/// may repeat within a turn before the turn is stopped.
+/// How many times one identical tool call (same tool, same input, same result),
+/// or one identical input refusal from a tool, may repeat within a turn before
+/// the turn is stopped.
 const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
 /// Reasoning kept per block when persisting. Blocks above this are truncated
 /// head-and-tail so a degenerate turn cannot make the thread unloadable.
@@ -2109,42 +2193,58 @@ async fn run_turn_inner(
             } else {
                 consecutive_malformed_tool_turns = 0;
             }
-            if tool_loop_tracker.record(&messages) {
-                if !thinking_retry_used
-                    && let Some(rebuilt) =
-                        rebuild_for_lower_thinking(&setup, config, options, thread_id, &messages)
-                {
-                    thinking_retry_used = true;
-                    tool_loop_tracker.reset_counts();
+            match tool_loop_tracker.record(&messages) {
+                None => {}
+                // A refused input is the model's mistake, not a reasoning
+                // loop: fail the turn at once so the user sees why.
+                Some(ToolLoopTrip::RefusedInput(refusal)) => {
                     tracing::warn!(
                         model_turn,
-                        thinking = rebuilt.thinking_level.display_name(),
-                        "Identical tool call repeated; retrying once at a lower thinking level"
+                        tool = %refusal.tool,
+                        code = %refusal.code,
+                        calls = MAX_IDENTICAL_TOOL_CALLS,
+                        "Aborting turn: a tool kept refusing the same input"
+                    );
+                    return Err((refused_tool_input_error(&refusal), messages.clone()));
+                }
+                Some(ToolLoopTrip::Repetition) => {
+                    if !thinking_retry_used
+                        && let Some(rebuilt) = rebuild_for_lower_thinking(
+                            &setup, config, options, thread_id, &messages,
+                        )
+                    {
+                        thinking_retry_used = true;
+                        tool_loop_tracker.reset_counts();
+                        tracing::warn!(
+                            model_turn,
+                            thinking = rebuilt.thinking_level.display_name(),
+                            "Identical tool call repeated; retrying once at a lower thinking level"
+                        );
+                        sender.send(AgentEvent::Notice {
+                            kind: NoticeKind::OutputLoop,
+                            message: format!(
+                                "{} Retrying once at thinking level \"{}\".",
+                                OutputLoop::ToolRepetition.message(),
+                                rebuilt.thinking_level.display_name()
+                            ),
+                            details: Some(OutputLoop::ToolRepetition.details().to_string()),
+                        });
+                        setup = rebuilt;
+                        continue;
+                    }
+                    tracing::warn!(
+                        model_turn,
+                        calls = MAX_IDENTICAL_TOOL_CALLS,
+                        "Aborting turn: identical tool call repeated with an unchanged result"
                     );
                     sender.send(AgentEvent::Notice {
                         kind: NoticeKind::OutputLoop,
-                        message: format!(
-                            "{} Retrying once at thinking level \"{}\".",
-                            OutputLoop::ToolRepetition.message(),
-                            rebuilt.thinking_level.display_name()
-                        ),
+                        message: OutputLoop::ToolRepetition.message().to_string(),
                         details: Some(OutputLoop::ToolRepetition.details().to_string()),
                     });
-                    setup = rebuilt;
-                    continue;
+                    close_steer(options);
+                    return Ok(finish_turn_early(messages, sender, initial_message_count));
                 }
-                tracing::warn!(
-                    model_turn,
-                    calls = MAX_IDENTICAL_TOOL_CALLS,
-                    "Aborting turn: identical tool call repeated with an unchanged result"
-                );
-                sender.send(AgentEvent::Notice {
-                    kind: NoticeKind::OutputLoop,
-                    message: OutputLoop::ToolRepetition.message().to_string(),
-                    details: Some(OutputLoop::ToolRepetition.details().to_string()),
-                });
-                close_steer(options);
-                return Ok(finish_turn_early(messages, sender, initial_message_count));
             }
             continue;
         }
@@ -4756,6 +4856,167 @@ mod tests {
         tool_round(&[(name, input, result)])
     }
 
+    fn trips(tracker: &mut ToolLoopTracker, messages: &[ChatMessage]) -> bool {
+        tracker.record(messages).is_some()
+    }
+
+    /// One tool round whose calls get the given outputs, each
+    /// `(name, input JSON, output)`.
+    fn output_round(calls: &[(&str, Value, ToolOutput)]) -> Vec<ChatMessage> {
+        let id = |index: usize| format!("toolu_{index}");
+        vec![
+            ChatMessage::assistant_blocks(
+                calls
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, input, _))| ChatContentBlock::ToolUse {
+                        id: id(index),
+                        name: (*name).to_string(),
+                        input: input.clone(),
+                        id_origin: zdx_types::IdOrigin::Real,
+                        replay: None,
+                    })
+                    .collect(),
+            ),
+            ChatMessage::tool_results(
+                calls
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, _, output))| ToolResult::from_output(id(index), output))
+                    .collect(),
+            ),
+        ]
+    }
+
+    fn blank_subagent_refusal() -> ToolOutput {
+        ToolOutput::failure(
+            "invalid_input",
+            "`subagent` must be a subagent's name, got \"\"",
+            Some("Omit `subagent` for a general worker.".to_string()),
+        )
+    }
+
+    fn create_thread_call(prompt: &str, title: &str) -> Value {
+        serde_json::json!({"root": "/work/example", "prompt": prompt, "title": title, "subagent": ""})
+    }
+
+    /// Regression: a model kept sending `subagent: ""` and rewrote the
+    /// prompt and title each time. The refusal never changed, so the third
+    /// one trips with the tool and its error, whatever the input.
+    #[test]
+    fn tool_loop_tracker_trips_on_repeated_refusal_despite_rewrites() {
+        let mut tracker = ToolLoopTracker::default();
+        for attempt in 0..2 {
+            let input =
+                create_thread_call(&format!("task v{attempt}"), &format!("title {attempt}"));
+            assert_eq!(
+                tracker.record(&output_round(&[(
+                    "Create_Thread",
+                    input,
+                    blank_subagent_refusal()
+                )])),
+                None
+            );
+        }
+        let trip = tracker.record(&output_round(&[(
+            "Create_Thread",
+            create_thread_call("task v2", "title 2"),
+            blank_subagent_refusal(),
+        )]));
+        let Some(ToolLoopTrip::RefusedInput(refusal)) = trip else {
+            panic!("expected a refused-input trip, got {trip:?}");
+        };
+        assert_eq!(refusal.tool, "Create_Thread");
+        assert_eq!(refusal.code, "invalid_input");
+        let TurnError::Parse { message, details } = refused_tool_input_error(&refusal) else {
+            panic!("expected a parse error");
+        };
+        assert!(message.contains("Create_Thread"), "{message}");
+        assert!(message.contains("`subagent` must be"), "{message}");
+        assert_eq!(details.as_deref(), Some("output_loop=tool_input_refused"));
+    }
+
+    /// Fixing the input is progress: a success between refusals restarts
+    /// the count, and distinct refusals are counted apart.
+    #[test]
+    fn tool_loop_tracker_refusals_reset_on_progress_and_stay_distinct() {
+        let mut tracker = ToolLoopTracker::default();
+        let refused = |prompt: &str| {
+            output_round(&[(
+                "Create_Thread",
+                create_thread_call(prompt, "t"),
+                blank_subagent_refusal(),
+            )])
+        };
+        assert!(!trips(&mut tracker, &refused("a")));
+        assert!(!trips(&mut tracker, &refused("b")));
+        assert!(!trips(
+            &mut tracker,
+            &output_round(&[(
+                "Create_Thread",
+                serde_json::json!({"prompt": "c"}),
+                ToolOutput::success(serde_json::json!({"thread_id": "w1"})),
+            )])
+        ));
+        assert!(!trips(&mut tracker, &refused("d")));
+        assert!(!trips(&mut tracker, &refused("e")));
+
+        let mut tracker = ToolLoopTracker::default();
+        for code_message in ["first problem", "second problem", "third problem"] {
+            assert!(!trips(
+                &mut tracker,
+                &output_round(&[(
+                    "Create_Thread",
+                    serde_json::json!({"prompt": code_message}),
+                    ToolOutput::failure("invalid_input", code_message, None),
+                )])
+            ));
+        }
+    }
+
+    /// Parallel calls that share a refusal in one round count once, and a
+    /// failure that is not an input refusal (a transport error) keeps the
+    /// input in its signature, so different inputs never add up.
+    #[test]
+    fn tool_loop_tracker_counts_parallel_refusals_once_and_ignores_other_failures() {
+        let mut tracker = ToolLoopTracker::default();
+        let parallel = output_round(&[
+            (
+                "Create_Thread",
+                create_thread_call("a", "a"),
+                blank_subagent_refusal(),
+            ),
+            (
+                "Create_Thread",
+                create_thread_call("b", "b"),
+                blank_subagent_refusal(),
+            ),
+            (
+                "Create_Thread",
+                create_thread_call("c", "c"),
+                blank_subagent_refusal(),
+            ),
+        ]);
+        assert!(!trips(&mut tracker, &parallel));
+        assert!(!trips(&mut tracker, &parallel));
+
+        let mut tracker = ToolLoopTracker::default();
+        for url in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            assert!(!trips(
+                &mut tracker,
+                &output_round(&[(
+                    "fetch_webpage",
+                    serde_json::json!({"url": url}),
+                    ToolOutput::failure("timeout", "Request timed out", None),
+                )])
+            ));
+        }
+    }
+
     /// One tool round with several calls, each `(name, input, result)`.
     fn tool_round(calls: &[(&str, &str, &str)]) -> Vec<ChatMessage> {
         let id = |index: usize| format!("toolu_{index}");
@@ -4792,9 +5053,9 @@ mod tests {
     fn tool_loop_tracker_trips_after_three_identical_calls() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(tracker.record(&tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
     }
 
     /// A real retry loop changes the result each time, so it never trips.
@@ -4802,19 +5063,31 @@ mod tests {
     fn tool_loop_tracker_ignores_changing_results() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("bash", "cargo test", "fail")));
-        assert!(!tracker.record(&tool_turn("bash", "cargo test", "fail")));
-        assert!(!tracker.record(&tool_turn("bash", "cargo test", "pass")));
-        assert!(!tracker.record(&tool_turn("bash", "cargo test", "pass")));
+        assert!(!trips(
+            &mut tracker,
+            &tool_turn("bash", "cargo test", "fail")
+        ));
+        assert!(!trips(
+            &mut tracker,
+            &tool_turn("bash", "cargo test", "fail")
+        ));
+        assert!(!trips(
+            &mut tracker,
+            &tool_turn("bash", "cargo test", "pass")
+        ));
+        assert!(!trips(
+            &mut tracker,
+            &tool_turn("bash", "cargo test", "pass")
+        ));
     }
 
     #[test]
     fn tool_loop_tracker_distinguishes_inputs_and_tools() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(!tracker.record(&tool_turn("read", "b.txt", "same")));
-        assert!(!tracker.record(&tool_turn("grep", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "b.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("grep", "a.txt", "same")));
     }
 
     /// Regression: thread 636c69e9. A passing typecheck prints the same output
@@ -4823,14 +5096,20 @@ mod tests {
     fn tool_loop_tracker_ignores_identical_checks_between_edits() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("bash", "typecheck", "tsc ok")));
+        assert!(!trips(
+            &mut tracker,
+            &tool_turn("bash", "typecheck", "tsc ok")
+        ));
         for round in 0..6 {
             let patch = format!("patch {round}");
-            assert!(!tracker.record(&tool_turn("apply_patch", &patch, "ok")));
-            assert!(!tracker.record(&tool_round(&[
-                ("bash", "build", "built"),
-                ("bash", "typecheck", "tsc ok"),
-            ])));
+            assert!(!trips(
+                &mut tracker,
+                &tool_turn("apply_patch", &patch, "ok")
+            ));
+            assert!(!trips(
+                &mut tracker,
+                &tool_round(&[("bash", "build", "built"), ("bash", "typecheck", "tsc ok"),])
+            ));
         }
     }
 
@@ -4840,12 +5119,12 @@ mod tests {
     fn tool_loop_tracker_trips_on_alternating_cycle() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "a")));
-        assert!(!tracker.record(&tool_turn("read", "b.txt", "b")));
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "a")));
-        assert!(!tracker.record(&tool_turn("read", "b.txt", "b")));
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "a")));
-        assert!(tracker.record(&tool_turn("read", "b.txt", "b")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "a")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "b.txt", "b")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "a")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "b.txt", "b")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "a")));
+        assert!(trips(&mut tracker, &tool_turn("read", "b.txt", "b")));
     }
 
     /// The lower-thinking retry gets a fresh window but still catches a loop
@@ -4854,14 +5133,14 @@ mod tests {
     fn tool_loop_tracker_reset_gives_fresh_counts() {
         let mut tracker = ToolLoopTracker::default();
 
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(tracker.record(&tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
 
         tracker.reset_counts();
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(!tracker.record(&tool_turn("read", "a.txt", "same")));
-        assert!(tracker.record(&tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(!trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
+        assert!(trips(&mut tracker, &tool_turn("read", "a.txt", "same")));
     }
 
     #[test]
