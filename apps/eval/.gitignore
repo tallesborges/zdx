@@ -1,0 +1,16 @@
+.DS_Store
+node_modules/
+data/
+cases/
+.zbench/
+.zdx-eval/
+runtime/
+trace/
+*.jsonl
+*.sse
+case.json
+open.html
+payload.json
+*.log
+.env*
+*.local.json

@@ -26,6 +26,15 @@ tui *ARGS: go-build-dev
 monitor *ARGS: go-build-dev
     ZDX_GO="{{go_bin}}" cargo run -p zdx -- monitor {{ARGS}}
 
+# Start the private, foreground Eval app (Bun required)
+eval *ARGS: go-build-dev
+    ZDX_GO="{{go_bin}}" cargo run -p zdx -- eval {{ARGS}}
+
+# Run Eval's synthetic suite, then the embedded app against a loopback provider
+eval-check: build-release
+    @home=$(mktemp -d) && trap 'rm -rf "$home"' EXIT && env -i PATH="$PATH" HOME="$home" ZDX_HOME="$home/.zdx" TMPDIR="$home" bun test apps/eval/tests
+    bun apps/eval/tests/installed.ts target/release/zdx
+
 # Run `zdx quota` from this checkout (`zdx quota` execs zdx-go quota)
 quota *ARGS: go-build-dev
     ZDX_GO="{{go_bin}}" cargo run -p zdx -- quota {{ARGS}}
@@ -165,7 +174,8 @@ go-build-dev OUT=go_bin:
 # Build the release zdx binary (Rust only; the Mini App ships in the gateway).
 # Not incremental: .cargo/config.toml turns it on for every profile, and it gave release builds no speedup.
 build-release:
-    CARGO_INCREMENTAL=0 cargo build -p zdx --release
+    CARGO_INCREMENTAL=0 cargo --config "target.'cfg(all())'.rustflags=['--remap-path-prefix=$HOME=/build','--remap-path-prefix=$PWD=/src']" build -p zdx --release --locked
+    bash apps/eval/tests/check-release.sh target/release/zdx
 
 # Install current workspace as the released `zdx` binary at ~/.local/bin/zdx.
 # Signed under a temp name, then renamed: a process that starts `zdx` meanwhile gets the old or the new binary, never a partial one

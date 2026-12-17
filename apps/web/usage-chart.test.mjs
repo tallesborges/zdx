@@ -9,11 +9,13 @@ import {
   todayUtc,
 } from "./src/lib/usageChart.ts";
 
-const counts = (requests, tokens, uncached_tokens) => ({ requests, tokens, uncached_tokens });
-const prov = (provider, requests, tokens, uncached_tokens) => ({ provider, ...counts(requests, tokens, uncached_tokens) });
+const counts = (requests, tokens, fresh_input_tokens, output_tokens = 0) => ({
+  requests, tokens, fresh_input_tokens, output_tokens, uncached_tokens: fresh_input_tokens + output_tokens,
+});
+const prov = (provider, ...values) => ({ provider, ...counts(...values) });
 const sum = (parts) =>
   parts.reduce(
-    (a, p) => counts(a.requests + p.requests, a.tokens + p.tokens, a.uncached_tokens + p.uncached_tokens),
+    (a, p) => counts(a.requests + p.requests, a.tokens + p.tokens, a.fresh_input_tokens + p.fresh_input_tokens, a.output_tokens + p.output_tokens),
     counts(0, 0, 0),
   );
 const day = (n, by_provider) => ({ day: n, ...sum(by_provider), by_provider });
@@ -40,7 +42,18 @@ test("groups are providers by total of the metric, largest first, with fixed or 
 test("ties sort by provider id and zero totals are left out", () => {
   const tied = [day(1, [prov("b", 1, 10, 0), prov("a", 1, 10, 0), prov("zero", 0, 0, 0)])];
   expect(chartGroups(tied, "tokens").map((g) => g.name)).toEqual(["a", "b"]);
-  expect(chartGroups(tied, "uncached")).toEqual([]);
+  expect(chartGroups(tied, "fresh")).toEqual([]);
+});
+
+test("fresh input ranks providers and days without counting output", () => {
+  const sample = [day(1, [prov("a", 1, 120, 10, 100)]), day(2, [prov("b", 1, 50, 20, 5)])];
+  const groups = chartGroups(sample, "fresh");
+  expect(groups.map((g) => [g.name, g.total])).toEqual([["b", 20], ["a", 10]]);
+  expect(peakIndex(sample, "fresh")).toBe(1);
+  expect(spanCounts(sample, groups)).toEqual({
+    all: counts(2, 170, 30, 105),
+    byGroup: [counts(1, 50, 20, 5), counts(1, 120, 10, 100)],
+  });
 });
 
 test("past five providers the rest share one other group, but six still fit", () => {
@@ -58,7 +71,7 @@ test("day parts follow group order and are zero on an idle day", () => {
   const groups = chartGroups(days, "tokens");
   expect(dayParts(days[0], groups, "tokens")).toEqual([900, 300, 0]);
   expect(dayParts(days[1], groups, "tokens")).toEqual([0, 0, 0]);
-  expect(dayParts(days[2], groups, "uncached")).toEqual([0, 100, 50]);
+  expect(dayParts(days[2], groups, "fresh")).toEqual([0, 100, 50]);
 });
 
 test("span counts sum the window overall and per group", () => {

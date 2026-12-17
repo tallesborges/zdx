@@ -310,7 +310,7 @@ export const api = {
     return get<WorkspacesResponse>("/api/workspaces");
   },
 
-  usage: async (days: number) => {
+  usage: async (days: number): Promise<UsageResponse> => {
     if (import.meta.env.DEV) {
       const demo = await import("./demo");
       if (demo.demoEnabled()) return demo.demoUsage(days);

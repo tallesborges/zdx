@@ -755,6 +755,8 @@ export interface PeriodCounts {
   tokens: number;
   /** Tokens without cache reads: input, output, and cache writes. */
   uncached_tokens: number;
+  fresh_input_tokens: number;
+  output_tokens: number;
 }
 
 export interface DailyProviderUsage extends PeriodCounts {

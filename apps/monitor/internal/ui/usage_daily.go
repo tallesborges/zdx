@@ -19,15 +19,15 @@ type usageMetric int
 
 const (
 	metricTokens usageMetric = iota
-	metricUncached
+	metricFreshInput
 	metricRequests
 	metricCount
 )
 
 func (u usageMetric) name() string {
 	switch u {
-	case metricUncached:
-		return "tokens without cache reads"
+	case metricFreshInput:
+		return "fresh input tokens"
 	case metricRequests:
 		return "requests"
 	}
@@ -36,8 +36,8 @@ func (u usageMetric) name() string {
 
 func (u usageMetric) of(c data.UsageCounts) uint64 {
 	switch u {
-	case metricUncached:
-		return c.UncachedTokens
+	case metricFreshInput:
+		return c.FreshInputTokens
 	case metricRequests:
 		return c.Requests
 	}
@@ -286,10 +286,13 @@ func (m *Model) dailyLines(u *data.Usage, width int) []string {
 		line := "  " + label + " " + ruleStyle.Render("▕") + bar.String() + ruleStyle.Render("▏") + " " + value
 		if secW > 0 {
 			sec := ""
-			if v > 0 {
-				if metric == metricRequests {
+			if d.Tokens > 0 {
+				switch metric {
+				case metricRequests:
 					sec = tokens(d.Tokens) + " tok"
-				} else {
+				case metricFreshInput:
+					sec = tokens(d.OutputTokens) + " out"
+				default:
 					sec = tokens(d.Requests) + " req"
 				}
 			}

@@ -446,7 +446,7 @@ func (m *Model) helpLines() []string {
 		key("Config modes  a e l d", "add a mode · description · alternatives (ordered) · delete one mode (warns if used)"),
 		key("Config modes  ↵ x", "pick the mode's primary · x resets the whole list in this file"),
 		key("Usage  Q  [ ]", "fetch quotas now · token window 1/7/30/90/365 days"),
-		key("Usage  m  p", "daily chart: tokens, tokens without cache reads, or requests · split by provider"),
+		key("Usage  m  p", "daily chart: tokens, fresh input (includes cache writes), or requests · split by provider"),
 		key("Jobs  ↵ R t", "run history · run now (asks first) · last run's thread"),
 		key("Job runs  ↵ R esc", "open the run's thread · run now · back to the jobs"),
 		key("Logs  ↵ l / esc [ ] G", "open entry · level · filter text · clear · older/newer day · follow"),

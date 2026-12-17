@@ -43,8 +43,8 @@ func TestDailyChartMetricAndSplitKeys(t *testing.T) {
 		t.Fatalf("an idle day keeps its row:\n%s", got)
 	}
 	m.Update(key("m"))
-	if got := frame(); !strings.Contains(got, "Daily tokens without cache reads") {
-		t.Fatalf("m shows tokens without cache reads:\n%s", got)
+	if got := frame(); !strings.Contains(got, "Daily fresh input tokens") || !strings.Contains(got, "■ Claude 5.9M") || !strings.Contains(got, " out ") {
+		t.Fatalf("m shows fresh input with output beside it:\n%s", got)
 	}
 	m.Update(key("m"))
 	if got := frame(); !strings.Contains(got, "Daily requests") || !strings.Contains(got, " tok ") {

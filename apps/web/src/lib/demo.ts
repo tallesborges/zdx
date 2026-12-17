@@ -2591,19 +2591,23 @@ function demoUsageTotals(days: number): DemoUsageTotals {
     daily: Array.from({ length: days }, (_, i) => {
       const day = today - days + 1 + i;
       // One idle day per week shows how the chart draws a gap.
-      if (i % 7 === 3) return { day, requests: 0, tokens: 0, uncached_tokens: 0, by_provider: [] };
+      if (i % 7 === 3) return { day, requests: 0, tokens: 0, uncached_tokens: 0, fresh_input_tokens: 0, output_tokens: 0, by_provider: [] };
       const tokens = Math.round((total.tokens / days) * (0.6 + 0.8 * Math.abs(Math.sin(i * 1.7))));
       const by_provider = demoProviderShares(i).map(([provider, part]) => ({
         provider,
         requests: Math.round((tokens * part) / 180_000),
         tokens: Math.round(tokens * part),
         uncached_tokens: Math.round(tokens * part * 0.08),
+        fresh_input_tokens: Math.round(tokens * part * 0.06),
+        output_tokens: Math.round(tokens * part * 0.02),
       }));
       return {
         day,
         requests: by_provider.reduce((sum, p) => sum + p.requests, 0),
         tokens: by_provider.reduce((sum, p) => sum + p.tokens, 0),
         uncached_tokens: by_provider.reduce((sum, p) => sum + p.uncached_tokens, 0),
+        fresh_input_tokens: by_provider.reduce((sum, p) => sum + p.fresh_input_tokens, 0),
+        output_tokens: by_provider.reduce((sum, p) => sum + p.output_tokens, 0),
         by_provider,
       };
     }),
@@ -2611,6 +2615,8 @@ function demoUsageTotals(days: number): DemoUsageTotals {
       requests: Math.round(total.requests * 1.3),
       tokens: Math.round(total.tokens * 1.3),
       uncached_tokens: Math.round(total.tokens * 1.3 * 0.08),
+      fresh_input_tokens: Math.round(total.tokens * 1.3 * 0.06),
+      output_tokens: Math.round(total.tokens * 1.3 * 0.02),
     },
     by_project,
     by_run,

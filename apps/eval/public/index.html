@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ZDX Eval</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23171614'/%3E%3Cpath stroke='%23f5f3ee' stroke-width='3' d='M7 9h18M7 16h13M7 23h18'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app hidden" id="app">
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="btn-ghost"
+            id="cases-drawer-btn"
+            aria-expanded="false"
+            aria-controls="cases-drawer"
+          >
+            <span class="brand-dot" aria-hidden="true">E</span>
+            <span>Cases</span>
+            <span class="count-chip" id="topbar-case-count">0</span>
+          </button>
+          <button type="button" class="btn-ghost" id="new-experiment-btn">+ New</button>
+          <span class="topbar-sep" aria-hidden="true">/</span>
+          <h1 class="topbar-title" id="topbar-title">ZDX Eval</h1>
+          <span class="role-chip hidden" id="topbar-role"></span>
+        </div>
+
+        <div class="topbar-right" id="topbar-actions">
+          <button
+            type="button"
+            class="btn-ghost"
+            id="verdict-drawer-btn"
+            aria-expanded="false"
+            aria-controls="verdict-drawer"
+          >
+            Verdict
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            id="details-drawer-btn"
+            aria-expanded="false"
+            aria-controls="details-drawer"
+          >
+            Prompt &amp; Details
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace">
+        <div class="loading-state">Loading...</div>
+      </main>
+    </div>
+
+    <div class="scrim hidden" id="drawer-scrim"></div>
+
+    <aside class="drawer drawer-left hidden" id="cases-drawer" aria-label="Browse cases">
+      <header class="drawer-header">
+        <div>
+          <h2 class="drawer-title">Cases</h2>
+          <div class="drawer-sub mono" id="data-dir-path">Loading...</div>
+        </div>
+        <div class="drawer-header-actions">
+          <button type="button" class="icon-btn" id="reload-btn" title="Reload files (r)">&#8635;</button>
+          <button type="button" class="icon-btn" id="close-cases-btn" title="Close (Esc)">&times;</button>
+        </div>
+      </header>
+
+      <div class="drawer-filters">
+        <input
+          type="search"
+          id="search-input"
+          class="search-input"
+          placeholder="Filter cases, models, tags..."
+          autocomplete="off"
+        />
+        <div class="pill-row" id="role-pills"></div>
+        <div class="pill-row" id="verdict-pills">
+          <button type="button" class="pill active" data-verdict="all">All</button>
+          <button type="button" class="pill" data-verdict="decided">Decided</button>
+          <button type="button" class="pill" data-verdict="pending">Undecided</button>
+          <button type="button" class="pill" data-verdict="tie">Tie</button>
+        </div>
+      </div>
+
+      <nav class="case-list" id="case-list" aria-label="Case list"></nav>
+      <div class="error-drawer hidden" id="error-drawer"></div>
+    </aside>
+
+    <aside class="drawer drawer-right hidden" id="details-drawer" aria-label="Prompt and case details">
+      <header class="drawer-header">
+        <h2 class="drawer-title">Prompt &amp; Details</h2>
+        <button type="button" class="icon-btn" id="close-details-btn" title="Close (Esc)">&times;</button>
+      </header>
+      <div class="drawer-body" id="details-body"></div>
+    </aside>
+
+    <aside class="drawer drawer-right hidden" id="verdict-drawer" aria-label="Personal verdict">
+      <header class="drawer-header">
+        <h2 class="drawer-title">Verdict</h2>
+        <button type="button" class="icon-btn" id="close-verdict-btn" title="Close (Esc)">&times;</button>
+      </header>
+      <div class="drawer-body" id="verdict-body"></div>
+    </aside>
+
+    <aside class="drawer drawer-right drawer-wide hidden" id="requests-drawer" aria-label="What ZDX sent">
+      <header class="drawer-header">
+        <h2 class="drawer-title" id="requests-title">What ZDX sent</h2>
+        <button type="button" class="icon-btn" id="close-requests-btn" title="Close (Esc)">&times;</button>
+      </header>
+      <div class="drawer-body" id="requests-body"></div>
+    </aside>
+
+    <main id="locked" class="eval-intro"><span class="mono">ZDX / EVAL</span><h1>Private session</h1><p role="status">Open <code>~/.zdx-eval/open.html</code> on this computer. If you already used it, restart <code>zdx eval</code>.</p></main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

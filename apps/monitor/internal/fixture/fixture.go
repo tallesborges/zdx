@@ -381,16 +381,17 @@ func (b *Backend) Usage(ctx context.Context, days uint32) (data.Usage, source.Or
 		if i%7 != 3 { // one idle day a week
 			for j, p := range []string{"claude-cli", "openai-codex", "gemini"} {
 				tok := uint64((4_000_000 + (int(i)*7919+j*31)%9*1_300_000) / (j*2 + 1))
-				c := data.UsageCounts{Requests: tok / 60_000, Tokens: tok, UncachedTokens: tok / 9}
+				c := data.UsageCounts{Requests: tok / 60_000, Tokens: tok, FreshInputTokens: tok / 10, OutputTokens: tok / 90}
 				d.ByProvider = append(d.ByProvider, data.DailyProviderUsage{Provider: p, UsageCounts: c})
 				d.Requests += c.Requests
 				d.Tokens += c.Tokens
-				d.UncachedTokens += c.UncachedTokens
+				d.FreshInputTokens += c.FreshInputTokens
+				d.OutputTokens += c.OutputTokens
 			}
 		}
 		daily = append(daily, d)
 	}
-	previous := &data.UsageCounts{Requests: 15_100, Tokens: 318_400_000, UncachedTokens: 35_000_000}
+	previous := &data.UsageCounts{Requests: 15_100, Tokens: 318_400_000, FreshInputTokens: 30_000_000, OutputTokens: 5_000_000}
 	return data.Usage{Days: days, Requests: 18342, Tokens: 412_880_311, Input: 391_002_118, Output: 3_918_220, CacheRead: 301_440_000, CacheWrite: 17_960_000,
 		BilledUSD: 38.27, SubscriptionTokens: 380_112_004, UnknownPricingRows: 12, ThreadsScanned: 1844, UnindexedThreads: 3,
 		ByProvider: []data.UsageRow{{Provider: "claude-cli", Requests: 9211, Tokens: 251_000_000, Subscription: true}, {Provider: "openai-codex", Requests: 6120, Tokens: 129_112_004, Subscription: true},

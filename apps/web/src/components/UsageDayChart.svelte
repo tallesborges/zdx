@@ -71,7 +71,7 @@
         class:sel={selected === b.day}
         class:dim={selected !== null && selected !== b.day}
         aria-pressed={selected === b.day}
-        aria-label="{b.title}: {b.value > 0 ? shortCount(b.value) : 'idle'}"
+        aria-label="{b.title}: {daily[i].tokens > 0 ? shortCount(b.value) : 'idle'}"
         onclick={() => {
           selectionChanged();
           onselect(selected === b.day ? null : b.day);

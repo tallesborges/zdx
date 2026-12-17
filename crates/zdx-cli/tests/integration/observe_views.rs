@@ -155,7 +155,10 @@ fn seeded() -> Seed {
         &h,
         "thread-a",
         "Alpha",
-        &[("anthropic", "claude-sonnet-5", 100)],
+        &[
+            ("anthropic", "claude-sonnet-5", 100),
+            ("anthropic", "claude-sonnet-5", 0),
+        ],
     );
     thread(&h, "thread-b", "Beta", &[("openai", "gpt-5", 50)]);
     // A normal read builds the thread index and the usage cache.
@@ -317,6 +320,16 @@ fn test_local_views_and_picker_leave_the_home_unchanged() {
     let usage = &replies[LOCAL_VIEWS[5]]["body"];
     assert_eq!(usage["requests"], 4, "{usage}");
     assert_eq!(usage["input"], 100 + 50 + 7 + 9, "{usage}");
+    let days = usage["daily"].as_array().unwrap();
+    let sum = |key: &str| {
+        days.iter()
+            .map(|day| day[key].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    assert_eq!(sum("requests"), 4);
+    assert_eq!(sum("fresh_input_tokens"), 166);
+    assert_eq!(sum("output_tokens"), 5);
+    assert_eq!(sum("uncached_tokens"), 171);
     // The live run is listed; the dead and corrupt markers are skipped (and
     // stay on disk, as the fingerprint shows).
     let runs = replies[LOCAL_VIEWS[2]]["body"].as_array().unwrap();

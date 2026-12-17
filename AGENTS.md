@@ -37,6 +37,7 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `docs/plans/`: commit-sized implementation plans, staged by lifecycle: `drafts/` (exploratory) → `active/` (building) → `done/` + `archived/`
 - `apps/go.mod`, `apps/cmd/zdx-go/`, `apps/build.sh`: the one Go module and its one binary `zdx-go`, with a command per Go program (`gateway`, `monitor`, `tui`, `quota`, `jobs`, `git`, `service`, `auth`, `secret`) and the helpers Rust runs with JSON on stdin (`media`, `auth helper`). Rust `zdx` stays the command people type and execs `zdx-go <command> --root ROOT` (`crates/zdx-cli/src/cli/commands/go_program.rs`); the bot service runs `zdx-go gateway` directly. `apps/build.sh` builds it into `apps/bin/zdx-go` (gitignored) with the Mini App embedded (needs `bun`), or without it (`--no-web`)
 - `apps/web/`: Svelte Mini App frontend, embedded into `zdx-go` by `apps/build.sh` (see `apps/web/AGENTS.md`)
+- `apps/eval/`: private local experiment app. The Rust CLI embeds an explicit runtime file list. Never add case material, traces, real paths or credentials to that list or fixtures. See SPEC §7 `zdx eval`.
 - `apps/share/`: Cloudflare Worker for artifact share links (bun + wrangler; not part of the Go module or `zdx-go`; see `apps/share/AGENTS.md`, setup in its `README.md`)
 - `apps/gateway/`: Go Telegram + Mini App gateway (see `apps/gateway/AGENTS.md`)
 - `apps/monitor/`, `apps/tui/`: Go monitor and chat TUI (see their `AGENTS.md`)
@@ -52,6 +53,7 @@ All common tasks are available via `just` (see `justfile`). Run `just` to list a
 
 - `just run` (builds `apps/bin/zdx-go` without the Mini App, then `zdx` from this checkout execs its chat TUI; pass extra args: `just run --help`). Bare `zdx` on a terminal runs `zdx-go tui`. Every Go command `zdx` starts uses `$ZDX_GO` (absolute) or the installed `~/.local/bin/zdx-go`, and fails when neither exists; piped stdin runs `exec`. The TUI needs a running engine service built with `chat_submit` and `subscribe_thread`
 - `just tui [ARGS]` (runs `apps/bin/zdx-go tui` directly, without `zdx`)
+- `just eval [--port N] [--no-open]` (Bun, foreground, opens the browser by default, Ctrl+C to stop). `just eval-check` verifies the release package and runs the synthetic suite and staged release against a loopback provider. Use only temporary homes and `--no-open` or a fake opener in tests, never the live Eval or legacy store. Keep path remapping in the release workflow's `RUSTFLAGS`: even an empty value overrides Cargo's target flags.
 - `just monitor [-- ARGS]` / `just quota [ARGS]` / `just git [ARGS]` / `just jobs [ARGS]` (build `apps/bin/zdx-go` without the Mini App, then run that `zdx` command from this checkout)
 - `just bot [-- ARGS]` (Telegram bot: builds `zdx-go` with the Mini App and `zdx` from this checkout, then `zdx bot` execs `zdx-go gateway` on the global `[telegram]` config. The gateway's `bot.pid` refuses a second bot on one `ZDX_HOME`, so stop the bot service first)
 - `just engine` (engine service from this checkout: the Go coordinator with this checkout's debug `zdx` as its runner; orchestrator topics in the bot and `zdx engine send` need it)

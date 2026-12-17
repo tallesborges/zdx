@@ -1,17 +1,17 @@
 import type { MonitorDailyUsage, PeriodCounts } from "./types";
 
 /** What the daily chart measures; mirrors the monitor's `m` switch. */
-export type UsageMetric = "tokens" | "uncached" | "requests";
+export type UsageMetric = "tokens" | "fresh" | "requests";
 
 export const METRICS: { id: UsageMetric; label: string }[] = [
   { id: "tokens", label: "Tokens" },
-  { id: "uncached", label: "No cache" },
+  { id: "fresh", label: "Fresh input" },
   { id: "requests", label: "Requests" },
 ];
 
 export function metricOf(c: PeriodCounts, metric: UsageMetric): number {
   if (metric === "requests") return c.requests;
-  if (metric === "uncached") return c.uncached_tokens;
+  if (metric === "fresh") return c.fresh_input_tokens;
   return c.tokens;
 }
 
@@ -111,15 +111,25 @@ export function dayParts(day: MonitorDailyUsage, groups: ChartGroup[], metric: U
   return dayGroupCounts(day, groups).map((c) => metricOf(c, metric));
 }
 
+function emptyCounts(): PeriodCounts {
+  return { requests: 0, tokens: 0, uncached_tokens: 0, fresh_input_tokens: 0, output_tokens: 0 };
+}
+
+function addCounts(total: PeriodCounts, part: PeriodCounts) {
+  total.requests += part.requests;
+  total.tokens += part.tokens;
+  total.uncached_tokens += part.uncached_tokens;
+  total.fresh_input_tokens += part.fresh_input_tokens;
+  total.output_tokens += part.output_tokens;
+}
+
 /** A day's counts per group, in group order. */
 export function dayGroupCounts(day: MonitorDailyUsage, groups: ChartGroup[]): PeriodCounts[] {
-  const counts = groups.map(() => ({ requests: 0, tokens: 0, uncached_tokens: 0 }));
+  const counts = groups.map(emptyCounts);
   for (const p of day.by_provider) {
     const i = groups.findIndex((g) => g.providers === null || g.providers.has(p.provider));
     if (i < 0) continue;
-    counts[i].requests += p.requests;
-    counts[i].tokens += p.tokens;
-    counts[i].uncached_tokens += p.uncached_tokens;
+    addCounts(counts[i], p);
   }
   return counts;
 }
@@ -129,16 +139,12 @@ export function spanCounts(
   days: MonitorDailyUsage[],
   groups: ChartGroup[],
 ): { all: PeriodCounts; byGroup: PeriodCounts[] } {
-  const all = { requests: 0, tokens: 0, uncached_tokens: 0 };
-  const byGroup = groups.map(() => ({ requests: 0, tokens: 0, uncached_tokens: 0 }));
+  const all = emptyCounts();
+  const byGroup = groups.map(emptyCounts);
   for (const d of days) {
-    all.requests += d.requests;
-    all.tokens += d.tokens;
-    all.uncached_tokens += d.uncached_tokens;
+    addCounts(all, d);
     for (const [i, c] of dayGroupCounts(d, groups).entries()) {
-      byGroup[i].requests += c.requests;
-      byGroup[i].tokens += c.tokens;
-      byGroup[i].uncached_tokens += c.uncached_tokens;
+      addCounts(byGroup[i], c);
     }
   }
   return { all, byGroup };
