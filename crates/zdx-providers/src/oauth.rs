@@ -25,8 +25,13 @@ const OAUTH_CACHE_FILE: &str = "oauth.json";
 /// `cli.Protocol`).
 const HELPER_PROTOCOL: u64 = 1;
 
-/// Returns the ZDX home directory (`$ZDX_HOME` or `~/.zdx`).
+/// Eval shares the original OAuth store and its refresh lock, never the runtime home.
 fn zdx_home() -> PathBuf {
+    if let Some(home) = std::env::var_os("ZDX_EVAL_PROFILE").map(PathBuf::from)
+        && home.is_absolute()
+    {
+        return home;
+    }
     if let Ok(home) = std::env::var("ZDX_HOME") {
         return PathBuf::from(home);
     }

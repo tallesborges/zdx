@@ -472,6 +472,16 @@ enum Commands {
         local: bool,
     },
 
+    /// Start private Eval on loopback and open it in your browser (Bun required; Ctrl+C stops it)
+    Eval {
+        /// Local port (0 selects a free port)
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Do not open a browser. Open ~/.zdx-eval/open.html manually instead
+        #[arg(long)]
+        no_open: bool,
+    },
+
     /// Read-only dashboard: agents, threads, services, jobs, usage, logs,
     /// config (starts the Go monitor, `zdx-go monitor`)
     Monitor {
@@ -1395,6 +1405,11 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
     check_worker_exec_arg(&cli)?;
 
+    // Eval must not even initialize the ordinary home's log or runtime.
+    if let Some(Commands::Eval { port, no_open }) = &cli.command {
+        return commands::eval::run(*port, *no_open);
+    }
+
     if let Some(value) = cli.debug_trace.as_deref() {
         // set_var is unsafe in Rust 2024 (process-global mutation)
         unsafe {
@@ -1930,6 +1945,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
             context,
         ),
         Commands::Models { command } => dispatch_models(command, context).await,
+        Commands::Eval { .. } => unreachable!("handled before logging"),
         Commands::Monitor { monitor_args } => dispatch_monitor(&monitor_args, context),
         Commands::Git { args } => {
             let root = resolve_root(context.root, context.worktree_id)?;

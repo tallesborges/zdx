@@ -29,7 +29,6 @@ jobs:
       # Override the repo's .cargo/config.toml target-dir and lld linker so
       # the binary lands in ./target and links with the default toolchain.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      RUSTFLAGS: ""
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +59,10 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build
-        run: cargo build -p zdx --release --locked --target ${{ matrix.target }} ${{ matrix.features }}
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src"
+          cargo build -p zdx --release --locked --target ${{ matrix.target }} ${{ matrix.features }}
+          bash apps/eval/tests/check-release.sh target/${{ matrix.target }}/release/zdx
 
       - name: Check Linux baseline
         if: runner.os == 'Linux'

@@ -99,7 +99,7 @@ pub fn available_models() -> &'static [ModelOption] {
     ALL_MODELS
         .get_or_init(|| {
             let mut models =
-                load_models_from_path(&crate::config::paths::zdx_home().join("models.toml"))
+                load_models_from_path(&crate::config::paths::profile_home().join("models.toml"))
                     .or_else(|| load_models_from_str(default_models_toml()))
                     .unwrap_or_default();
             let (overrides, _) = load_user_model_overrides();
@@ -1167,7 +1167,7 @@ fn declared_audio_models_in(layers: &[&[UserModelOverride]]) -> Vec<String> {
 }
 
 fn load_user_model_overrides() -> (Vec<UserModelOverride>, String) {
-    let path = crate::config::paths::zdx_home().join("model_overrides.toml");
+    let path = crate::config::paths::profile_home().join("model_overrides.toml");
     let Ok(contents) = fs::read_to_string(&path) else {
         return (Vec::new(), String::new());
     };

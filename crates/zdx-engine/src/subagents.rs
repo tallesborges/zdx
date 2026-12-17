@@ -162,7 +162,7 @@ fn discover_in(root: Option<&Path>) -> Result<Vec<SubagentDefinition>> {
 
     let mut entries: Vec<(PathBuf, SubagentSource)> = Vec::new();
     collect_markdown_files(
-        &paths::zdx_home().join("subagents"),
+        &paths::profile_home().join("subagents"),
         SubagentSource::User,
         &mut entries,
     )?;
@@ -397,6 +397,12 @@ fn render_prompt_inner(
 ) -> Result<(String, Option<crate::core::context::RuntimeContext>)> {
     let subagent_skills = resolve_subagent_skills(config, root, definition)?;
 
+    // Check the exact definition and bytes about to be rendered. Repeating
+    // discovery in a preview or inspecting a trace after submission is too late.
+    if std::env::var_os("ZDX_EVAL_PROFILE").is_some() {
+        verify_eval_inputs(config, root, definition, &subagent_skills)?;
+    }
+
     crate::core::context::render_standalone_prompt_template_with_context(
         config,
         root,
@@ -422,6 +428,55 @@ fn render_prompt_inner(
 struct ResolvedSubagentSkills {
     allowed: Vec<Skill>,
     auto_loaded: Vec<LoadedSkillContent>,
+}
+
+fn verify_eval_inputs(
+    config: &crate::config::Config,
+    root: &Path,
+    definition: &SubagentDefinition,
+    skills: &ResolvedSubagentSkills,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    use crate::skills::SkillSource;
+
+    if definition.source != SubagentSource::BuiltIn {
+        bail!("Eval requires the built-in role. A custom role takes precedence.");
+    }
+    let expected = std::env::var_os("ZDX_EVAL_SKILL_SHA256");
+    if definition.name == EXPLORER_SUBAGENT_NAME && expected.is_none() {
+        return Ok(());
+    }
+    let ([skill], [loaded]) = (skills.allowed.as_slice(), skills.auto_loaded.as_slice()) else {
+        bail!("Eval requires the native HTML skill");
+    };
+    if !config.skills.enabled
+        || definition.name != "html-artifact-specialist"
+        || skill.name != "html-artifacts"
+        || skill.name != loaded.name
+    {
+        bail!("Eval requires the native HTML specialist and its enabled skill");
+    }
+    if let Some(expected) = expected {
+        let dir = root.join(".zdx/skills/html-artifacts");
+        if skill.source != SkillSource::ZdxProject || skill.file_path != dir.join("SKILL.md") {
+            bail!(
+                "Eval did not resolve the staged HTML skill. Check user overrides and project skill discovery."
+            );
+        }
+        let mut digest = Sha256::new();
+        digest.update(loaded.content.as_bytes());
+        for file in ["references/charts.md", "references/diagrams.md"] {
+            digest.update([0]);
+            digest.update(fs::read(dir.join(file))?);
+        }
+        if expected.to_str() != Some(format!("{:x}", digest.finalize()).as_str()) {
+            bail!("Eval instructions or references changed after review");
+        }
+    } else if skill.source != SkillSource::BuiltIn {
+        bail!("Eval requires the bundled HTML skill. Another source takes precedence.");
+    }
+    Ok(())
 }
 
 fn resolve_subagent_skills(
@@ -531,7 +586,7 @@ fn collect_markdown_files(
 }
 
 fn built_in_definitions() -> Result<Vec<SubagentDefinition>> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = PathBuf::from("builtin");
     [
         (
             manifest_dir.join("subagents").join("explorer.md"),
@@ -564,7 +619,7 @@ fn built_in_definitions() -> Result<Vec<SubagentDefinition>> {
 /// # Errors
 /// Returns an error if the embedded definition fails to parse.
 pub fn load_builtin_orchestrator() -> Result<SubagentDefinition> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from("builtin")
         .join("subagents")
         .join("orchestrator.md");
     parse_subagent_content(
