@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::protocol::ErrorCode;
 pub use super::view_bodies::EngineViews;
 use super::view_bodies::{ThreadListKind, check_artifact_path};
+use crate::core::usage_request::RequestLocator;
 
 /// One view request. The JSON carries the op name in `op`, like every other
 /// request of the socket protocol.
@@ -61,6 +62,16 @@ pub enum ViewRequest {
     UsageReport {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         days: Option<u32>,
+    },
+    /// `GET /api/usage/request?thread_id=&line=&prompt_tokens=[&day=]`: one
+    /// model request a usage report's `peak` names, sizes and counts only.
+    /// `day` absent means the request has no recorded time.
+    UsageRequest {
+        thread_id: String,
+        line: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<i32>,
+        prompt_tokens: u64,
     },
     /// The thread a Git route means and the roots its repository is looked
     /// for in: `{thread_id, effective_id, root_path, fallback_root}`
@@ -181,6 +192,24 @@ async fn build(views: &EngineViews, request: ViewRequest) -> Result<ViewOutput, 
         ViewRequest::ActiveAgents => body(&views.active_agents().await?, None),
         ViewRequest::Workspaces => body(&views.workspaces().await?, None),
         ViewRequest::UsageReport { days } => body(&views.usage(days).await?, None),
+        ViewRequest::UsageRequest {
+            thread_id,
+            line,
+            day,
+            prompt_tokens,
+        } => body(
+            &views
+                .usage_request(
+                    thread_id,
+                    RequestLocator {
+                        line,
+                        day,
+                        prompt_tokens,
+                    },
+                )
+                .await?,
+            None,
+        ),
         ViewRequest::ThreadRoot { thread_id } => body(&views.thread_root(thread_id).await?, None),
     }
 }

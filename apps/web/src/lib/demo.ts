@@ -22,12 +22,14 @@ import type {
   GitScopeResponse,
   MonitorResponse,
   ProjectUsage,
+  PromptPeak,
   RunUsage,
   ThreadListResponse,
   ThreadCache,
   ThreadResponse,
   ThreadTrajectoryReport,
   TrajectorySpan,
+  UsageRequestDetail,
   UsageResponse,
   WorkersResponse,
   WorkspaceSetting,
@@ -2533,7 +2535,7 @@ function demoProviderShares(i: number): [string, number][] {
 }
 
 /** Usage fixture: the window scales the same shape so 7d and 30d differ. */
-export function demoUsage(days: number): UsageResponse {
+function demoUsageTotals(days: number): DemoUsageTotals {
   const k = days / 7;
   const counts = (tokens: number, threads: number, requests: number) => ({
     threads: Math.round(threads * k),
@@ -2554,7 +2556,7 @@ export function demoUsage(days: number): UsageResponse {
     { project: "/Users/demo/projects/personal/notes-app", ...counts(2_800_000, 1, 78) },
     { project: null, ...counts(62_000, 2, 3) },
   ];
-  const by_run: RunUsage[] = [
+  const by_run: Omit<RunUsage, "prompt_tokens" | "peak">[] = [
     { kind: "worker", name: null, ...counts(5_300_000_000, 136, 33498) },
     { kind: "profile", name: "orchestrator", ...counts(697_000_000, 48, 4058) },
     { kind: "subagent", name: "html-artifact-specialist", ...counts(189_000_000, 54, 2670) },
@@ -2649,4 +2651,198 @@ export function demoAnswerSecret(answer: { sealed: SealedSecret } | { deny: true
   const w = window as unknown as { __zdxSecretAnswers?: unknown[] };
   w.__zdxSecretAnswers = [...(w.__zdxSecretAnswers ?? []), answer];
   return { status: "deny" in answer ? "denied" : "answered" };
+}
+
+type DemoRun = Omit<RunUsage, "prompt_tokens" | "peak">;
+type DemoUsageTotals = Omit<UsageResponse, "by_run" | "by_run_daily"> & { by_run: DemoRun[] };
+
+/** Synthetic largest prompts per run kind (7-day window; 30 days is larger).
+ *  `stale` answers "Request not found", as a locator that no longer matches. */
+const DEMO_PEAKS: Record<string, { scenario: string; prompt: number; line: number }> = {
+  "worker:": { scenario: "worker", prompt: 162_410, line: 206 },
+  "profile:orchestrator": { scenario: "orchestrator", prompt: 141_050, line: 23 },
+  "subagent:html-artifact-specialist": { scenario: "legacy", prompt: 96_300, line: 8 },
+  "helper:read_thread": { scenario: "reader", prompt: 74_020, line: 3 },
+  "agent:": { scenario: "direct", prompt: 58_900, line: 204 },
+  "subagent:explorer": { scenario: "explorer", prompt: 118_300, line: 23 },
+  "subagent:oracle": { scenario: "gone", prompt: 88_000, line: 10 },
+  "helper:handoff": { scenario: "stale", prompt: 31_500, line: 3 },
+  "helper:title": { scenario: "title", prompt: 880, line: 3 },
+};
+
+function demoPeak(run: DemoRun, days: number, day: number | null, scale = 1): RunUsage["peak"] {
+  const peak = DEMO_PEAKS[`${run.kind}:${run.name ?? ""}`];
+  if (!peak) return null;
+  const grow = days > 7 ? 1.06 : 1;
+  return {
+    prompt_tokens: Math.round(peak.prompt * grow * scale),
+    thread_id: `demo-${peak.scenario}${day === null ? "" : `-d${day}`}`,
+    line: peak.line,
+    day,
+  };
+}
+
+/** Usage fixture with each run kind's prompt input, largest prompt, and a
+ *  per-day split. A browser test can replace a window's report with real
+ *  engine output through `window.__zdxDemoUsage = { [days]: report }`. */
+export function demoUsage(days: number): UsageResponse {
+  const injected = (window as unknown as { __zdxDemoUsage?: Record<number, UsageResponse> }).__zdxDemoUsage?.[days];
+  if (injected) return injected;
+  const base = demoUsageTotals(days);
+  const prompt = (r: Pick<DemoRun, "input" | "cache_read" | "cache_write">) => r.input + r.cache_read + r.cache_write;
+  const active = base.daily.filter((d) => d.tokens > 0);
+  const total = active.reduce((sum, d) => sum + d.tokens, 0) || 1;
+  // Each run's window peak sits on the window's busiest day.
+  const busiest = active.reduce((best, d) => (d.tokens > best.tokens ? d : best), active[0]);
+  const by_run: RunUsage[] = base.by_run.map((run) => ({
+    ...run,
+    prompt_tokens: prompt(run),
+    peak: demoPeak(run, days, busiest?.day ?? null),
+  }));
+  const by_run_daily = active.map((d) => {
+    const share = d.tokens / total;
+    const peakScale = d.day === busiest?.day ? 1 : 0.45 + 0.5 * share * active.length * 0.5;
+    return {
+      day: d.day,
+      by_run: base.by_run
+        .map((run, i) => {
+          // Helpers skip some days, so a day can miss a run kind.
+          if (run.kind === "helper" && (d.day + i) % 3 === 0) return null;
+          const part = (n: number) => Math.round(n * share);
+          const counts = {
+            threads: Math.max(1, Math.round(run.threads * share * 2)),
+            requests: part(run.requests),
+            tokens: part(run.tokens),
+            input: part(run.input),
+            output: part(run.output),
+            cache_read: part(run.cache_read),
+            cache_write: part(run.cache_write),
+          };
+          const peak = demoPeak(run, days, d.day, Math.min(1, peakScale));
+          return { kind: run.kind, name: run.name, ...counts, prompt_tokens: prompt(counts), peak };
+        })
+        .filter((run): run is RunUsage => run !== null),
+    };
+  });
+  return { ...base, by_run, by_run_daily };
+}
+
+const DEMO_PARTS: Record<string, UsageRequestDetail["prompt_bytes"]> = {
+  worker: { system: 61_200, tools: 45_300, runtime: 9_100, messages: 218_400, tool_results: 262_800, reasoning: 14_200 },
+  orchestrator: { system: 58_900, tools: 31_700, runtime: 8_800, messages: 380_200, tool_results: 50_400 },
+  reader: { helper_rules: 7_240, helper_goal: 912, helper_transcript: 268_100 },
+  direct: { system: 61_200, tools: 45_300, runtime: 9_100, messages: 96_500, tool_results: 18_000, images: 2 },
+  explorer: { system: 34_100, tools: 24_200, runtime: 6_300, messages: 98_400, tool_results: 288_000 },
+  title: { helper_rules: 1_910, helper_goal: 1_420 },
+};
+
+/** A request detail for a demo peak (`thread_id` `demo-<scenario>[-d<day>]`).
+ *  A browser test can answer with real engine output through
+ *  `window.__zdxDemoUsageRequests = { "<thread>:<line>": detail }`, and can
+ *  slow the answer with `window.__zdxDemoUsageDelay` (ms). */
+export async function demoUsageRequest(peak: PromptPeak): Promise<UsageRequestDetail> {
+  const w = window as unknown as {
+    __zdxDemoUsageRequests?: Record<string, UsageRequestDetail>;
+    __zdxDemoUsageDelay?: number;
+  };
+  await new Promise((resolve) => setTimeout(resolve, w.__zdxDemoUsageDelay ?? 250));
+  const injected = w.__zdxDemoUsageRequests?.[`${peak.thread_id}:${peak.line}`];
+  if (injected) return injected;
+  const threadId = peak.thread_id;
+  const scenario = threadId.replace(/^demo-/, "").replace(/-d\d+$/, "");
+  const { ApiError } = await import("./api");
+  if (scenario === "gone") throw new ApiError("Thread not found", 404);
+  if (scenario === "stale") throw new ApiError("Request not found", 404);
+  const p = peak.prompt_tokens;
+  const sequence = peak.line - 1;
+  const split = (read: number, write: number) => ({
+    cache_read_tokens: Math.round(p * read),
+    cache_write_tokens: Math.round(p * write),
+    input_tokens: p - Math.round(p * read) - Math.round(p * write),
+  });
+  const bytes = DEMO_PARTS[scenario];
+  const grown = (by: Partial<Record<keyof NonNullable<typeof bytes>, number>>) =>
+    bytes ? Object.fromEntries(Object.entries(bytes).map(([k, v]) => [k, Math.max(0, v - (by[k as keyof typeof by] ?? 0))])) : undefined;
+  // Requests on other days are earlier in their thread, so they read
+  // differently from the window's busiest day.
+  const turn = 3 + ((peak.day ?? 0) % 4);
+  const base = {
+    thread_id: threadId,
+    line: peak.line,
+    day: peak.day,
+    sequence,
+    span_key: `model:${turn}:${sequence}`,
+    turn,
+    label: `Request ${turn + 1}`,
+    model: "claude-sonnet-5",
+    provider: "anthropic",
+    started_at: peak.day === null ? null : new Date(peak.day * 86_400_000 + 15 * 3_600_000).toISOString(),
+    prompt_tokens: p,
+    output_tokens: 1_840,
+    cache_data: "reported" as const,
+    prompt_bytes: bytes,
+  };
+  switch (scenario) {
+    case "worker":
+      return {
+        ...base,
+        ...split(0.917, 0.057),
+        context_fill: p / 200_000,
+        previous: {
+          sequence: sequence - 2,
+          span_key: `model:3:${sequence - 2}`,
+          prompt_tokens: p - 38_200,
+          change_tokens: 38_200,
+          model_switch: false,
+          prefix_changed: false,
+          prompt_bytes: grown({ tool_results: 148_000, messages: 4_100, reasoning: 3_000 }),
+        },
+      };
+    case "orchestrator":
+      return {
+        ...base,
+        ...split(0.934, 0.043),
+        context_fill: p / 200_000,
+        previous: {
+          sequence: 7,
+          span_key: "model:1:7",
+          prompt_tokens: p - 4_900,
+          change_tokens: 4_900,
+          model_switch: false,
+          prefix_changed: true,
+          prompt_bytes: grown({ messages: 17_600, system: 1_100 }),
+        },
+      };
+    case "legacy":
+      return {
+        ...base,
+        ...split(0.88, 0.07),
+        prompt_bytes: undefined,
+        context_fill: p / 200_000,
+        previous: { sequence: 2, span_key: "model:1:2", prompt_tokens: p - 12_000, change_tokens: 12_000, model_switch: false },
+      };
+    case "reader":
+      return { ...base, ...split(0, 0), provider: "gemini", model: "gemini-3.5-flash-lite", context_fill: p / 1_000_000, label: "Request 1", turn: 1 };
+    case "explorer":
+      return {
+        ...base,
+        provider: "gemini",
+        model: "gemini-3.5-pro",
+        input_tokens: p,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_data: "not_reported",
+        read_unknown: "omitted",
+        previous: { sequence: sequence - 4, span_key: "model:3:4", prompt_tokens: p - 21_700, change_tokens: 21_700, model_switch: false },
+      };
+    case "direct":
+      return {
+        ...base,
+        ...split(0.61, 0.32),
+        context_fill: p / 200_000,
+        previous: { sequence: 201, span_key: "model:3:201", prompt_tokens: p + 3_100, change_tokens: -3_100, model_switch: true },
+      };
+    default:
+      return { ...base, ...split(0, 0), label: "Request 1", turn: 1 };
+  }
 }

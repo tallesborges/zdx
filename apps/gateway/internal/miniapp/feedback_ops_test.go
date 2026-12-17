@@ -352,6 +352,40 @@ func TestUsageWindowValidationAndCache(t *testing.T) {
 	}
 }
 
+func TestUsageRequestParamsAndPassThrough(t *testing.T) {
+	t.Parallel()
+	var got []string
+	engine := &fakeEngine{usageRequest: func(id string, locator UsageLocator) (json.RawMessage, error) {
+		day := "none"
+		if locator.Day != nil {
+			day = strconv.FormatUint(uint64(*locator.Day), 10)
+		}
+		got = append(got, id+"|"+strconv.FormatUint(locator.Line, 10)+"|"+day+"|"+
+			strconv.FormatUint(locator.PromptTokens, 10))
+		if id == "gone" {
+			return nil, &EngineError{Code: CodeNotFound, Message: "Request not found"}
+		}
+		return json.RawMessage(`{"prompt_tokens":120}`), nil
+	}}
+	ts := newTestServer(t, engine)
+	expect(t, ts.get("/api/usage/request?thread_id=t1&line=4&day=20000&prompt_tokens=120"), http.StatusOK, `{"prompt_tokens":120}`)
+	// No day: the request has no recorded time.
+	expect(t, ts.get("/api/usage/request?thread_id=t1&line=1&prompt_tokens=7"), http.StatusOK, `{"prompt_tokens":120}`)
+	expect(t, ts.get("/api/usage/request?thread_id=gone&line=2&day=1&prompt_tokens=9"), http.StatusNotFound, "Request not found")
+	expect(t, ts.get("/api/usage/request?thread_id=..&line=1&prompt_tokens=1"), http.StatusBadRequest, "Invalid thread ID")
+	expect(t, ts.get("/api/usage/request?thread_id=t1&prompt_tokens=1"), http.StatusBadRequest,
+		"Failed to deserialize query string: missing field `line`")
+	// The prompt size is part of the locator, never optional.
+	expect(t, ts.get("/api/usage/request?thread_id=t1&line=4"), http.StatusBadRequest,
+		"Failed to deserialize query string: missing field `prompt_tokens`")
+	expect(t, ts.get("/api/usage/request?thread_id=t1&line=-1&prompt_tokens=1"), http.StatusBadRequest, "")
+	expect(t, ts.get("/api/usage/request?thread_id=t1&line=1&day=-3&prompt_tokens=1"), http.StatusBadRequest, "")
+	want := []string{"t1|4|20000|120", "t1|1|none|7", "gone|2|1|9"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("engine calls = %v, want %v", got, want)
+	}
+}
+
 func TestWorkspacesPassThrough(t *testing.T) {
 	t.Parallel()
 	engine := &fakeEngine{workspaces: func() (json.RawMessage, error) {

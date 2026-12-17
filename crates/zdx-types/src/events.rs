@@ -218,6 +218,11 @@ pub enum AgentEvent {
         /// routes that never do, and on older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_transformations: Option<crate::providers::InputTransformations>,
+        /// Sizes of what ZDX assembled for this request, per part (no
+        /// content). Absent on events from older builds. Boxed: most
+        /// events are not usage, and every event pays the largest variant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_bytes: Option<Box<crate::prompt_bytes::PromptBytes>>,
     },
 }
 

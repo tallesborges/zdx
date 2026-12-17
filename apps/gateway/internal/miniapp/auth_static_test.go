@@ -142,6 +142,7 @@ var apiRoutes = []struct{ method, path string }{
 	{"GET", "/api/monitor"},
 	{"GET", "/api/workspaces"},
 	{"GET", "/api/usage"},
+	{"GET", "/api/usage/request?thread_id=t&line=1&prompt_tokens=1"},
 	{"GET", "/api/git?thread_id=active"},
 	{"GET", "/api/git/scope?thread_id=active&scope=all"},
 	{"GET", "/api/git/diff?thread_id=active&kind=unstaged&path=README.md"},

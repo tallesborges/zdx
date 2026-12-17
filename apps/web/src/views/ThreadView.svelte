@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api, ApiError } from "$lib/api";
   import type {
     ThreadResponse,
@@ -71,6 +72,8 @@
   let trajectoryFor = $state<string | null>(null);
   /** The Trajectory pane's mode, held here so the Agent pane can open it on Cache. */
   let trajectoryMode = $state<TrajectoryMode>("timeline");
+  /** A model request a link (Usage) asked to open in the Trajectory. */
+  let linkedSequence = $state<number | null>(null);
 
   let currentGit = $derived(gitFor === id ? git : null);
   let currentWorkers = $derived(workersFor === id ? workers : []);
@@ -238,6 +241,15 @@
   // Each visit to the tab starts on the Timeline, unless a link chose a mode.
   $effect(() => {
     if (tab !== "trajectory") trajectoryMode = "timeline";
+  });
+
+  // A request link opens the Cache view with that request selected, once.
+  $effect(() => {
+    if (tab !== "trajectory" || !currentTrajectory) return;
+    const sequence = untrack(() => router.takeLinkedRequest(id));
+    if (sequence === null) return;
+    linkedSequence = sequence;
+    trajectoryMode = "cache";
   });
 
   // Discovery and refresh run on the same timer, and neither is gated on "a
@@ -501,7 +513,13 @@
     </div>
   {:else if currentTrajectory}
     {#key id}
-      <TrajectoryPane trajectory={currentTrajectory} activity={data?.activity ?? []} bind:mode={trajectoryMode} />
+      <TrajectoryPane
+        trajectory={currentTrajectory}
+        activity={data?.activity ?? []}
+        bind:mode={trajectoryMode}
+        openSequence={linkedSequence}
+        onopened={() => (linkedSequence = null)}
+      />
     {/key}
   {/if}
 {:else if activeTab === "agent"}

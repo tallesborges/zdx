@@ -213,7 +213,8 @@ pub async fn thread_op(
             | ViewRequest::MonitorSnapshot
             | ViewRequest::ActiveAgents
             | ViewRequest::Workspaces
-            | ViewRequest::UsageReport { .. }),
+            | ViewRequest::UsageReport { .. }
+            | ViewRequest::UsageRequest { .. }),
         )) => match views().view(request).await {
             Ok(output) => Reply::View(output),
             Err(err) => Reply::Error {
@@ -301,6 +302,7 @@ pub const THREAD_OP_ANSWERS: &[&str] = &[
     "active_agents",
     "workspaces",
     "usage_report",
+    "usage_request",
     "resolve_thread",
     "compose_user_text",
     "reply_parts",

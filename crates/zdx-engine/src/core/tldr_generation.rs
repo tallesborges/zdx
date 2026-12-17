@@ -13,9 +13,10 @@ use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent};
 use crate::core::thread_persistence as tp;
 
-/// Builds the TLDR prompt: the rules and the transcript, nothing else.
-fn build_tldr_prompt(transcript: &str) -> String {
-    render_tldr_prompt(
+/// Builds the TLDR prompt: the rules and the transcript, nothing else. Also
+/// returns the size of each part.
+fn build_tldr_prompt(transcript: &str) -> (String, zdx_types::PromptBytes) {
+    fill_tldr_prompt(
         crate::assets::bundled().thread_tldr_prompt_template,
         transcript,
     )
@@ -26,7 +27,18 @@ fn build_tldr_prompt(transcript: &str) -> String {
 /// copy.
 #[must_use]
 pub fn render_tldr_prompt(template: &str, transcript: &str) -> String {
-    template.replace("{{TRANSCRIPT}}", transcript)
+    fill_tldr_prompt(template, transcript).0
+}
+
+fn fill_tldr_prompt(template: &str, transcript: &str) -> (String, zdx_types::PromptBytes) {
+    zdx_types::fill_helper_template(
+        template,
+        &[(
+            "{{TRANSCRIPT}}",
+            zdx_types::HelperPart::Transcript,
+            transcript,
+        )],
+    )
 }
 
 /// Generate a TLDR/recap of the given thread using the configured TLDR model.
@@ -45,7 +57,7 @@ pub async fn generate_tldr(thread_id: &str, tldr_model: &str, root: &Path) -> Re
     let trimmed = transcript.trim();
     ensure!(!trimmed.is_empty(), "Thread transcript is empty");
 
-    let prompt = build_tldr_prompt(trimmed);
+    let (prompt, parts) = build_tldr_prompt(trimmed);
 
     let spec = crate::models::ModelSpec::parse(tldr_model);
     let options = ExecSubagentOptions {
@@ -60,6 +72,7 @@ pub async fn generate_tldr(thread_id: &str, tldr_model: &str, root: &Path) -> Re
         activity_kind: Some("helper:tldr".to_string()),
         activity_parent_thread_id: Some(thread_id.to_string()),
         thread_origin_kind: Some("helper:tldr".to_string()),
+        helper_prompt_parts: Some(parts),
         ..Default::default()
     };
 

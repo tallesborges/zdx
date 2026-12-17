@@ -368,6 +368,7 @@ func TestMiniAppEngineMapsCapabilitiesAndErrors(t *testing.T) {
 		engine.CapMonitorViews + "/monitor":  func() error { _, err := e.MonitorSnapshot(ctx); return err },
 		engine.CapMonitorViews + "/agents":   func() error { _, err := e.ActiveAgents(ctx); return err },
 		engine.CapMonitorViews + "/usage":    func() error { _, err := e.UsageReport(ctx, 7); return err },
+		engine.CapMonitorViews + "/request":  func() error { _, err := e.UsageRequest(ctx, "t", miniapp.UsageLocator{Line: 1}); return err },
 		engine.CapMonitorViews + "/spaces":   func() error { _, err := e.Workspaces(ctx); return err },
 		engine.CapThreadRoot + "/git":        func() error { _, err := e.GitStatus(ctx, ""); return err },
 		engine.CapThreadRoot + "/diff":       func() error { _, err := e.GitDiff(ctx, miniapp.GitDiff{Path: "a", Kind: "k"}); return err },

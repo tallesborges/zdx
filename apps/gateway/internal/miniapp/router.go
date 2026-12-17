@@ -54,6 +54,7 @@ func (s *server) apiRoutes() []apiRoute {
 		get("monitor", s.getMonitor),
 		get("workspaces", s.getWorkspaces),
 		get("usage", s.getUsage),
+		get("usage/request", s.getUsageRequest),
 		get("git", s.getGit),
 		get("git/scope", s.getGitScope),
 		get("git/diff", s.getGitDiff),

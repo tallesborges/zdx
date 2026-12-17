@@ -192,6 +192,13 @@ func (e *MiniAppEngine) UsageReport(ctx context.Context, days int) (json.RawMess
 	return e.body(ctx, engine.View{Op: engine.ViewUsageReport, Days: &d})
 }
 
+func (e *MiniAppEngine) UsageRequest(ctx context.Context, threadID string, locator miniapp.UsageLocator) (json.RawMessage, error) {
+	return e.body(ctx, engine.View{
+		Op: engine.ViewUsageRequest, ThreadID: &threadID,
+		Line: &locator.Line, Day: locator.Day, PromptTokens: &locator.PromptTokens,
+	})
+}
+
 func (e *MiniAppEngine) MonitorSnapshot(ctx context.Context) (json.RawMessage, error) {
 	return e.body(ctx, engine.View{Op: engine.ViewMonitorSnapshot})
 }

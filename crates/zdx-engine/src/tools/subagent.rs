@@ -723,6 +723,7 @@ fn build_exec_options(
         thread_id: None,
         steer_file: None,
         env: ctx.env.clone(),
+        helper_prompt_parts: None,
     }
 }
 

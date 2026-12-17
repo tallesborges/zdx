@@ -35,6 +35,15 @@ func TestViewEncodeSendsOnlySetFields(t *testing.T) {
 	if string(line) != `{"op":"usage_report","days":7}` {
 		t.Fatalf("%s", line)
 	}
+	at, prompt, day := uint64(3), uint64(120), uint32(20_000)
+	encoded, _ := View{Op: ViewUsageRequest, ThreadID: &thread, Line: &at, Day: &day, PromptTokens: &prompt}.Encode()
+	if string(encoded) != `{"op":"usage_request","thread_id":"t1","line":3,"day":20000,"prompt_tokens":120}` {
+		t.Fatalf("%s", encoded)
+	}
+	encoded, _ = View{Op: ViewUsageRequest, ThreadID: &thread, Line: &at, PromptTokens: &prompt}.Encode()
+	if string(encoded) != `{"op":"usage_request","thread_id":"t1","line":3,"prompt_tokens":120}` {
+		t.Fatalf("%s", encoded)
+	}
 	line, _ = View{Op: ViewMonitorSnapshot}.Encode()
 	if string(line) != `{"op":"monitor_snapshot"}` {
 		t.Fatalf("%s", line)
@@ -45,7 +54,7 @@ func TestViewCapabilityAndBudget(t *testing.T) {
 	cases := map[string]string{
 		ViewThreadsList: CapThreadViews, ViewThreadWorkers: CapThreadViews,
 		ViewArtifactCanonical: CapArtifactViews, ViewMonitorSnapshot: CapMonitorViews,
-		ViewUsageReport: CapMonitorViews, ViewThreadRoot: CapThreadRoot,
+		ViewUsageReport: CapMonitorViews, ViewUsageRequest: CapMonitorViews, ViewThreadRoot: CapThreadRoot,
 		ViewThreadContext: CapThreadContext, "nope": "",
 		// Retired: quotas are read with the quota package, and the Git
 		// views run in the gateway with the gitview package.

@@ -118,6 +118,11 @@ type Engine interface {
 	FeedbackSubmit(ctx context.Context, req FeedbackSubmit) (FeedbackResult, error)
 	// UsageReport is `GET /api/usage?days=N` for a validated window.
 	UsageReport(ctx context.Context, days int) (json.RawMessage, error)
+	// UsageRequest is `GET /api/usage/request`: one model request a usage
+	// report's peak names, sizes and counts only. The thread, the file line
+	// of its first usage event, its UTC day (nil: no recorded time), and its
+	// prompt size must all match.
+	UsageRequest(ctx context.Context, threadID string, locator UsageLocator) (json.RawMessage, error)
 	// MonitorSnapshot is the cacheable part of `GET /api/monitor`: a JSON
 	// object without `jobs`, `jobs_error`, `active_agents`,
 	// `subscriptions`, `subscriptions_status` and `subscriptions_age`,
@@ -206,6 +211,15 @@ type GitDiff struct {
 	Path     string
 	Kind     string
 	Commit   string
+}
+
+// UsageLocator is where a usage report saw one request (its `peak`): the
+// 1-based file line of its first usage event, its UTC day (nil when it has
+// no recorded time), and its prompt tokens.
+type UsageLocator struct {
+	Line         uint64
+	Day          *uint32
+	PromptTokens uint64
 }
 
 // Deliveries reports reply deliveries running in the bot process, with the

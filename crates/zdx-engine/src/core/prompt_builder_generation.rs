@@ -18,12 +18,20 @@ use crate::helper_capabilities::build_helper_capabilities;
 /// Timeout for prompt-builder generation subagent (2 minutes).
 const PROMPT_BUILDER_TIMEOUT_SECS: u64 = 120;
 
-/// Builds the prompt-builder generation prompt by substituting the intent.
-fn build_prompt_builder_prompt(intent: &str, capabilities: &str) -> String {
-    crate::assets::bundled()
-        .prompt_builder_prompt_template
-        .replace("{{CAPABILITIES}}", capabilities)
-        .replace("{{INTENT}}", intent)
+/// Builds the prompt-builder generation prompt by substituting the intent,
+/// with the size of each part.
+fn build_prompt_builder_prompt(
+    intent: &str,
+    capabilities: &str,
+) -> (String, zdx_types::PromptBytes) {
+    use zdx_types::HelperPart;
+    zdx_types::fill_helper_template(
+        crate::assets::bundled().prompt_builder_prompt_template,
+        &[
+            ("{{CAPABILITIES}}", HelperPart::Capabilities, capabilities),
+            ("{{INTENT}}", HelperPart::Goal, intent),
+        ],
+    )
 }
 
 /// Generates a polished, ready-to-use prompt from a short user `intent`.
@@ -41,7 +49,8 @@ pub async fn generate_prompt_builder(
     let trimmed = intent.trim();
     ensure!(!trimmed.is_empty(), "Prompt-builder intent cannot be empty");
 
-    let generation_prompt = build_prompt_builder_prompt(trimmed, &build_helper_capabilities(root));
+    let (generation_prompt, parts) =
+        build_prompt_builder_prompt(trimmed, &build_helper_capabilities(root));
 
     // Honor an optional `@thinking` suffix on the model spec, mirroring the
     // other helper subagents; default to Low when none is present.
@@ -68,6 +77,7 @@ pub async fn generate_prompt_builder(
         activity_kind: Some("helper:prompt_builder".to_string()),
         activity_parent_thread_id: parent_thread_id,
         thread_origin_kind: Some("helper:prompt_builder".to_string()),
+        helper_prompt_parts: Some(parts),
         ..Default::default()
     };
 
@@ -81,7 +91,7 @@ mod tests {
     #[test]
     fn substitutes_intent_placeholder_verbatim() {
         let intent = "make me a bug investigation loop with Oracle";
-        let prompt = build_prompt_builder_prompt(intent, "");
+        let prompt = build_prompt_builder_prompt(intent, "").0;
         assert!(prompt.contains(intent));
         assert!(!prompt.contains("{{INTENT}}"));
         assert!(!prompt.contains("{{CAPABILITIES}}"));
@@ -89,7 +99,7 @@ mod tests {
 
     #[test]
     fn template_keeps_role_framing() {
-        let prompt = build_prompt_builder_prompt("anything", "");
+        let prompt = build_prompt_builder_prompt("anything", "").0;
         // Sanity-check that the asset was loaded and the framing survives
         // substitution. If the asset is missing or accidentally rewritten
         // these markers will trip first.
@@ -99,7 +109,7 @@ mod tests {
 
     #[test]
     fn template_teaches_zdx_house_style() {
-        let prompt = build_prompt_builder_prompt("anything", "");
+        let prompt = build_prompt_builder_prompt("anything", "").0;
         // The template must teach the iterative ZDX-style blocks (Rules,
         // loop line, termination contract, deliverables) and take subagent
         // names from <capabilities>. If any of these get accidentally stripped
@@ -116,7 +126,7 @@ mod tests {
 
     #[test]
     fn template_teaches_todo_write_progress_tracking() {
-        let prompt = build_prompt_builder_prompt("anything", "");
+        let prompt = build_prompt_builder_prompt("anything", "").0;
         // The template must teach the future assistant to plan and track
         // progress with `Todo_Write` for multi-step or multi-phase prompts.
         // If these markers disappear the generated prompts will stop
@@ -127,7 +137,7 @@ mod tests {
 
     #[test]
     fn substitutes_capabilities_placeholder() {
-        let prompt = build_prompt_builder_prompt("anything", "MY_CTX_MARKER");
+        let prompt = build_prompt_builder_prompt("anything", "MY_CTX_MARKER").0;
         assert!(prompt.contains("MY_CTX_MARKER"));
         assert!(!prompt.contains("{{CAPABILITIES}}"));
     }

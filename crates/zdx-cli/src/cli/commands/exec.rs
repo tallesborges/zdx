@@ -48,6 +48,8 @@ pub struct ExecRunOptions<'a> {
     /// An orchestrator worker's run (`--worker-exec`): the worker
     /// instruction layer and worker activity lines.
     pub worker: bool,
+    /// Parts a helper assembled the prompt from (`--helper-prompt-parts`).
+    pub helper_prompt_parts: Option<zdx_engine::core::usage_request::PromptBytes>,
     /// End at the first response that asks for tools without running them.
     pub stop_at_tool_calls: bool,
     /// Eval's check of the first request (`--eval-resolve`/`--eval-expect`).
@@ -183,6 +185,7 @@ pub async fn run(options: ExecRunOptions<'_>) -> Result<()> {
             .map(|secs| std::time::Duration::from_secs(u64::from(secs))),
         steer_file: options.steer_file.clone(),
         worker: options.worker,
+        helper_prompt_parts: options.helper_prompt_parts,
         stop_at_tool_calls: options.stop_at_tool_calls,
         eval_input: options.eval_input.clone(),
     };

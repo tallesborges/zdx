@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::request_merge::{PendingRequest, RequestMerge, is_input_bearing, is_terminal};
 use super::thread_persistence::ThreadEvent;
 
 mod cache;
@@ -129,6 +130,11 @@ pub struct TrajectorySpan {
     /// spans only; absent when the response carried no report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_transformations: Option<zdx_types::InputTransformations>,
+    /// UTF-8 byte sizes of what ZDX assembled for this request, per part
+    /// (`zdx_types::PromptBytes`; no content). Model spans recorded by
+    /// builds that measure them only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_bytes: Option<zdx_types::PromptBytes>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -248,6 +254,7 @@ fn input_span(sequence: usize, ts: &str, text: &str, turn: usize) -> TrajectoryS
         cache: None,
         cost: None,
         input_transformations: None,
+        prompt_bytes: None,
     }
 }
 
@@ -275,13 +282,20 @@ struct PendingUsage {
     cache_ttl_secs: Option<u64>,
     cache_read_reported: Option<bool>,
     input_transformations: Option<zdx_types::InputTransformations>,
+    prompt_bytes: Option<zdx_types::PromptBytes>,
+}
+
+impl PendingRequest for PendingUsage {
+    fn has_input(&self) -> bool {
+        is_input_bearing(
+            self.input_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
+    }
 }
 
 impl PendingUsage {
-    fn has_input(&self) -> bool {
-        self.input_tokens > 0 || self.cache_read_tokens > 0 || self.cache_write_tokens > 0
-    }
-
     fn merge(&mut self, sequence: usize, event: &ThreadEvent) {
         let ThreadEvent::Usage {
             input_tokens,
@@ -298,6 +312,7 @@ impl PendingUsage {
             cache_ttl_secs,
             cache_read_reported,
             input_transformations,
+            prompt_bytes,
             ..
         } = event
         else {
@@ -345,6 +360,9 @@ impl PendingUsage {
         if input_transformations.is_some() {
             self.input_transformations = *input_transformations;
         }
+        if prompt_bytes.is_some() {
+            self.prompt_bytes = *prompt_bytes;
+        }
     }
 }
 
@@ -381,7 +399,7 @@ pub fn inspect_thread_trajectory_with_models(
 ) -> ThreadTrajectoryReport {
     let mut turns = Vec::new();
     let mut current = None;
-    let mut pending_usage = None;
+    let mut requests = RequestMerge::<PendingUsage>::default();
     let mut pending_tools: HashMap<String, VecDeque<usize>> = HashMap::new();
     let mut unmatched_result = false;
 
@@ -405,7 +423,9 @@ pub fn inspect_thread_trajectory_with_models(
                 turn.spans.push(span);
                 continue;
             }
-            flush_pending_usage(&mut turns, &mut current, &mut pending_usage);
+            if let Some(request) = requests.boundary() {
+                flush_pending_usage(&mut turns, &mut current, request);
+            }
             let index = turns.len() + 1;
             let input = TrajectoryInput {
                 sequence,
@@ -434,27 +454,26 @@ pub fn inspect_thread_trajectory_with_models(
                 completed_at,
                 ..
             } => {
-                let terminal = duration_ms.is_some()
-                    || ttft_ms.is_some()
-                    || (started_at.is_some() && completed_at.is_some());
+                let terminal = is_terminal(
+                    duration_ms.is_some() || ttft_ms.is_some(),
+                    started_at.is_some(),
+                    completed_at.is_some(),
+                );
                 let input_bearing =
-                    *input_tokens > 0 || *cache_read_tokens > 0 || *cache_write_tokens > 0;
-                if !terminal
-                    && input_bearing
-                    && pending_usage.as_ref().is_some_and(PendingUsage::has_input)
-                {
-                    flush_pending_usage(&mut turns, &mut current, &mut pending_usage);
-                }
-                let pending = pending_usage.get_or_insert_with(PendingUsage::default);
-                pending.merge(sequence, event);
-                if terminal {
-                    flush_pending_usage(&mut turns, &mut current, &mut pending_usage);
+                    is_input_bearing(*input_tokens, *cache_read_tokens, *cache_write_tokens);
+                let ended = requests.usage(terminal, input_bearing, |pending| {
+                    pending.merge(sequence, event);
+                });
+                for request in ended.into_iter().flatten() {
+                    flush_pending_usage(&mut turns, &mut current, request);
                 }
             }
             ThreadEvent::ToolUse {
                 id, name, input, ..
             } => {
-                flush_pending_usage(&mut turns, &mut current, &mut pending_usage);
+                if let Some(request) = requests.boundary() {
+                    flush_pending_usage(&mut turns, &mut current, request);
+                }
                 let turn_index = ensure_turn(&mut turns, &mut current);
                 let turn = &mut turns[turn_index];
                 let span_index = turn.spans.len();
@@ -489,6 +508,7 @@ pub fn inspect_thread_trajectory_with_models(
                     cache: None,
                     cost: None,
                     input_transformations: None,
+                    prompt_bytes: None,
                 });
                 pending_tools
                     .entry(id.clone())
@@ -565,6 +585,7 @@ pub fn inspect_thread_trajectory_with_models(
                         cache: None,
                         cost: None,
                         input_transformations: None,
+                        prompt_bytes: None,
                     };
                     apply_timing(
                         &mut span,
@@ -578,7 +599,9 @@ pub fn inspect_thread_trajectory_with_models(
             _ => {}
         }
     }
-    flush_pending_usage(&mut turns, &mut current, &mut pending_usage);
+    if let Some(request) = requests.boundary() {
+        flush_pending_usage(&mut turns, &mut current, request);
+    }
 
     if !live_tools.is_empty() {
         let turn_index = ensure_turn(&mut turns, &mut current);
@@ -640,6 +663,7 @@ pub fn inspect_thread_trajectory_with_models(
                 cache: None,
                 cost: None,
                 input_transformations: None,
+                prompt_bytes: None,
             };
             if let Some(span_index) = existing {
                 turns[turn_index].spans[span_index] = live_span;
@@ -729,11 +753,8 @@ fn ensure_turn(turns: &mut Vec<MutableTurn>, current: &mut Option<usize>) -> usi
 fn flush_pending_usage(
     turns: &mut Vec<MutableTurn>,
     current: &mut Option<usize>,
-    pending: &mut Option<PendingUsage>,
+    pending: PendingUsage,
 ) {
-    let Some(pending) = pending.take() else {
-        return;
-    };
     let turn_index = ensure_turn(turns, current);
     let turn = &mut turns[turn_index];
     turn.request_count += 1;
@@ -777,6 +798,7 @@ fn flush_pending_usage(
         )),
         cost: None,
         input_transformations: pending.input_transformations,
+        prompt_bytes: pending.prompt_bytes,
     };
     apply_timing(
         &mut span,
@@ -1376,6 +1398,7 @@ mod tests {
             cache_ttl_secs: None,
             cache_read_reported: None,
             input_transformations: None,
+            prompt_bytes: None,
             ts: completed_at.unwrap_or("2026-01-01T00:00:01Z").to_string(),
         }
     }
@@ -1495,6 +1518,7 @@ mod tests {
                 cache_ttl_secs: None,
                 cache_read_reported: None,
                 input_transformations: None,
+                prompt_bytes: None,
                 ts: "2026-01-01T10:00:00.100Z".to_string(),
             },
             ThreadEvent::Usage {
@@ -1512,6 +1536,7 @@ mod tests {
                 cache_ttl_secs: None,
                 cache_read_reported: None,
                 input_transformations: None,
+                prompt_bytes: None,
                 ts: "2026-01-01T10:00:05.266Z".to_string(),
             },
         ];

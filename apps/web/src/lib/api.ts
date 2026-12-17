@@ -12,10 +12,12 @@ import type {
   GitResponse,
   GitScopeResponse,
   MonitorResponse,
+  PromptPeak,
   ThreadListKind,
   ThreadListResponse,
   ThreadResponse,
   ThreadTrajectoryReport,
+  UsageRequestDetail,
   UsageResponse,
   WorkersResponse,
   WorkspacesResponse,
@@ -267,6 +269,21 @@ export const api = {
       if (demo.demoEnabled()) return demo.demoTrajectoryOverride() ?? demo.demoTrajectory;
     }
     return get<ThreadTrajectoryReport>(`/api/threads/${encodeURIComponent(id)}/trajectory`);
+  },
+
+  /** One model request a usage report's `peak` names: sizes and counts only.
+   *  The whole locator must match; a stale one answers 404. */
+  usageRequest: async (peak: PromptPeak) => {
+    if (import.meta.env.DEV) {
+      const demo = await import("./demo");
+      if (demo.demoEnabled()) return demo.demoUsageRequest(peak);
+    }
+    return get<UsageRequestDetail>("/api/usage/request", {
+      thread_id: peak.thread_id,
+      line: String(peak.line),
+      prompt_tokens: String(peak.prompt_tokens),
+      ...(peak.day === null ? {} : { day: String(peak.day) }),
+    });
   },
 
   workers: async (id: string) => {

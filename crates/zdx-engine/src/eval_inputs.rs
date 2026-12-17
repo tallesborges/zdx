@@ -822,8 +822,8 @@ mod tests {
             "",
         );
         assert_eq!(
-            read, "t g|g",
-            "production replaces the goal after the transcript"
+            read, "t {{GOAL}}|g",
+            "production fills the template in one pass: a placeholder quoted in the transcript stays text"
         );
     }
 

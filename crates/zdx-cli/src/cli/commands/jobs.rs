@@ -344,6 +344,7 @@ fn job_exec_options<'a>(
         activity_subagent_name: None,
         steer_file: None,
         worker: false,
+        helper_prompt_parts: None,
         stop_at_tool_calls: false,
         eval_input: None,
     }

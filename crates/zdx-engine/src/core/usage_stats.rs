@@ -5,7 +5,7 @@
 //! This is the data source for `zdx stats` and the monitor Usage tab.
 //!
 //! To stay fast at thousands of threads, results are backed by a derived,
-//! disposable `SQLite` cache (`$ZDX_HOME/cache/usage-v4.sqlite`) that stores each
+//! disposable `SQLite` cache (`$ZDX_HOME/cache/usage-v5.sqlite`) that stores each
 //! thread's partial aggregate keyed by `(thread_id, mtime, size)`; only
 //! changed or new threads are re-scanned on each run. JSONL stays canonical —
 //! the cache is rebuilt transparently if missing or corrupt, and the
@@ -19,6 +19,13 @@
 //! Attribution: usage events carry per-request `model`/`provider`; older events
 //! without them fall back to the thread's `model_override` or the supplied
 //! `default_model`, and such rows are marked `estimated`.
+//!
+//! Largest prompts: the scan also merges each thread's usage events into model
+//! requests with the trajectory's rule (`core::request_merge`) and keeps, per
+//! thread and UTC day, the request with the most prompt tokens (uncached
+//! input, cache read, and cache write) and the file line its first usage
+//! event is on. With the day and the size, that line is the locator
+//! `core::usage_request` resolves on demand; no prompt content is stored.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -30,6 +37,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::config::paths;
+use crate::core::request_merge::{PendingRequest, RequestMerge, is_input_bearing, is_terminal};
 use crate::core::{thread_index, thread_persistence};
 use crate::models::ModelOption;
 use crate::providers::{self, ProviderKind};
@@ -253,6 +261,55 @@ impl ThreadUsageRow {
     }
 }
 
+/// The request with the most prompt tokens, and where it is in its thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestPeak {
+    /// Uncached input + cache read + cache write of the merged request.
+    pub prompt_tokens: u64,
+    /// 1-based line, in the thread file, of the request's first usage event
+    /// with counts (`thread_persistence::load_thread_events_with_lines`).
+    /// Every line counts, so lines the scan or the event reader skip (blank,
+    /// unknown, or unparseable) never shift it.
+    pub line: u64,
+}
+
+impl RequestPeak {
+    /// The larger of two peaks; the earlier request on a tie.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        if other.prompt_tokens > self.prompt_tokens
+            || (other.prompt_tokens == self.prompt_tokens && other.line < self.line)
+        {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// One thread's usage on one UTC day, with that day's largest prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadDayUsage {
+    pub thread_id: String,
+    /// UTC day number; `UNKNOWN_DAY` (`i32::MIN`) for usage with no
+    /// parseable timestamp, which only an all-time window includes.
+    pub day: i32,
+    pub requests: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// `None` when no request with prompt tokens started that day.
+    pub peak: Option<RequestPeak>,
+}
+
+/// Per-thread usage in a window: by provider and model, and by day.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadUsage {
+    pub rows: Vec<ThreadUsageRow>,
+    pub days: Vec<ThreadDayUsage>,
+}
+
 /// Like [`aggregate_usage`], plus the same usage split per thread.
 ///
 /// Both halves come from one cache sync and one read snapshot, so the
@@ -268,7 +325,7 @@ impl ThreadUsageRow {
 pub fn aggregate_usage_by_thread(
     default_model: Option<&str>,
     since_day: Option<i32>,
-) -> Result<(UsageStats, Vec<ThreadUsageRow>)> {
+) -> Result<(UsageStats, ThreadUsage)> {
     aggregate_at(
         &paths::threads_dir(),
         &cache_path(),
@@ -286,7 +343,7 @@ pub fn today_utc() -> i32 {
 
 /// UTC day number for an RFC3339 timestamp string. `None` when the timestamp is
 /// missing or unparseable; such events are bucketed under `UNKNOWN_DAY`.
-fn day_from_ts(ts: Option<&str>) -> i32 {
+pub(crate) fn day_from_ts(ts: Option<&str>) -> i32 {
     ts.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .and_then(|dt| i32::try_from(dt.timestamp().div_euclid(86_400)).ok())
         .unwrap_or(UNKNOWN_DAY)
@@ -295,7 +352,7 @@ fn day_from_ts(ts: Option<&str>) -> i32 {
 /// Sentinel day for usage events with no parseable timestamp. Sorts before any
 /// real day so a `day >= since_day` filter excludes it from bounded spans while
 /// the all-time view (no filter) still counts it.
-const UNKNOWN_DAY: i32 = i32::MIN;
+pub(crate) const UNKNOWN_DAY: i32 = i32::MIN;
 
 /// Aggregates usage/cost for a single thread by id, reusing the same lean
 /// scan, attribution, and costing path as the global aggregator.
@@ -346,7 +403,7 @@ fn aggregate_at(
     default_model: Option<&str>,
     since_day: Option<i32>,
     by_thread: bool,
-) -> Result<(UsageStats, Vec<ThreadUsageRow>)> {
+) -> Result<(UsageStats, ThreadUsage)> {
     match aggregate_cached(threads_dir, cache_path, default_model, since_day, by_thread) {
         Ok(result) => Ok(result),
         Err(err) => {
@@ -363,10 +420,10 @@ fn aggregate_scan_all(
     default_model: Option<&str>,
     since_day: Option<i32>,
     by_thread: bool,
-) -> Result<(UsageStats, Vec<ThreadUsageRow>)> {
+) -> Result<(UsageStats, ThreadUsage)> {
     let files = thread_persistence::list_thread_files(threads_dir)?;
     let mut all_days: BTreeMap<(String, String, i32), RawBucket> = BTreeMap::new();
-    let mut thread_rows = Vec::new();
+    let mut thread_usage = ThreadUsage::default();
     let mut warnings = Vec::new();
     let mut threads_scanned = 0usize;
 
@@ -379,8 +436,19 @@ fn aggregate_scan_all(
                     all_days.entry(key.clone()).or_default().merge(bucket);
                 }
                 if by_thread {
+                    thread_usage.days.extend(thread_days(
+                        &file.id,
+                        &buckets,
+                        &scan.peaks,
+                        since_day,
+                    ));
                     for ((provider, model), bucket) in collapse_days(buckets, since_day) {
-                        thread_rows.push(thread_row(file.id.clone(), provider, model, &bucket));
+                        thread_usage.rows.push(thread_row(
+                            file.id.clone(),
+                            provider,
+                            model,
+                            &bucket,
+                        ));
                     }
                 }
             }
@@ -392,8 +460,36 @@ fn aggregate_scan_all(
     let raw = collapse_days(all_days, since_day);
     Ok((
         finalize(raw, daily, previous, threads_scanned, warnings),
-        thread_rows,
+        thread_usage,
     ))
+}
+
+/// One thread's per-day rows on or after `since_day`, with each day's peak.
+fn thread_days(
+    thread_id: &str,
+    buckets: &BTreeMap<(String, String, i32), RawBucket>,
+    peaks: &BTreeMap<i32, RequestPeak>,
+    since_day: Option<i32>,
+) -> Vec<ThreadDayUsage> {
+    let mut by_day: BTreeMap<i32, RawBucket> = BTreeMap::new();
+    for ((_, _, day), bucket) in buckets {
+        if since_day.is_none_or(|since| *day >= since) {
+            by_day.entry(*day).or_default().merge(bucket);
+        }
+    }
+    by_day
+        .into_iter()
+        .map(|(day, bucket)| ThreadDayUsage {
+            thread_id: thread_id.to_string(),
+            day,
+            requests: bucket.requests,
+            input: bucket.input,
+            output: bucket.output,
+            cache_read: bucket.cache_read,
+            cache_write: bucket.cache_write,
+            peak: peaks.get(&day).copied(),
+        })
+        .collect()
 }
 
 fn thread_row(
@@ -453,7 +549,7 @@ fn aggregate_cached(
     default_model: Option<&str>,
     since_day: Option<i32>,
     by_thread: bool,
-) -> Result<(UsageStats, Vec<ThreadUsageRow>)> {
+) -> Result<(UsageStats, ThreadUsage)> {
     let files = thread_file_tokens(threads_dir)?;
     let conn = if crate::observe::active() {
         open_cache_copy(cache_path)?
@@ -502,16 +598,17 @@ fn aggregate_cached(
             .into_iter()
             .map(|file| {
                 let path = threads_dir.join(format!("{}.jsonl", file.id));
-                let buckets =
-                    scan_thread_file(&path).map(|scan| resolve_thread_buckets(&scan, None));
+                let buckets = scan_thread_file(&path)
+                    .map(|scan| (resolve_thread_buckets(&scan, None), scan.peaks));
                 (file, buckets)
             })
             .collect();
         let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         for (file, buckets) in scanned {
             match buckets {
-                Ok(buckets) => {
+                Ok((buckets, peaks)) => {
                     replace_thread_rows(&tx, &file.id, file.mtime_ns, file.size, &buckets)?;
+                    replace_thread_peaks(&tx, &file.id, &peaks)?;
                     threads_scanned += 1;
                 }
                 Err(err) => {
@@ -543,10 +640,13 @@ fn aggregate_cached(
     let raw = load_all_buckets(&tx, since_day, &default_key)?;
     let today = today_utc();
     let rows = load_daily_rows(&tx, since_day.map(|since| previous_start(since, today)))?;
-    let thread_rows = if by_thread {
-        load_thread_rows(&tx, since_day, &default_key)?
+    let thread_usage = if by_thread {
+        ThreadUsage {
+            rows: load_thread_rows(&tx, since_day, &default_key)?,
+            days: load_thread_days(&tx, since_day)?,
+        }
     } else {
-        Vec::new()
+        ThreadUsage::default()
     };
     tx.commit()?;
     let rows = rows.into_iter().map(|(day, provider, counts)| {
@@ -560,7 +660,7 @@ fn aggregate_cached(
     let (daily, previous) = daily_series(rows, since_day, today);
     Ok((
         finalize(raw, daily, previous, threads_scanned, warnings),
-        thread_rows,
+        thread_usage,
     ))
 }
 
@@ -741,7 +841,7 @@ fn mtime_nanos(modified: Option<SystemTime>) -> i64 {
 
 /// Bumped when the cache table layout or row meaning changes; a mismatch drops
 /// and rebuilds the per-thread tables.
-const CACHE_SCHEMA_VERSION: &str = "4";
+const CACHE_SCHEMA_VERSION: &str = "5";
 
 const CREATE_META_SQL: &str =
     "CREATE TABLE IF NOT EXISTS cache_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
@@ -765,7 +865,15 @@ CREATE TABLE IF NOT EXISTS thread_usage (
     estimated INTEGER NOT NULL,
     PRIMARY KEY (thread_id, provider, model, day)
 );
-CREATE INDEX IF NOT EXISTS idx_thread_usage_day ON thread_usage(day);";
+CREATE INDEX IF NOT EXISTS idx_thread_usage_day ON thread_usage(day);
+CREATE TABLE IF NOT EXISTS thread_peak (
+    thread_id TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    prompt_tokens INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_peak_day ON thread_peak(day);";
 
 /// Older runners would keep invalidating a shared file on schema mismatch.
 fn cache_path() -> PathBuf {
@@ -831,7 +939,8 @@ fn open_cache_copy(path: &Path) -> Result<Connection> {
         conn.execute_batch(CREATE_DATA_SQL)?;
         conn.execute_batch(
             "INSERT INTO main.thread_meta SELECT * FROM disk.thread_meta;
-             INSERT INTO main.thread_usage SELECT * FROM disk.thread_usage;",
+             INSERT INTO main.thread_usage SELECT * FROM disk.thread_usage;
+             INSERT INTO main.thread_peak SELECT * FROM disk.thread_peak;",
         )?;
         write_meta(&conn, "schema_version", CACHE_SCHEMA_VERSION)?;
         Ok(true)
@@ -905,7 +1014,10 @@ fn ensure_cache_valid(conn: &Connection) -> Result<()> {
     }
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     if !schema_is_current(&tx)? {
-        tx.execute_batch("DROP TABLE IF EXISTS thread_meta; DROP TABLE IF EXISTS thread_usage;")?;
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS thread_meta; DROP TABLE IF EXISTS thread_usage; \
+             DROP TABLE IF EXISTS thread_peak;",
+        )?;
         tx.execute_batch(CREATE_DATA_SQL)?;
         write_meta(&tx, "schema_version", CACHE_SCHEMA_VERSION)?;
     }
@@ -994,8 +1106,29 @@ fn replace_thread_rows(
     Ok(())
 }
 
+fn replace_thread_peaks(
+    conn: &Connection,
+    id: &str,
+    peaks: &BTreeMap<i32, RequestPeak>,
+) -> Result<()> {
+    conn.execute("DELETE FROM thread_peak WHERE thread_id = ?1", [id])?;
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO thread_peak (thread_id, day, prompt_tokens, line) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (day, peak) in peaks {
+        stmt.execute(rusqlite::params![
+            id,
+            day,
+            i64_from(peak.prompt_tokens),
+            i64_from(peak.line),
+        ])?;
+    }
+    Ok(())
+}
+
 fn delete_thread_rows(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM thread_usage WHERE thread_id = ?1", [id])?;
+    conn.execute("DELETE FROM thread_peak WHERE thread_id = ?1", [id])?;
     conn.execute("DELETE FROM thread_meta WHERE thread_id = ?1", [id])?;
     Ok(())
 }
@@ -1093,6 +1226,40 @@ fn load_thread_rows(
         .collect())
 }
 
+/// Per-thread, per-day rows on or after `since_day` (all days when `None`),
+/// summed over providers and models in SQL, each with that day's peak.
+fn load_thread_days(conn: &Connection, since_day: Option<i32>) -> Result<Vec<ThreadDayUsage>> {
+    let min_day = since_day.unwrap_or(i32::MIN);
+    let mut stmt = conn.prepare(
+        "SELECT u.thread_id, u.day, SUM(u.requests), SUM(u.input), SUM(u.output), \
+         SUM(u.cache_read), SUM(u.cache_write), p.prompt_tokens, p.line \
+         FROM thread_usage u \
+         LEFT JOIN thread_peak p ON p.thread_id = u.thread_id AND p.day = u.day \
+         WHERE u.day >= ?1 GROUP BY u.thread_id, u.day",
+    )?;
+    let rows = stmt.query_map([min_day], |r| {
+        let peak = match (r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?) {
+            (Some(prompt_tokens), Some(line)) => Some(RequestPeak {
+                prompt_tokens: u64_from(prompt_tokens),
+                line: u64_from(line),
+            }),
+            _ => None,
+        };
+        Ok(ThreadDayUsage {
+            thread_id: r.get(0)?,
+            day: r.get(1)?,
+            requests: u64_from(r.get::<_, i64>(2)?),
+            input: u64_from(r.get::<_, i64>(3)?),
+            output: u64_from(r.get::<_, i64>(4)?),
+            cache_read: u64_from(r.get::<_, i64>(5)?),
+            cache_write: u64_from(r.get::<_, i64>(6)?),
+            peak,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
+}
+
 /// Loads the per-day token series from the cache, keeping only days on or after
 /// `since_day` and excluding unknown-day usage. Sorted ascending by day.
 /// Per `(day, provider)` counts on or after `min_day` (all days when `None`),
@@ -1147,34 +1314,117 @@ struct LeanUsage {
 }
 
 /// Result of a lean per-thread scan: the thread's `model_override` (for
-/// fallback attribution) and its usage records.
+/// fallback attribution), its usage records, and its largest prompt per UTC
+/// day.
 struct ThreadUsageScan {
     model_override: Option<String>,
     usages: Vec<LeanUsage>,
+    peaks: BTreeMap<i32, RequestPeak>,
 }
 
+/// What the scan reads of every line: its type, and for a message whether it
+/// starts a turn. Other fields are skipped without being allocated.
 #[derive(serde::Deserialize)]
 struct LineTag {
     #[serde(rename = "type")]
     ty: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    phase: Option<String>,
 }
 
+/// The request being merged from a thread's usage lines
+/// (`core::request_merge`), with only what a peak needs.
+#[derive(Default, Clone, Copy)]
+struct LeanRequest {
+    line: u64,
+    day: i32,
+    started: bool,
+    prompt_tokens: u64,
+}
+
+impl PendingRequest for LeanRequest {
+    fn has_input(&self) -> bool {
+        self.prompt_tokens > 0
+    }
+}
+
+impl LeanRequest {
+    fn merge(&mut self, line: u64, usage: &LeanUsage) {
+        // The request starts at its first fragment with counts, as the
+        // trajectory's model span does; that fragment's line and day name it.
+        if !self.started && (usage.output > 0 || prompt_of(usage) > 0) {
+            self.started = true;
+            self.line = line;
+            self.day = usage.day;
+        }
+        self.prompt_tokens = self.prompt_tokens.saturating_add(prompt_of(usage));
+    }
+}
+
+fn prompt_of(usage: &LeanUsage) -> u64 {
+    usage
+        .input
+        .saturating_add(usage.cache_read)
+        .saturating_add(usage.cache_write)
+}
+
+/// Keeps `request` as its day's peak when it has the most prompt tokens.
+fn record_peak(peaks: &mut BTreeMap<i32, RequestPeak>, request: LeanRequest) {
+    if !request.has_input() {
+        return;
+    }
+    let peak = RequestPeak {
+        prompt_tokens: request.prompt_tokens,
+        line: request.line,
+    };
+    peaks
+        .entry(request.day)
+        .and_modify(|kept| *kept = kept.max(peak))
+        .or_insert(peak);
+}
+
+/// A usage line. The counters and `ts` stay optional so totals still count
+/// older lines that lack them; only a line with all of them is an event the
+/// trajectory reads ([`UsageLine::is_event`]).
 #[derive(serde::Deserialize)]
 struct UsageLine {
     #[serde(default)]
-    input_tokens: u64,
+    input_tokens: Option<u64>,
     #[serde(default)]
-    output_tokens: u64,
+    output_tokens: Option<u64>,
     #[serde(default)]
-    cache_read_tokens: u64,
+    cache_read_tokens: Option<u64>,
     #[serde(default)]
-    cache_write_tokens: u64,
+    cache_write_tokens: Option<u64>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
     ts: Option<String>,
+    #[serde(default)]
+    duration_ms: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    ttft_ms: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    started_at: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    completed_at: Option<serde::de::IgnoredAny>,
+}
+
+impl UsageLine {
+    /// Whether the line has every field `ThreadEvent::Usage` requires, so the
+    /// event reader keeps it and the trajectory merges it into a request.
+    /// Only such lines take part in request merging here.
+    fn is_event(&self) -> bool {
+        self.input_tokens.is_some()
+            && self.output_tokens.is_some()
+            && self.cache_read_tokens.is_some()
+            && self.cache_write_tokens.is_some()
+            && self.ts.is_some()
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1196,27 +1446,63 @@ fn scan_thread_file(path: &Path) -> Result<ThreadUsageScan> {
 fn scan_usage_reader<R: BufRead>(reader: R) -> std::io::Result<ThreadUsageScan> {
     let mut model_override = None;
     let mut usages = Vec::new();
+    let mut peaks = BTreeMap::new();
+    let mut requests = RequestMerge::<LeanRequest>::default();
 
-    for line in reader.lines() {
+    // Lines are numbered like `load_thread_events_with_lines` numbers them:
+    // every line counts, so a line the scan or the event reader skips
+    // (blank, unknown type, unparseable) never shifts a request's locator.
+    for (index, line) in reader.lines().enumerate() {
         let line = line?;
-        if line.is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
         let Ok(tag) = serde_json::from_str::<LineTag>(&line) else {
             continue;
         };
+        let at = u64::try_from(index + 1).unwrap_or(u64::MAX);
         match tag.ty.as_str() {
             "usage" => {
                 if let Ok(u) = serde_json::from_str::<UsageLine>(&line) {
-                    usages.push(LeanUsage {
-                        input: u.input_tokens,
-                        output: u.output_tokens,
-                        cache_read: u.cache_read_tokens,
-                        cache_write: u.cache_write_tokens,
+                    let event = u.is_event();
+                    let usage = LeanUsage {
+                        input: u.input_tokens.unwrap_or(0),
+                        output: u.output_tokens.unwrap_or(0),
+                        cache_read: u.cache_read_tokens.unwrap_or(0),
+                        cache_write: u.cache_write_tokens.unwrap_or(0),
                         model: u.model,
                         provider: u.provider,
                         day: day_from_ts(u.ts.as_deref()),
-                    });
+                    };
+                    if event {
+                        let terminal = is_terminal(
+                            u.duration_ms.is_some() || u.ttft_ms.is_some(),
+                            u.started_at.is_some(),
+                            u.completed_at.is_some(),
+                        );
+                        let input_bearing =
+                            is_input_bearing(usage.input, usage.cache_read, usage.cache_write);
+                        let ended = requests.usage(terminal, input_bearing, |request| {
+                            request.merge(at, &usage);
+                        });
+                        for request in ended.into_iter().flatten() {
+                            record_peak(&mut peaks, request);
+                        }
+                    }
+                    usages.push(usage);
+                }
+            }
+            "tool_use" => {
+                if let Some(request) = requests.boundary() {
+                    record_peak(&mut peaks, request);
+                }
+            }
+            "message"
+                if tag.role.as_deref() == Some("user")
+                    && tag.phase.as_deref() != Some(zdx_types::STEER_PHASE) =>
+            {
+                if let Some(request) = requests.boundary() {
+                    record_peak(&mut peaks, request);
                 }
             }
             "meta" if model_override.is_none() => {
@@ -1227,10 +1513,14 @@ fn scan_usage_reader<R: BufRead>(reader: R) -> std::io::Result<ThreadUsageScan> 
             _ => {}
         }
     }
+    if let Some(request) = requests.boundary() {
+        record_peak(&mut peaks, request);
+    }
 
     Ok(ThreadUsageScan {
         model_override,
         usages,
+        peaks,
     })
 }
 
@@ -1376,6 +1666,10 @@ fn finalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::thread_persistence::ThreadEvent;
+    use crate::core::usage_request::{
+        RequestLocator, RequestLookup, UsageRequestDetail, request_detail,
+    };
 
     fn write_thread(dir: &Path, id: &str, lines: &[String]) {
         let mut body = lines.join("\n");
@@ -1407,6 +1701,432 @@ mod tests {
     fn ts_days_ago(days: i64) -> String {
         (chrono::Utc::now() - chrono::Duration::days(days))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+
+    /// A usage event at `ts`, terminal when `terminal` (it then carries the
+    /// request's timing).
+    fn usage_event(
+        (input, output, read, write): (u64, u64, u64, u64),
+        terminal: bool,
+        ts: &str,
+    ) -> ThreadEvent {
+        let mut event = ThreadEvent::usage_with_span(
+            thread_persistence::Usage::new(input, output, read, write),
+            Some("model-a".to_string()),
+            Some("provider-a".to_string()),
+            terminal.then_some(1_000),
+            terminal.then_some(200),
+            None,
+            None,
+        );
+        if let ThreadEvent::Usage { ts: at, .. } = &mut event {
+            *at = ts.to_string();
+        }
+        event
+    }
+
+    fn lines(events: &[ThreadEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| serde_json::to_string(event).unwrap())
+            .collect()
+    }
+
+    /// Resolves `peak` the way the Usage view does: from the thread file's
+    /// events and their line numbers, through the trajectory.
+    fn resolve(id: &str, day: i32, peak: RequestPeak) -> Result<UsageRequestDetail, RequestLookup> {
+        let (events, lines) = thread_persistence::load_thread_events_with_lines(id).unwrap();
+        request_detail(
+            id,
+            &events,
+            &lines,
+            RequestLocator {
+                line: peak.line,
+                day: (day != UNKNOWN_DAY).then_some(day),
+                prompt_tokens: peak.prompt_tokens,
+            },
+        )
+    }
+
+    /// Fragments merge into requests the way the trajectory merges them, and
+    /// each day's peak resolves to the trajectory span of that request, also
+    /// when the file has lines the event reader skips.
+    #[test]
+    fn peaks_merge_fragments_and_locate_the_trajectory_request() {
+        let _home = crate::test_support::temp_zdx_home();
+        let dir = paths::threads_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let yesterday = "2026-01-01T23:59:50Z";
+        let today = "2026-01-02T00:00:05Z";
+        let events = vec![
+            ThreadEvent::meta_with_root(None),
+            ThreadEvent::user_message("first"),
+            // One request: prompt before midnight, output and timing after.
+            usage_event((100, 0, 0, 0), false, yesterday),
+            usage_event((0, 9, 0, 0), true, today),
+            ThreadEvent::tool_use("call-1", "read", serde_json::json!({"path": "a"})),
+            ThreadEvent::tool_result("call-1", serde_json::json!({"ok": true}), true),
+            // A growing tool result: the next prompt is larger, split into a
+            // prompt fragment, an output tick, and a timing-only terminal.
+            usage_event((50, 0, 400, 10), false, today),
+            usage_event((0, 3, 0, 0), false, today),
+            usage_event((0, 0, 0, 0), true, today),
+            ThreadEvent::user_message("second"),
+            // Two prompts without timing between them are two requests.
+            usage_event((2, 1, 100, 10), false, today),
+            usage_event((0, 4, 110, 0), false, today),
+            // A steer is input of the running turn, not a boundary.
+            ThreadEvent::Message {
+                role: "user".to_string(),
+                text: "steer".to_string(),
+                phase: Some(zdx_types::STEER_PHASE.to_string()),
+                context: None,
+                context_key: None,
+                input_note: None,
+                replay: None,
+                ts: today.to_string(),
+            },
+            usage_event((0, 0, 0, 5), true, today),
+        ];
+        let mut body = lines(&events);
+        // Lines the event reader skips: an event type this build does not
+        // know, a blank line, a broken line, and an older usage line without
+        // the fields an event needs. None may shift or change a request.
+        body.insert(
+            1,
+            r#"{"type":"retired_kind","ts":"2026-01-01T00:00:00Z"}"#.to_string(),
+        );
+        body.insert(2, String::new());
+        body.insert(6, r#"{"type":"usage","input_tokens": BROKEN"#.to_string());
+        body.insert(
+            8,
+            format!(r#"{{"type":"usage","input_tokens":9000,"output_tokens":1,"ts":"{today}"}}"#),
+        );
+        write_thread(&dir, "t", &body);
+        let scan = scan_thread_file(&dir.join("t.jsonl")).unwrap();
+
+        let day = |ts: &str| day_from_ts(Some(ts));
+        let first = scan.peaks[&day(yesterday)];
+        // Event 2 is on line 5: after the meta, the two skipped lines, and
+        // the first user message.
+        assert_eq!(
+            first,
+            RequestPeak {
+                prompt_tokens: 100,
+                line: 5
+            }
+        );
+        let detail = resolve("t", day(yesterday), first).unwrap();
+        assert_eq!((detail.sequence, detail.prompt_tokens), (2, 100));
+
+        let second = scan.peaks[&day(today)];
+        assert_eq!(second.prompt_tokens, 460);
+        let detail = resolve("t", day(today), second).unwrap();
+        assert_eq!((detail.sequence, detail.prompt_tokens), (6, 460));
+        assert_eq!(scan.peaks.len(), 2);
+
+        // The older usage line still counts in the totals.
+        assert!(scan.usages.iter().any(|usage| usage.input == 9000));
+    }
+
+    #[test]
+    fn peaks_ignore_output_only_requests_and_lines_that_are_not_events() {
+        let _home = crate::test_support::temp_zdx_home();
+        let dir = paths::threads_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let today = ts_days_ago(0);
+        let events = vec![
+            ThreadEvent::meta_with_root(None),
+            ThreadEvent::user_message("q"),
+            usage_event((0, 7, 0, 0), true, &today),
+        ];
+        let mut body = lines(&events);
+        // An older line without a timestamp or cache counters: totals count
+        // it, but the trajectory never sees it, so it cannot be a peak.
+        body.push(r#"{"type":"usage","input_tokens":30,"output_tokens":1}"#.to_string());
+        // An event with an unparseable time: its peak has an unknown day.
+        body.push(
+            r#"{"type":"usage","input_tokens":20,"output_tokens":1,"cache_read_tokens":0,"cache_write_tokens":0,"duration_ms":5,"ts":"not a time"}"#
+                .to_string(),
+        );
+        write_thread(&dir, "t", &body);
+        let scan = scan_thread_file(&dir.join("t.jsonl")).unwrap();
+        let peak = RequestPeak {
+            prompt_tokens: 20,
+            line: 5,
+        };
+        assert_eq!(
+            scan.peaks.iter().map(|(d, p)| (*d, *p)).collect::<Vec<_>>(),
+            vec![(UNKNOWN_DAY, peak)]
+        );
+        let detail = resolve("t", UNKNOWN_DAY, peak).unwrap();
+        assert_eq!((detail.sequence, detail.day), (3, None));
+    }
+
+    /// Cached and scanned day rows agree, carry their day's peak, and a
+    /// bounded window leaves out older days and unknown-day usage.
+    #[test]
+    fn thread_days_keep_window_boundaries_and_match_a_full_scan() {
+        let _home = crate::test_support::temp_zdx_home();
+        let dir = tempfile::tempdir().unwrap();
+        let threads = dir.path().join("threads");
+        std::fs::create_dir_all(&threads).unwrap();
+        let cache = dir.path().join("cache/usage.sqlite");
+        let events = |old: &str, recent: &str| {
+            vec![
+                ThreadEvent::meta_with_root(None),
+                ThreadEvent::user_message("q"),
+                usage_event((500, 1, 0, 0), true, old),
+                ThreadEvent::user_message("q2"),
+                usage_event((10, 1, 90, 0), true, recent),
+            ]
+        };
+        write_thread(
+            &threads,
+            "a",
+            &lines(&events(&ts_days_ago(9), &ts_days_ago(1))),
+        );
+        let mut b = lines(&events(&ts_days_ago(2), &ts_days_ago(0)));
+        b.push(
+            r#"{"type":"usage","input_tokens":900,"output_tokens":1,"cache_read_tokens":0,"cache_write_tokens":0,"duration_ms":5,"ts":""}"#
+                .to_string(),
+        );
+        write_thread(&threads, "b", &b);
+
+        let since = Some(today_utc() - 6);
+        let (_, mut cached) = aggregate_cached(&threads, &cache, None, since, true).unwrap();
+        let (_, mut scanned) = aggregate_scan_all(&threads, None, since, true).unwrap();
+        for usage in [&mut cached, &mut scanned] {
+            usage
+                .days
+                .sort_by(|x, y| (&x.thread_id, x.day).cmp(&(&y.thread_id, y.day)));
+        }
+        assert_eq!(cached.days, scanned.days);
+        let peaks: Vec<(&str, i32, u64)> = cached
+            .days
+            .iter()
+            .map(|row| {
+                (
+                    row.thread_id.as_str(),
+                    today_utc() - row.day,
+                    row.peak.unwrap().prompt_tokens,
+                )
+            })
+            .collect();
+        // `a`'s 9-day-old request and `b`'s unknown-day one are outside.
+        assert_eq!(peaks, vec![("a", 1, 100), ("b", 2, 500), ("b", 0, 100)]);
+
+        // All time keeps both, unknown day included.
+        let (_, all) = aggregate_cached(&threads, &cache, None, None, true).unwrap();
+        assert!(
+            all.days.iter().any(|row| row.day == UNKNOWN_DAY
+                && row.peak.map(|peak| peak.prompt_tokens) == Some(900))
+        );
+        assert_eq!(all.days.len(), 5);
+    }
+
+    /// A cache from another schema is dropped and rebuilt with peaks; the
+    /// file name follows the schema, so older builds keep their own file.
+    #[test]
+    fn cache_schema_bump_rebuilds_peaks() {
+        let home = crate::test_support::temp_zdx_home();
+        assert_eq!(
+            cache_path(),
+            home.path()
+                .join("cache")
+                .join(format!("usage-v{CACHE_SCHEMA_VERSION}.sqlite"))
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let threads = dir.path().join("threads");
+        std::fs::create_dir_all(&threads).unwrap();
+        let cache = dir.path().join("cache/usage.sqlite");
+        let today = ts_days_ago(0);
+        write_thread(
+            &threads,
+            "t",
+            &lines(&[
+                ThreadEvent::meta_with_root(None),
+                ThreadEvent::user_message("q"),
+                usage_event((70, 1, 0, 0), true, &today),
+            ]),
+        );
+        let load = || {
+            aggregate_cached(&threads, &cache, None, None, true)
+                .unwrap()
+                .1
+        };
+        assert_eq!(load().days[0].peak.unwrap().prompt_tokens, 70);
+        {
+            let conn = open_cache(&cache).unwrap();
+            conn.execute("DELETE FROM thread_peak", []).unwrap();
+            write_meta(&conn, "schema_version", "3").unwrap();
+        }
+        assert_eq!(load().days[0].peak.unwrap().prompt_tokens, 70);
+    }
+
+    /// The lean scan as it was before largest prompts: type tag and usage
+    /// counters only. Kept here to measure what the peak tracking costs.
+    fn scan_without_peaks(path: &Path) -> usize {
+        #[derive(serde::Deserialize)]
+        struct Tag {
+            #[serde(rename = "type")]
+            ty: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Line {
+            #[serde(default)]
+            input_tokens: u64,
+            #[serde(default)]
+            output_tokens: u64,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            ts: Option<String>,
+        }
+        let reader = BufReader::new(File::open(path).unwrap());
+        let mut n = 0;
+        for line in reader.lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(tag) = serde_json::from_str::<Tag>(&line) else {
+                continue;
+            };
+            if tag.ty == "usage" && serde_json::from_str::<Line>(&line).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Synthetic corpus: `threads` files of about `kib` KiB each, shaped like
+    /// agent threads (turns of tool calls with large results and split usage).
+    fn synthetic_corpus(dir: &Path, threads: usize, kib: usize) {
+        let filler = "x".repeat(2_000);
+        for t in 0..threads {
+            let mut lines =
+                vec![serde_json::to_string(&ThreadEvent::meta_with_root(None)).unwrap()];
+            let mut bytes = 0;
+            let mut turn = 0;
+            while bytes < kib * 1024 {
+                turn += 1;
+                let ts = ts_days_ago(i64::from(turn % 20));
+                let mut add = |event: ThreadEvent, lines: &mut Vec<String>| {
+                    let line = serde_json::to_string(&event).unwrap();
+                    bytes += line.len();
+                    lines.push(line);
+                };
+                add(
+                    ThreadEvent::user_message(format!("turn {turn} {}", &filler[..200])),
+                    &mut lines,
+                );
+                for call in 0..4u64 {
+                    add(
+                        usage_event((1_000 + call, 0, 40_000 * call, 900), false, &ts),
+                        &mut lines,
+                    );
+                    add(usage_event((0, 300, 0, 0), true, &ts), &mut lines);
+                    let id = format!("c{turn}-{call}");
+                    add(
+                        ThreadEvent::tool_use(
+                            &id,
+                            "read",
+                            serde_json::json!({"path": "src/main.rs"}),
+                        ),
+                        &mut lines,
+                    );
+                    add(
+                        ThreadEvent::tool_result(
+                            &id,
+                            serde_json::json!({"ok": true, "data": filler.repeat(3)}),
+                            true,
+                        ),
+                        &mut lines,
+                    );
+                }
+                add(ThreadEvent::assistant_message(&filler[..400]), &mut lines);
+            }
+            write_thread(dir, &format!("thread-{t:05}"), &lines);
+        }
+    }
+
+    /// Cost of the largest-prompt tracking on a synthetic corpus, and of a
+    /// cold cache build and a warm no-change sync. Run in release:
+    /// `ZDX_BENCH_THREADS=1000 cargo test --release -p zdx-engine --lib bench_usage_scan -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark; run by hand"]
+    fn bench_usage_scan_with_peaks() {
+        let _home = crate::test_support::temp_zdx_home();
+        let threads_n: usize = std::env::var("ZDX_BENCH_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300);
+        let kib: usize = std::env::var("ZDX_BENCH_KIB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(400);
+        let dir = tempfile::tempdir().unwrap();
+        let threads = dir.path().join("threads");
+        std::fs::create_dir_all(&threads).unwrap();
+        synthetic_corpus(&threads, threads_n, kib);
+        let files: Vec<PathBuf> = std::fs::read_dir(&threads)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let total: u64 = files.iter().map(|f| f.metadata().unwrap().len()).sum();
+        eprintln!(
+            "corpus: {} threads, {:.1} MiB",
+            files.len(),
+            total as f64 / 1_048_576.0
+        );
+
+        let time = |f: &dyn Fn()| {
+            let start = Instant::now();
+            f();
+            start.elapsed()
+        };
+        // Warm the page cache, then alternate so neither side gets it alone.
+        for file in &files {
+            scan_without_peaks(file);
+        }
+        let mut before = Duration::ZERO;
+        let mut after = Duration::ZERO;
+        for _ in 0..3 {
+            before += time(&|| {
+                for file in &files {
+                    scan_without_peaks(file);
+                }
+            });
+            after += time(&|| {
+                for file in &files {
+                    scan_thread_file(file).unwrap();
+                }
+            });
+        }
+        eprintln!(
+            "full scan, mean of 3: without peaks {:?}, with peaks {:?} ({:+.1}%)",
+            before / 3,
+            after / 3,
+            (after.as_secs_f64() / before.as_secs_f64() - 1.0) * 100.0
+        );
+
+        let cache = dir.path().join("cache/usage.sqlite");
+        let cold = time(&|| {
+            aggregate_cached(&threads, &cache, None, Some(today_utc() - 29), true).unwrap();
+        });
+        let warm = time(&|| {
+            aggregate_cached(&threads, &cache, None, Some(today_utc() - 29), true).unwrap();
+        });
+        let warm7 = time(&|| {
+            aggregate_cached(&threads, &cache, None, Some(today_utc() - 6), true).unwrap();
+        });
+        let size = std::fs::metadata(&cache).unwrap().len();
+        eprintln!(
+            "cache: cold build {cold:?}, warm 30-day read {warm:?}, warm 7-day read {warm7:?}, file {:.1} MiB",
+            size as f64 / 1_048_576.0
+        );
     }
 
     #[test]
@@ -1480,13 +2200,18 @@ mod tests {
         );
 
         let since = Some(today_utc() - 6);
-        let (cached_stats, mut cached) =
+        let (cached_stats, cached_usage) =
             aggregate_cached(&threads, &cache, Some("claude-opus-4-8"), since, true).unwrap();
-        let (scanned_stats, mut scanned) =
+        let (scanned_stats, scanned_usage) =
             aggregate_scan_all(&threads, Some("claude-opus-4-8"), since, true).unwrap();
+        let (mut cached, mut scanned) = (cached_usage.rows, scanned_usage.rows);
         cached.sort_by(|x, y| (&x.thread_id, &x.model).cmp(&(&y.thread_id, &y.model)));
         scanned.sort_by(|x, y| (&x.thread_id, &x.model).cmp(&(&y.thread_id, &y.model)));
         assert_eq!(cached, scanned);
+        let (mut cached_days, mut scanned_days) = (cached_usage.days, scanned_usage.days);
+        cached_days.sort_by(|x, y| (&x.thread_id, x.day).cmp(&(&y.thread_id, y.day)));
+        scanned_days.sort_by(|x, y| (&x.thread_id, x.day).cmp(&(&y.thread_id, y.day)));
+        assert_eq!(cached_days, scanned_days);
 
         let default = default_attribution("claude-opus-4-8");
         assert_eq!(cached.len(), 3);
@@ -1505,7 +2230,7 @@ mod tests {
         // Without `by_thread` no rows are collected.
         let (_, none) =
             aggregate_cached(&threads, &cache, Some("claude-opus-4-8"), since, false).unwrap();
-        assert!(none.is_empty());
+        assert_eq!(none, ThreadUsage::default());
     }
 
     #[test]
@@ -1584,21 +2309,27 @@ mod tests {
         let load = || aggregate_cached(threads.path(), &cache, None, since, true).unwrap();
         load();
         {
+            // A cache the previous release wrote: schema 4, inflated request
+            // counts, and no peak table yet.
             let conn = open_cache(&cache).unwrap();
             conn.execute(
                 "UPDATE thread_usage SET requests = 6 WHERE provider = 'claude-cli'",
                 [],
             )
             .unwrap();
-            write_meta(&conn, "schema_version", "3").unwrap();
+            conn.execute_batch("DROP TABLE thread_peak").unwrap();
+            write_meta(&conn, "schema_version", "4").unwrap();
         }
-        let (scan, _) = aggregate_scan_all(threads.path(), None, since, true).unwrap();
-        for (stats, rows) in [load(), load()] {
+        let (scan, scanned) = aggregate_scan_all(threads.path(), None, since, true).unwrap();
+        for (stats, usage) in [load(), load()] {
             assert_eq!(stats.daily, scan.daily);
             assert_eq!(stats.totals.requests, 4);
             assert_eq!(stats.totals.tokens(), 308);
             assert_eq!(stats.totals.subscription_tokens, 308);
-            assert_eq!(rows.iter().map(|row| row.requests).sum::<u64>(), 4);
+            assert_eq!(usage.rows.iter().map(|row| row.requests).sum::<u64>(), 4);
+            assert_eq!(usage.days, scanned.days);
+            // Each prompt starts its own request; the largest is the first.
+            assert_eq!(usage.days[0].peak.map(|peak| peak.prompt_tokens), Some(112));
             let day = &stats.daily[0];
             assert_eq!(day.counts.fresh_input_tokens, 72);
             assert_eq!(day.counts.output_tokens, 26);

@@ -272,17 +272,9 @@ impl ChatMessage {
     /// a context block (or non-user roles) project to an unchanged copy.
     #[must_use]
     pub fn with_runtime_context_projected(&self) -> Self {
-        let Some(block) = self
-            .context
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(block) = self.projected_runtime_context() else {
             return self.clone();
         };
-        if self.role != "user" {
-            return self.clone();
-        }
         let mut projected = self.clone();
         match &mut projected.content {
             MessageContent::Text(text) => *text = format!("{block}\n\n{text}"),
@@ -291,6 +283,19 @@ impl ChatMessage {
             }
         }
         projected
+    }
+
+    /// The runtime-context block [`Self::with_runtime_context_projected`]
+    /// puts on the wire for this message, if any.
+    #[must_use]
+    pub fn projected_runtime_context(&self) -> Option<&str> {
+        if self.role != "user" {
+            return None;
+        }
+        self.context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     /// Creates a steer: user text added to a running turn at a safe point

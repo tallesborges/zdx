@@ -74,6 +74,11 @@ pub struct ExecSubagentOptions {
     /// Environment of the run that starts the child, passed on top of the
     /// process environment (`ToolContext::env`). Empty: process env only.
     pub env: zdx_tools::ToolEnv,
+    /// Byte sizes of the parts a helper filled its prompt template with
+    /// (`zdx_types::fill_helper_template`), passed as
+    /// `--helper-prompt-parts` so the child records its request sizes per
+    /// part. Sizes only.
+    pub helper_prompt_parts: Option<zdx_types::PromptBytes>,
 }
 
 #[derive(Debug)]
@@ -764,6 +769,12 @@ fn build_exec_args(
         args.push(OsString::from("--activity-subagent-name"));
         args.push(OsString::from(name));
     }
+    if let Some(parts) = options.helper_prompt_parts
+        && let Ok(json) = serde_json::to_string(&parts.helper_parts())
+    {
+        args.push(OsString::from("--helper-prompt-parts"));
+        args.push(OsString::from(json));
+    }
 
     args
 }
@@ -930,6 +941,7 @@ mod tests {
                 thread_id: None,
                 steer_file: None,
                 env: zdx_tools::ToolEnv::default(),
+                helper_prompt_parts: None,
             },
             Some(system_prompt_file),
         );

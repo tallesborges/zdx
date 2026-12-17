@@ -190,6 +190,12 @@ enum Commands {
         #[arg(long = "worker-exec", hide = true, value_name = "N")]
         worker_exec: Option<u32>,
 
+        /// Internal: byte sizes of the parts a helper assembled the prompt
+        /// from, as JSON (`PromptBytes` helper fields). Recorded per request
+        /// as sizes only.
+        #[arg(long = "helper-prompt-parts", hide = true, value_name = "JSON")]
+        helper_prompt_parts: Option<String>,
+
         /// Internal: end at the first response that asks for tools, without
         /// running them (Eval decision runs; the calls are still reported).
         #[arg(long = "stop-at-tool-calls", hide = true, conflicts_with_all = ["no_tools", "worker_exec"])]
@@ -1650,6 +1656,7 @@ struct ExecCommandInput {
     activity_subagent_name: Option<String>,
     steer_file: Option<PathBuf>,
     worker_exec: Option<u32>,
+    helper_prompt_parts: Option<String>,
     stop_at_tool_calls: bool,
     eval_input: Option<zdx_engine::core::agent::EvalInputCheck>,
 }
@@ -1700,6 +1707,13 @@ async fn run_exec_command(context: &DispatchContext<'_>, input: ExecCommandInput
     let root_path = resolve_root(context.root, context.worktree_id)?;
     let root_string = root_path.to_string_lossy().to_string();
     let prompt = resolve_exec_prompt(input.prompt, input.prompt_file.as_deref())?;
+    let helper_prompt_parts = input
+        .helper_prompt_parts
+        .as_deref()
+        .map(serde_json::from_str::<zdx_engine::core::usage_request::PromptBytes>)
+        .transpose()
+        .context("parse --helper-prompt-parts")?
+        .map(|parts| parts.helper_parts());
     let effective_prompt = input
         .effective_system_prompt_file
         .as_deref()
@@ -1731,6 +1745,7 @@ async fn run_exec_command(context: &DispatchContext<'_>, input: ExecCommandInput
         activity_subagent_name: input.activity_subagent_name.as_deref(),
         steer_file: input.steer_file,
         worker: input.worker_exec.is_some(),
+        helper_prompt_parts,
         stop_at_tool_calls: input.stop_at_tool_calls,
         eval_input: input.eval_input,
     })
@@ -1800,6 +1815,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
             activity_subagent_name,
             steer_file,
             worker_exec,
+            helper_prompt_parts,
             stop_at_tool_calls,
             eval_resolve,
             eval_expect,
@@ -1825,6 +1841,7 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
                     activity_subagent_name,
                     steer_file,
                     worker_exec,
+                    helper_prompt_parts,
                     stop_at_tool_calls,
                     eval_input: eval_resolve
                         .map(EvalInputCheck::Resolve)

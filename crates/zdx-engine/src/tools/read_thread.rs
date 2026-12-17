@@ -4,6 +4,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zdx_types::{HelperPart, PromptBytes, fill_helper_template};
 
 use super::{ToolContext, ToolDefinition};
 use crate::core::events::ToolOutput;
@@ -83,10 +84,10 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
     }
 
     let thread_content = tp::format_transcript(&events);
-    let prompt = build_read_thread_prompt(&thread_content, &goal);
+    let (prompt, parts) = build_read_thread_prompt(&thread_content, &goal);
     let parent = tp::extract_handoff_from_from_events(&events);
 
-    match run_subagent(prompt, ctx).await {
+    match run_subagent(prompt, parts, ctx).await {
         Ok(response) => {
             let output = match &parent {
                 Some(parent_id) => format!("{response}\n\nParent handoff thread: {parent_id}"),
@@ -106,8 +107,9 @@ pub async fn execute(input: &Value, ctx: &ToolContext) -> ToolOutput {
     }
 }
 
-fn build_read_thread_prompt(thread_content: &str, goal: &str) -> String {
-    render_read_thread_prompt(
+/// The prompt, and the size of each part it was filled with.
+fn build_read_thread_prompt(thread_content: &str, goal: &str) -> (String, PromptBytes) {
+    fill_read_thread_prompt(
         crate::assets::bundled().read_thread_prompt_template,
         thread_content,
         goal,
@@ -118,12 +120,28 @@ fn build_read_thread_prompt(thread_content: &str, goal: &str) -> String {
 /// bundled template; Eval passes the same or an edited copy.
 #[must_use]
 pub fn render_read_thread_prompt(template: &str, thread_content: &str, goal: &str) -> String {
-    template
-        .replace("{{THREAD_CONTENT}}", thread_content)
-        .replace("{{GOAL}}", goal)
+    fill_read_thread_prompt(template, thread_content, goal).0
 }
 
-async fn run_subagent(prompt: String, ctx: &ToolContext) -> Result<String, String> {
+fn fill_read_thread_prompt(
+    template: &str,
+    thread_content: &str,
+    goal: &str,
+) -> (String, PromptBytes) {
+    fill_helper_template(
+        template,
+        &[
+            ("{{THREAD_CONTENT}}", HelperPart::Transcript, thread_content),
+            ("{{GOAL}}", HelperPart::Goal, goal),
+        ],
+    )
+}
+
+async fn run_subagent(
+    prompt: String,
+    parts: PromptBytes,
+    ctx: &ToolContext,
+) -> Result<String, String> {
     let model_spec = ctx
         .read_thread_model
         .clone()
@@ -144,6 +162,7 @@ async fn run_subagent(prompt: String, ctx: &ToolContext) -> Result<String, Strin
         thread_origin_kind: Some("helper:read_thread".to_string()),
         thread_parent_id: ctx.current_thread_id.clone(),
         env: ctx.env.clone(),
+        helper_prompt_parts: Some(parts),
         ..Default::default()
     };
 

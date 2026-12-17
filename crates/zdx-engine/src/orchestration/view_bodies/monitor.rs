@@ -8,13 +8,16 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::{EngineViews, internal, invalid};
+use super::{EngineViews, internal, invalid, refused};
 use crate::agent_activity::{self, RunStatus};
 use crate::background_activity;
 use crate::config::{Config, paths};
-use crate::core::usage_report::{self, ProjectUsage, RunUsage, UsageReport};
+use crate::core::thread_persistence::load_thread_events_with_lines;
+use crate::core::usage_report::{self, DailyRunUsage, ProjectUsage, RunUsage, UsageReport};
+use crate::core::usage_request::{self, RequestLocator, RequestLookup, UsageRequestDetail};
 use crate::core::usage_stats::{DailyUsage, UsageCounts};
 use crate::orchestration::bounded;
+use crate::orchestration::protocol::ErrorCode;
 use crate::orchestration::views::ViewError;
 use crate::service::{self, Service};
 use crate::workspace_config::{self, WorkspaceReport};
@@ -117,7 +120,10 @@ pub struct UsageResponse {
     /// The same number of days just before the window.
     previous: Option<UsageCounts>,
     by_project: Vec<ProjectUsage>,
+    /// Each run kind's tokens, prompt input, and largest single prompt.
     by_run: Vec<RunUsage>,
+    /// `by_run` for each day of the window that has usage.
+    by_run_daily: Vec<DailyRunUsage>,
     unindexed_threads: usize,
     /// Set when the root's config did not load in time: usage without a
     /// recorded or thread model is then unattributed (provider `""`), not
@@ -232,6 +238,44 @@ impl EngineViews {
             },
         );
         Ok(response)
+    }
+
+    /// One model request's prompt facts (`core::usage_request`), located by
+    /// a usage report's `peak`: the thread, the file line of the request's
+    /// first usage event, its UTC day, and its prompt size. Reads that one
+    /// thread now; identifiers, sizes, and counts only, no content.
+    ///
+    /// # Errors
+    /// `Invalid` for a bad id, `NotFound` (`Thread not found`, or `Request
+    /// not found` when no request matches the whole locator).
+    pub async fn usage_request(
+        &self,
+        thread_id: String,
+        locator: RequestLocator,
+    ) -> Result<UsageRequestDetail, ViewError> {
+        if !super::valid_thread_id(&thread_id) {
+            return Err(invalid("Invalid thread ID"));
+        }
+        tokio::task::spawn_blocking(move || {
+            let (events, lines) = load_thread_events_with_lines(&thread_id).map_err(|error| {
+                tracing::warn!(
+                    thread_id,
+                    error = %format!("{error:#}"),
+                    "Failed to load a usage request's thread"
+                );
+                refused(ErrorCode::NotFound, "Thread not found")
+            })?;
+            if events.is_empty() {
+                return Err(refused(ErrorCode::NotFound, "Thread not found"));
+            }
+            usage_request::request_detail(&thread_id, &events, &lines, locator)
+                .map_err(|RequestLookup::Gone| refused(ErrorCode::NotFound, "Request not found"))
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Usage request task failed");
+            internal("Usage request unavailable")
+        })?
     }
 
     /// The local part of the dashboard built now, uncached, without
@@ -411,6 +455,7 @@ fn usage_response(days: u32, report: UsageReport, config_error: Option<String>) 
         previous: stats.previous,
         by_project: report.by_project,
         by_run: report.by_run,
+        by_run_daily: report.by_run_daily,
         unindexed_threads: report.unindexed_threads,
         config_error,
     }

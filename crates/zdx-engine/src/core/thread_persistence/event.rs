@@ -269,6 +269,12 @@ pub enum ThreadEvent {
         /// the response carried no report and on older transcripts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_transformations: Option<zdx_types::InputTransformations>,
+        /// UTF-8 byte sizes of what ZDX assembled for this request, per part,
+        /// and its image count (`zdx_types::PromptBytes`; no content). Kept on
+        /// the request's prompt-bearing event only. `None` on older
+        /// transcripts and on events that carry no prompt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_bytes: Option<zdx_types::PromptBytes>,
         ts: String,
     },
 
@@ -527,6 +533,7 @@ impl ThreadEvent {
             cache_ttl_secs: None,
             cache_read_reported: None,
             input_transformations: None,
+            prompt_bytes: None,
             ts: chrono_timestamp(),
         }
     }
@@ -580,6 +587,16 @@ impl ThreadEvent {
         } = &mut self
         {
             *input_transformations = report;
+        }
+        self
+    }
+
+    /// Sets the assembled prompt sizes of a usage event (see
+    /// [`ThreadEvent::Usage`]'s `prompt_bytes`). Other events are unchanged.
+    #[must_use]
+    pub fn with_prompt_bytes(mut self, bytes: Option<zdx_types::PromptBytes>) -> Self {
+        if let Self::Usage { prompt_bytes, .. } = &mut self {
+            *prompt_bytes = bytes;
         }
         self
     }
