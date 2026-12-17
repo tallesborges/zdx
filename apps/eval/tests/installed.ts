@@ -1,4 +1,4 @@
-// Run with a built zdx. No checkout assets, real account, service or network provider.
+// Run with built zdx and zdx-go. Only isolated homes, fake desktop and local providers.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -11,6 +11,8 @@ const data = path.join(home, ".zdx-eval");
 const legacy = path.join(home, ".zbench/cases/synthetic");
 const marker = randomUUID();
 const bin = path.join(home, "bin/zdx");
+const go = path.resolve(process.argv[3]);
+const tools = path.join(home, "tools");
 const trace = path.join(home, "unwanted-trace");
 const metrics = path.join(home, "unwanted-stream");
 const env = { PATH: process.env.PATH, HOME: home, ZDX_HOME: profile, TMPDIR: home, ZDX_DEBUG_TRACE: trace, ZDX_DEBUG_STREAM: metrics };
@@ -18,7 +20,7 @@ let calls = 0;
 const bodies: any[] = [];
 let hold = false;
 let renewed = false;
-const blocked = Promise.withResolvers<void>();
+let blocked = Promise.withResolvers<void>();
 const provider = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
@@ -64,6 +66,67 @@ async function eventually<T>(read: () => Promise<T | null>): Promise<T> {
     await Bun.sleep(50);
   }
   throw new Error("Eval did not settle");
+}
+
+async function service(action: string, args: string[] = [], error?: RegExp, searchPath = tools) {
+  const proc = Bun.spawn([bin, "service", action, "eval", "--json", ...args], {
+    cwd: home, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    env: { HOME: home, ZDX_HOME: path.join(home, "control-profile"), ZDX_GO: go, PATH: searchPath, DISPLAY: ":99" },
+  });
+  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  assert(![marker, home, "http://", "instance", "token"].some(text => (out + err).includes(text)), "private service output");
+  assert.equal(code, error ? 1 : 0, err);
+  if (error) assert.match(err, error);
+  return JSON.parse(out);
+}
+
+async function verifyControl() {
+  await fs.mkdir(tools);
+  await fs.symlink(process.execPath, path.join(tools, "bun"));
+  await fs.writeFile(path.join(tools, "launchctl"), `#!/bin/sh\n: > "$HOME/unexpected-launchctl"; exit 1\n`, { mode: 0o700 });
+  await fs.writeFile(path.join(tools, process.platform === "darwin" ? "open" : "xdg-open"), `#!/bin/sh
+test "$#" = 1 && test "$1" = "$HOME/.zdx-eval/open.html" && test -f "$1" || exit 3
+printf opened >> "$HOME/desktop"
+`, { mode: 0o700 });
+  assert.equal((await service("status")).status, "stopped");
+  await assert.rejects(fs.stat(data), { code: "ENOENT" });
+  await service("start", [], /Bun/, path.join(home, "missing"));
+  const child = Bun.spawn([bin, "eval", "--no-open"], { cwd: home, env, stdout: "ignore", stderr: "pipe" });
+  try {
+    await eventually(async () => await Bun.file(path.join(data, "open.html")).exists() ? true : null);
+    assert.equal((await service("status")).pid, child.pid);
+    assert.equal((await service("start")).pid, child.pid);
+    assert.equal((await service("stop")).status, "stopped");
+    assert.equal(await child.exited, 0);
+    assert.equal((await service("stop")).status, "stopped");
+  } finally {
+    if (child.exitCode == null) child.kill();
+    await child.exited;
+  }
+  const crashed = Bun.spawn([bin, "eval", "--no-open"], { cwd: home, env, stdout: "ignore", stderr: "pipe" });
+  try {
+    await eventually(async () => (await fs.lstat(path.join(data, "ctl")).catch(() => null))?.isSocket() ? true : null);
+  } finally {
+    crashed.kill("SIGKILL");
+    await crashed.exited;
+  }
+  assert.equal((await service("status")).status, "stopped");
+  try {
+    const running = await service("start");
+    assert.equal(running.browser, "opened");
+    assert.equal((await service("status")).pid, running.pid);
+    assert.equal((await service("start")).pid, running.pid);
+    assert.equal(await fs.readFile(path.join(home, "desktop"), "utf8"), "opened");
+    const all = Bun.spawnSync([bin, "service", "status", "--json"], { cwd: home,
+      env: { HOME: home, ZDX_HOME: path.join(home, "control-profile"), ZDX_GO: go, PATH: tools } });
+    assert.equal(all.exitCode, 0);
+    assert.deepEqual(JSON.parse(all.stdout.toString()).services.map((s: any) => s.service), ["bot", "scheduler", "engine"]);
+    assert.equal((await service("status")).pid, running.pid);
+  } finally {
+    assert.equal((await service("stop")).status, "stopped");
+  }
+  await assert.rejects(fs.stat(path.join(home, "unexpected-launchctl")), { code: "ENOENT" });
+  assert.equal(calls, 0);
 }
 
 async function verifyOpening(mode: "default" | "disabled" | "env" | "failure" | "missing" | "headless") {
@@ -200,7 +263,14 @@ async function verify(config: string) {
     const preview = await api(`cases/${id}/judge/preview`, judge);
     assert.equal(preview.route.model, model);
     assert.equal(calls, 1);
+    hold = true;
     await api(`cases/${id}/judge`, { ...judge, payload_hash: preview.payload_hash, confirm: true });
+    await eventually(async () => calls === 2 ? true : null);
+    assert.equal((await service("stop", [], /busy/)).busy, true);
+    assert.equal((await service("status")).pid, app.pid);
+    hold = false;
+    blocked.resolve();
+    blocked = Promise.withResolvers<void>();
     const judged = await complete(id);
     assert.equal(judged.judgments[0].results["run-1"].status, "done");
     assert.equal(calls, 2);
@@ -299,6 +369,8 @@ async function verify(config: string) {
     hold = true;
     const pending = await launch({ ...trial, repeats: 2, capture_requests: true });
     await eventually(async () => calls === 8 ? true : null);
+    assert.equal((await service("stop", [], /busy/)).busy, true);
+    assert.equal((await service("status")).pid, app.pid);
     app.kill("SIGTERM");
     await eventually(async () => app.exitCode);
     const final = await Bun.file(path.join(data, "cases", pending.id, "case.json")).json();
@@ -529,6 +601,8 @@ console.log(JSON.stringify({ protocol: 1, credentials: { access: "local-renewal"
     await verifyOpening(mode);
   }
   console.log("Browser checks passed: default, --no-open, ZDX_NO_BROWSER, failure, missing and headless.");
+  await verifyControl();
+  console.log("Eval controls passed: foreground and detached, duplicate start, stale socket and launchd isolation.");
   await verify(config);
   await verifyWorkflows(config);
   console.log("Workflows passed: custom prompt, exact and rebuilt TLDR replays equal to production, a decision whose tool call never ran, exactly the chosen tools in per-trial folders, a launch refused after its role prompt changed, and redacted provider errors.");

@@ -66,7 +66,7 @@ Just the ones I use — but that turns out to be a lot.
 - **Interactive TUI** — the main terminal experience (`zdx`, Go and Bubble Tea; turns run in the engine service)
 - **Exec mode** — headless, scriptable one-shot runs (`zdx exec -p "..."`)
 - **Telegram bot** — drive the agent from your phone
-- **Monitor dashboard** — a read-only terminal dashboard (`zdx monitor`, Go) to watch agent runs, services, logs, and config
+- **Monitor dashboard**: watch runs, services, logs and config with `zdx monitor`. In Services, press `e` to start or stop Eval and `y` to confirm.
 
 ### Providers & models
 

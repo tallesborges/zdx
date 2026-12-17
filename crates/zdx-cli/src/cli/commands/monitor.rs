@@ -1,4 +1,4 @@
-//! `zdx monitor`: the read-only Go dashboard (`apps/monitor`).
+//! `zdx monitor`: the Go dashboard (`apps/monitor`).
 
 use std::path::Path;
 

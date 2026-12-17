@@ -1,4 +1,4 @@
- zdx monitor · read-only dashboard
+ zdx monitor · dashboard
 
   Everywhere
     1-8  tab  ← →           switch tabs
@@ -12,6 +12,7 @@
   Tabs
     Agents  ↵               open the selected run's transcript
     Threads  ↵  t           open transcript · all threads or workers only
+    Services  e  ↵          start or stop Eval (↵ on its row) · y confirms · esc cancels
     Config  ↵ x n N /       edit · reset · next/previous override (● rows) · switch workspace; opens on global
     Config modes  a e l d   add a mode · description · alternatives (ordered) · delete one mode (warns if used)
     Config modes  ↵ x       pick the mode's primary · x resets the whole list in this file
@@ -46,5 +47,4 @@
     changes nothing: no index sync, no cache write, no marker cleanup. Thread lists are the index
     as last updated; usage counts changed threads in memory (refreshed every 5m); no live workers.
     Config parts of a root whose config does not load within 2s show as unavailable, with the reason.
-    Threads: CTX is the input tokens of each thread's last request (cache included) against that
  esc close  j/k scroll                                                                                                                                                                      ● connected

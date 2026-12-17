@@ -804,6 +804,8 @@ export class ExperimentService {
     return true;
   }
 
+  get busy() { return this.active.size > 0; }
+
   async stop() {
     this.closing = true;
     for (const id of this.active.keys()) this.cancel(id);

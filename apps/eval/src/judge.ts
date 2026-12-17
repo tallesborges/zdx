@@ -533,6 +533,8 @@ export class JudgeService {
     await this.active.get(caseId);
   }
 
+  get busy() { return this.active.size > 0; }
+
   async stop() {
     this.shutdown.abort();
     await Promise.allSettled(this.active.values());

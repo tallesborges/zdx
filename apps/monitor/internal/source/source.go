@@ -7,8 +7,8 @@
 // without the service. Service state is read here with the shared service
 // package (as `zdx service status --json --observe`), scheduler jobs from
 // their read-only CLI JSON (`zdx jobs list --scheduler --json`). Logs are read from the rolling log files. Besides Config tab
-// edits (`zdx config set-setting|reset-setting`), the one action is a job
-// run the user confirmed (StartJobRun, `zdx jobs run`).
+// edits (`zdx config set-setting|reset-setting`), confirmed actions are a
+// job run (StartJobRun) and on-demand Eval start/stop (ControlEval).
 package source
 
 import (
@@ -314,14 +314,26 @@ func decode[T any](body []byte, what string) (T, error) {
 // process with the shared service package: launchd and PID-file state
 // without the engine, so a stopped engine still shows. Observing leaves a
 // stale PID file in place (plain `zdx service status` removes it).
-func (s *Source) Services(context.Context) (data.ServiceStatus, error) {
+func (s *Source) Services(ctx context.Context) (data.ServiceStatus, error) {
 	h := service.FromEnv()
 	h.ZdxHome, h.Observe = s.cfg.Home, true
 	out, err := service.EncodeJSON(h.Report(), false)
 	if err != nil {
 		return data.ServiceStatus{}, err
 	}
-	return decode[data.ServiceStatus](out, "service status")
+	status, err := decode[data.ServiceStatus](out, "service status")
+	// The Eval row can be unknown without making the launchd rows stale.
+	status.Eval, _ = h.EvalStatus(ctx)
+	return status, err
+}
+
+func (s *Source) ControlEval(ctx context.Context, seen service.EvalState) (service.EvalState, error) {
+	h := service.FromEnv()
+	h.ZdxHome = s.cfg.Home
+	if seen.Action() == "start" {
+		return h.StartEval(ctx, s.cfg.Zdx, 0, false)
+	}
+	return h.StopEval(ctx, seen)
 }
 
 // Jobs runs `zdx jobs list --scheduler --json --observe`. `--observe`

@@ -1,10 +1,12 @@
  1 Agents 6  2 Threads  3 Services  4 Config  5 Usage  6 Jobs  7 Background  8 Logs
 
- Services  launchd · read only
+ Services  launchd · Eval on demand
      SERVICE    STATUS     PID  UPTIME  LAUNCHD        LABEL
 ▌ ●  bot        running  48190  3h 14m  installed      dev.zdx.bot
   ○  scheduler  stopped      —       —  not installed  dev.zdx.scheduler
   ●  engine     running  48213  3h 12m  installed      dev.zdx.engine
+  ○  eval       stopped      —       —  on demand      —
+  Eval runs on demand and stays open after Monitor exits.
 
 ── Engine work ─────────────────────────────────────────────────────────────────────────────────────────────────────────
   STATE       THREAD                             TURN  QUEUED  WORKERS
@@ -29,6 +31,4 @@
 
 
 
-
-
- q quit  1-8 tabs                                                                 updated 0s ago · ● connected · ? help
+ e start Eval  q quit  1-8 tabs                                                   updated 0s ago · ● connected · ? help

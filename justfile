@@ -22,7 +22,7 @@ run *ARGS: go-build-dev
 tui *ARGS: go-build-dev
     "{{go_bin}}" tui {{ARGS}}
 
-# Run the read-only monitor from this checkout (`zdx monitor` execs zdx-go monitor). Monitor args go after `--`.
+# Run the monitor from this checkout (`zdx monitor` execs zdx-go monitor). Monitor args go after `--`.
 monitor *ARGS: go-build-dev
     ZDX_GO="{{go_bin}}" cargo run -p zdx -- monitor {{ARGS}}
 
@@ -30,10 +30,10 @@ monitor *ARGS: go-build-dev
 eval *ARGS: go-build-dev
     ZDX_GO="{{go_bin}}" cargo run -p zdx -- eval {{ARGS}}
 
-# Run Eval's synthetic suite, then the embedded app against a loopback provider
-eval-check: build-release
+# Run Eval's synthetic suite, then the embedded app and service controls against a loopback provider
+eval-check: build-release go-build-dev
     @home=$(mktemp -d) && trap 'rm -rf "$home"' EXIT && env -i PATH="$PATH" HOME="$home" ZDX_HOME="$home/.zdx" TMPDIR="$home" bun test apps/eval/tests
-    bun apps/eval/tests/installed.ts target/release/zdx
+    bun apps/eval/tests/installed.ts target/release/zdx "{{go_bin}}"
 
 # Run `zdx quota` from this checkout (`zdx quota` execs zdx-go quota)
 quota *ARGS: go-build-dev

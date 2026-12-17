@@ -15,6 +15,7 @@ import (
 	"github.com/tallesborges/zdx/apps/monitor/internal/source"
 	"github.com/tallesborges/zdx/apps/monitor/internal/wire"
 	"github.com/tallesborges/zdx/apps/shared/quota"
+	"github.com/tallesborges/zdx/apps/shared/service"
 )
 
 // Scenario names a backend state.
@@ -114,7 +115,7 @@ func (b *Backend) Status(ctx context.Context) (*wire.StatusReport, error) {
 	return r, nil
 }
 
-// Services is `zdx service status --json`.
+// Services includes on-demand Eval independently of the engine.
 func (b *Backend) Services(ctx context.Context) (data.ServiceStatus, error) {
 	if err := b.gate(ctx, "services", false); err != nil {
 		return data.ServiceStatus{}, err
@@ -124,17 +125,19 @@ func (b *Backend) Services(ctx context.Context) (data.ServiceStatus, error) {
 			{Service: "bot", Label: "dev.zdx.bot", Status: "stopped"},
 			{Service: "scheduler", Label: "dev.zdx.scheduler", Status: "stopped"},
 			{Service: "engine", Label: "dev.zdx.engine", Status: "stopped"},
-		}}, nil
+		}, Eval: service.EvalState{Service: "eval", Status: "stopped"}}, nil
 	}
 	orch := data.ServiceState{Service: "engine", Label: "dev.zdx.engine", Installed: true, Status: "running", PID: ptr(uint32(48213)), UptimeSecs: ptr(uint64(3*3600 + 12*60))}
+	eval := service.EvalState{Service: "eval", Status: "stopped"}
 	if b.Scenario == Down {
 		orch = data.ServiceState{Service: "engine", Label: "dev.zdx.engine", Installed: true, Status: "stopped"}
+		eval = service.EvalState{Service: "eval", Status: "running", PID: 48194, UptimeSecs: 120, Browser: "opened"}
 	}
 	return data.ServiceStatus{Services: []data.ServiceState{
 		{Service: "bot", Label: "dev.zdx.bot", Installed: true, Status: "running", PID: ptr(uint32(48190)), UptimeSecs: ptr(uint64(3*3600 + 14*60))},
 		{Service: "scheduler", Label: "dev.zdx.scheduler", Installed: false, Status: "stopped"},
 		orch,
-	}, QueuedRestart: []byte("null")}, nil
+	}, Eval: eval, QueuedRestart: []byte("null")}, nil
 }
 
 func (b *Backend) snapshot() data.Snapshot {

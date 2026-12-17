@@ -89,6 +89,29 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+func TestEvalIsExplicitAndNeverCallsLaunchd(t *testing.T) {
+	t.Parallel()
+	h, calls := host(t)
+	for _, verb := range []string{"status", "stop"} {
+		r := run(h, verb, "eval", "--json")
+		var s service.EvalState
+		if r.code != 0 || json.Unmarshal([]byte(r.stdout), &s) != nil || s.Service != "eval" || s.Status != "stopped" {
+			t.Fatal(r)
+		}
+	}
+	for _, args := range [][]string{{"install", "eval"}, {"restart", "eval"}, {"stop", "eval", "--force"}, {"start", "eval", "--port", "65536"}} {
+		if r := run(h, args...); r.code == 0 {
+			t.Fatal(args, r)
+		}
+	}
+	if r := run(h, "status", "--json"); r.code != 0 || strings.Contains(r.stdout, "eval") {
+		t.Fatal(r)
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("unexpected launchctl call")
+	}
+}
+
 // --help anywhere before `--` prints the usage, which lists every command
 // and flag; after `--` it is a target.
 func TestHelpPrintsUsage(t *testing.T) {

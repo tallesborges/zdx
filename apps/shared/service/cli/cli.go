@@ -1,4 +1,4 @@
-// Package cli is `zdx-go service`, the launchd lifecycle every `zdx
+// Package cli is `zdx-go service`, the lifecycle every `zdx
 // service` subcommand execs with its arguments unchanged
 // (crates/zdx-cli/src/cli/commands/service.rs, GoProgram contract), so the
 // flags and their help (usage) are defined here only:
@@ -27,11 +27,11 @@
 //
 // TARGET is bot, scheduler, engine, or all (the default). After `--` every
 // argument is positional, so a target is never read as a flag. Output is
-// what the Rust commands printed. It never runs zdx itself; the bot's
-// preflight runs the bot program.
+// what the Rust commands printed. Only `start eval` runs zdx itself.
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +47,12 @@ import (
 const usage = `usage: zdx service <command> [ARGS]
 
 TARGET is bot, scheduler, engine, or all (the default).
+
+  start eval [--port N] [--no-open] [--json]
+  status eval [--json]
+  stop eval [--json]
+      Eval runs on demand, outside launchd and all. Start opens the
+      browser by default. Stop refuses active work, including judgments.
 
   install [TARGET] [--program PATH] [--generations DIR] [--force]
       Write the launchd plists and start the services. --program: the
@@ -200,7 +206,12 @@ func Run(h *service.Host, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "zdx-go service: unknown command %q\n", args[0])
 		return 2
 	}
-	err := cmd(args[1:])
+	var err error
+	if len(args) > 1 && args[1] == "eval" && (args[0] == "start" || args[0] == "stop" || args[0] == "status") {
+		err = a.eval(args[0], args[2:])
+	} else {
+		err = cmd(args[1:])
+	}
 	var usage usageError
 	switch {
 	case err == nil:
@@ -220,6 +231,50 @@ type app struct {
 }
 
 func (a *app) println(s string) { fmt.Fprintln(a.stdout, s) }
+
+func (a *app) eval(action string, args []string) error {
+	bools := []string{"json"}
+	var values []string
+	switch action {
+	case "start":
+		bools, values = append(bools, "no-open"), []string{"port"}
+	case "status":
+		bools = append(bools, "observe")
+	}
+	f, err := parse(args, bools, values, false)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	var state service.EvalState
+	if action == "start" {
+		var port uint64
+		if raw, ok := f.values["port"]; ok {
+			port, err = strconv.ParseUint(raw, 10, 16)
+			if err != nil {
+				return usagef("--port needs a number from 0 to 65535")
+			}
+		}
+		binary := os.Getenv("ZDX_BIN")
+		if binary == "" {
+			binary = a.h.DefaultProgram()
+		}
+		state, err = a.h.StartEval(ctx, binary, uint16(port), f.bools["no-open"])
+	} else {
+		state, err = a.h.EvalStatus(ctx)
+		if action == "stop" && err == nil && state.Status == "running" {
+			state, err = a.h.StopEval(ctx, state)
+		}
+	}
+	if f.bools["json"] {
+		if e := a.printJSON(state); e != nil {
+			return e
+		}
+	} else if err == nil {
+		a.println(state.Message())
+	}
+	return err
+}
 
 func (a *app) printJSON(v any) error {
 	b, err := jsonLine(v)

@@ -1,9 +1,8 @@
-// Package cli is `zdx-go monitor`, a read-only terminal dashboard for ZDX: services,
+// Package cli is `zdx-go monitor`, a terminal dashboard for ZDX: services,
 // active agents, threads and transcripts, jobs, usage, logs, background
 // processes, and config. It reads the engine socket's views (or, while the
 // socket does not answer, the same views built from files on disk) and a few
-// read-only CLI JSON commands; it never starts a bot, an engine, or a
-// service.
+// read-only CLI JSON commands. It never controls launchd services.
 package cli
 
 import (
@@ -26,11 +25,11 @@ import (
 
 const usage = `Usage: zdx-go monitor [--root DIR] [--zdx-home DIR] [--zdx PATH] [--zdx-version V] [--cli-fallback]
 
-Read-only ZDX dashboard (Bubble Tea).
+ZDX dashboard (Bubble Tea). Services: e starts or stops Eval after confirmation.
 
   --root DIR       project root for CLI calls (default: current directory)
   --zdx-home DIR   ZDX home to read (default: $ZDX_HOME, else ~/.zdx)
-  --zdx PATH       zdx binary for read-only CLI JSON (default: $ZDX_BIN, else zdx on PATH)
+  --zdx PATH       zdx binary for CLI calls and Eval (default: $ZDX_BIN, else zdx on PATH)
   --zdx-version V  zdx version for provider requests (default: the version this
                    binary was built with; a plain go build or go run has none)
   --cli-fallback   no effect: while the engine service does not answer, views

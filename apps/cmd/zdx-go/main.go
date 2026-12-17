@@ -6,12 +6,12 @@
 // Usage: zdx-go <command> ARGS
 //
 //	gateway  the Telegram bot and Mini App server (`zdx bot`, the bot service)
-//	monitor  the read-only dashboard (`zdx monitor`)
+//	monitor  the dashboard (`zdx monitor`)
 //	tui      the interactive chat (bare `zdx` on a terminal)
 //	quota    live subscription quotas (`zdx quota`)
 //	jobs     the jobs program (`zdx jobs`, and the scheduler service)
 //	git      the Git views as JSON (`zdx git`)
-//	service  the launchd lifecycle of the services (`zdx service`)
+//	service  the launchd services and on-demand Eval (`zdx service`)
 //	media    local image work Rust asks for (JSON on stdin; run by zdx)
 //	telegram outbound Telegram sends Rust asks for (JSON on stdin; run by zdx)
 //	auth     provider login and logout (`zdx login`, `zdx logout`), and the
@@ -44,12 +44,12 @@ import (
 const usage = `usage: zdx-go <command> ARGS
 
   gateway  the Telegram bot and Mini App server (zdx bot, the bot service)
-  monitor  the read-only dashboard (zdx monitor)
+  monitor  the dashboard (zdx monitor)
   tui      the interactive chat (bare zdx on a terminal)
   quota    live subscription quotas (zdx quota)
   jobs     the jobs program (zdx jobs, and the scheduler service)
   git      the Git views as JSON (zdx git)
-  service  the launchd lifecycle of the services (zdx service)
+  service  the launchd services and on-demand Eval (zdx service)
   media    local image work Rust asks for (JSON on stdin; run by zdx)
   telegram outbound Telegram sends Rust asks for (JSON on stdin; run by zdx)
   auth     provider login and logout (zdx login, zdx logout), and the

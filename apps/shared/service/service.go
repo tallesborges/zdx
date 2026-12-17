@@ -11,7 +11,10 @@
 // each service writes itself. Liveness never trusts `kill(pid, 0)` alone: a
 // zombie passes it (see Alive).
 //
-// The Rust side keeps read-only views of the same files
+// Eval is separate: an on-demand process controlled over its own Unix
+// socket. It is never installed, supervised, or included in All.
+//
+// The Rust side keeps read-only views of the same launchd files
 // (`zdx_engine::service::state`, `installed_launch`): the formats here are
 // shared with it and must not change without it.
 package service

@@ -1,21 +1,115 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/tallesborges/zdx/apps/monitor/internal/data"
 	"github.com/tallesborges/zdx/apps/monitor/internal/source"
 	"github.com/tallesborges/zdx/apps/monitor/internal/wire"
+	"github.com/tallesborges/zdx/apps/shared/service"
 )
+
+type evalController interface {
+	ControlEval(context.Context, service.EvalState) (service.EvalState, error)
+}
+
+type evalControl struct {
+	confirm *service.EvalState
+	pending string
+	notice  string
+}
+
+type evalResult struct {
+	state service.EvalState
+	err   error
+}
+
+func (m *Model) servicesKey(key string) {
+	if m.services == nil || m.eval.confirm != nil {
+		return
+	}
+	ids := serviceIDs(m.services.Services)
+	if key == "e" {
+		m.svcList.selected = len(ids) - 1
+		key = "enter"
+	}
+	m.svcList.key(key, len(ids), m.svcList.pageSize())
+	m.svcList.remember(ids)
+	if key != "enter" || m.svcList.id != "eval" || m.eval.pending != "" {
+		return
+	}
+	seen := m.services.Eval
+	m.eval.notice = ""
+	if m.fetch[keyServices].err != nil || seen.Action() == "" {
+		return
+	}
+	m.eval.confirm = &seen
+}
+
+func (m *Model) confirmEval(key string) tea.Cmd {
+	switch key {
+	case "esc", "n", "q":
+		m.eval.confirm = nil
+	case "y":
+		seen := *m.eval.confirm
+		m.eval.confirm = nil
+		backend, ok := m.backend.(evalController)
+		if !ok || m.fetch[keyServices].err != nil {
+			m.eval.notice = "Eval controls unavailable. Refresh and try again."
+			return nil
+		}
+		m.eval.pending = seen.Action()
+		ctx := m.ctx
+		return func() tea.Msg {
+			state, err := backend.ControlEval(ctx, seen)
+			return evalResult{state, err}
+		}
+	}
+	return nil
+}
+
+func (m *Model) applyEval(msg evalResult) tea.Cmd {
+	m.eval.pending = ""
+	if msg.err != nil {
+		m.eval.notice = oneLine(msg.err.Error())
+	} else if m.services != nil {
+		m.services.Eval = msg.state
+	}
+	m.invalidate(keyServices)
+	return m.refresh(m.now())
+}
+
+func (m *Model) evalLine() string {
+	switch {
+	case m.eval.confirm != nil:
+		if m.eval.confirm.Action() == "start" {
+			return warn.Render("Start Eval and open the browser?  y yes · esc cancel")
+		}
+		return warn.Render("Stop Eval and close its session?  y yes · esc cancel")
+	case m.eval.pending == "start":
+		return dim.Render("Starting Eval…")
+	case m.eval.pending == "stop":
+		return dim.Render("Stopping Eval…")
+	case m.eval.notice != "":
+		return warn.Render(m.eval.notice)
+	case m.services.Eval.Status != "stopped":
+		return m.services.Eval.Message()
+	default:
+		return dim.Render("Eval runs on demand and stays open after Monitor exits.")
+	}
+}
 
 func serviceIDs(s []data.ServiceState) []string {
 	ids := make([]string, len(s))
 	for i, v := range s {
 		ids[i] = v.Service
 	}
-	return ids
+	return append(ids, "eval")
 }
 
 func backgroundIDs(p []data.BackgroundProcess) []string {
@@ -40,7 +134,7 @@ func serviceState(s data.ServiceState) (cell, cell) {
 func serviceAlarm(s data.ServiceState) bool { return s.Installed && s.Status != "running" }
 
 func (m *Model) renderServices(width, h int) []string {
-	out := []string{sectionTitle("Services", "launchd · read only")}
+	out := []string{sectionTitle("Services", "launchd · Eval on demand")}
 	if m.services == nil {
 		out = append(out, m.pending(keyServices, "services")...)
 	} else {
@@ -68,7 +162,20 @@ func (m *Model) renderServices(width, h int) []string {
 			}
 			tb.rows = append(tb.rows, []cell{mark, c(s.Service), state, pid, up, installed, cs(s.Label, dim)})
 		}
+		e := m.services.Eval
+		mark, state := serviceState(data.ServiceState{Status: e.Status})
+		pid, up := cs("—", dim), cs("—", dim)
+		if e.Status == "running" {
+			pid, up = c(fmt.Sprint(e.PID)), c(span(time.Duration(e.UptimeSecs)*time.Second))
+			if e.Busy {
+				state = cs("busy", warn)
+			}
+		} else if e.Status != "stopped" {
+			state = cs("unknown", warn)
+		}
+		tb.rows = append(tb.rows, []cell{mark, c("eval"), state, pid, up, cs("on demand", dim), cs("—", dim)})
 		out = append(out, tb.render(width, len(tb.rows)+1, &m.svcList)...)
+		out = append(out, "  "+m.evalLine())
 		if q := strings.TrimSpace(string(m.services.QueuedRestart)); q != "" && q != "null" {
 			out = append(out, "  "+warn.Render("Restart queued: ")+dim.Render(oneLine(q)))
 		}

@@ -360,8 +360,8 @@ enum Commands {
         #[command(subcommand)]
         command: BgCommands,
     },
-    /// Manage the long-lived `bot`, `scheduler`, and `engine` services under
-    /// launchd (macOS). Runs `zdx-go service`; `zdx service --help` lists
+    /// Manage on-demand Eval and the `bot`, `scheduler`, and `engine` services
+    /// under launchd (macOS). Runs `zdx-go service`; `zdx service --help` lists
     /// its commands and flags
     #[command(disable_help_flag = true)]
     Service {
@@ -512,7 +512,7 @@ enum Commands {
     #[command(name = "eval-prepare", hide = true)]
     EvalPrepare,
 
-    /// Read-only dashboard: agents, threads, services, jobs, usage, logs,
+    /// Dashboard: agents, threads, services (including Eval), jobs, usage, logs,
     /// config (starts the Go monitor, `zdx-go monitor`)
     Monitor {
         /// Extra arguments for `zdx-go monitor --root ROOT` (after `--`), for

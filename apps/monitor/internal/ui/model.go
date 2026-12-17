@@ -69,6 +69,7 @@ type Model struct {
 	config     configTab
 	configGen  uint64
 	svcList    listState
+	eval       evalControl
 
 	transcript *transcriptState
 }
@@ -109,6 +110,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.refresh(m.now()), tick())
 	case resultMsg:
 		return m, m.applyResult(msg)
+	case evalResult:
+		return m, m.applyEval(msg)
 	case configPickerMsg:
 		m.applyConfigPicker(msg)
 		return m, nil
@@ -159,6 +162,10 @@ func (m *Model) applyResult(r resultMsg) tea.Cmd {
 		m.status = v
 	case data.ServiceStatus:
 		transcript.CleanAll(&v)
+		if seen := m.eval.confirm; seen != nil && (!seen.SameInstance(v.Eval) || seen.Action() != v.Eval.Action()) {
+			m.eval.confirm = nil
+			m.eval.notice = "Eval changed. Review its status before confirming again."
+		}
 		m.services = &v
 		m.svcList.sync(serviceIDs(v.Services))
 	case data.Snapshot:
@@ -266,6 +273,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
 	if key == "ctrl+c" {
 		return m.quit()
+	}
+	if m.tab == tabServices && m.eval.confirm != nil {
+		return m.confirmEval(key)
 	}
 	if m.logs.editing {
 		return m.logs.editKey(msg)
@@ -384,14 +394,7 @@ func (m *Model) tabKey(key string) tea.Cmd {
 		m.syncThreadContext(false)
 		return m.refresh(m.now())
 	case tabServices:
-		n := 0
-		if m.services != nil {
-			n = len(m.services.Services)
-		}
-		m.svcList.key(key, n, m.svcList.pageSize())
-		if m.services != nil {
-			m.svcList.remember(serviceIDs(m.services.Services))
-		}
+		m.servicesKey(key)
 	case tabJobs:
 		return m.jobsKey(key)
 	case tabUsage:

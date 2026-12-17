@@ -267,11 +267,14 @@ export function createServer(options: ServerOptions) {
     return null;
   }
 
+  let closing = false;
+  let writes = 0;
   const listener = Bun.serve({
     development: false,
     hostname: "127.0.0.1",
     port: options.port,
     async fetch(req: Request, server): Promise<Response> {
+      if (closing) return textResponse("Eval is stopping.", 503);
       const url = new URL(req.url);
       const pathname = url.pathname;
 
@@ -283,9 +286,11 @@ export function createServer(options: ServerOptions) {
         bootstrap = undefined;
         return jsonResponse({ token });
       }
-      if (!(await ready)) return textResponse("Private store recovery failed. Stop Eval and check permissions.", 503);
-
+      // Include the gap between accepting a submission and registering its runs.
+      const mutation = MUTATING.has(req.method);
+      if (mutation) writes++;
       try {
+        if (!(await ready)) return textResponse("Private store recovery failed. Stop Eval and check permissions.", 503);
         const routed = await newRoutes(req, pathname);
         if (routed) return routed;
         if (pathname === "/api/preferences" && req.method === "GET") {
@@ -615,13 +620,18 @@ export function createServer(options: ServerOptions) {
         return textResponse("Not found", 404);
       } catch {
         return textResponse("Cannot complete this local request.", 500);
+      } finally {
+        if (mutation) writes--;
       }
     },
   });
   return {
     port: listener.port,
     ready,
+    get busy() { return writes > 0 || experiments.busy || judge.busy; },
+    get authenticated() { return !bootstrap; },
     async stop(force = true) {
+      closing = true;
       await Promise.all([listener.stop(force), experiments.stop(), judge.stop(), ready]);
     },
   };

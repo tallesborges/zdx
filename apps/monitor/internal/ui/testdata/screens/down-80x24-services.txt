@@ -1,10 +1,12 @@
  1 Agents  2 Threads  3 Svcs !  4 Config  5 Usage  6 Jobs  7 Procs  8 Logs
 
- Services  launchd · read only
+ Services  launchd · Eval on demand
      SERVICE    STATUS     PID  UPTIME  LAUNCHD
 ▌ ●  bot        running  48190  3h 14m  installed
   ○  scheduler  stopped      —       —  not installed
   ●  engine     stopped      —       —  installed
+  ●  eval       running  48194      2m  on demand
+  Eval running (pid 48194)
 
 ── Engine work ─────────────────────────────────────────────────────────────────
   Live status unavailable: engine service is not running (no listener at /Users…
@@ -19,6 +21,4 @@
 
 
 
-
-
- q quit  1-8 tabs                      updated 0s ago · ○ disconnected · ? help
+ e stop Eval  q quit  1-8 tabs         updated 0s ago · ○ disconnected · ? help

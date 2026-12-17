@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 
 	"github.com/tallesborges/zdx/apps/shared/quota"
+	"github.com/tallesborges/zdx/apps/shared/service"
 	"github.com/tallesborges/zdx/apps/shared/transcript"
 )
 
@@ -356,10 +357,11 @@ type SettingSource struct {
 	Path  *string `json:"path"`
 }
 
-// ServiceStatus is `zdx service status --json`.
+// ServiceStatus pairs the launchd report with the on-demand Eval status.
 type ServiceStatus struct {
-	Services      []ServiceState  `json:"services"`
-	QueuedRestart json.RawMessage `json:"queued_restart"`
+	Services      []ServiceState    `json:"services"`
+	QueuedRestart json.RawMessage   `json:"queued_restart"`
+	Eval          service.EvalState `json:"-"`
 }
 
 // ServiceState is one launchd service.

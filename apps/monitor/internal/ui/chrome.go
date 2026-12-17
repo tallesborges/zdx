@@ -353,6 +353,19 @@ func (m *Model) hints(width int) string {
 	switch m.tab {
 	case tabAgents:
 		tabHints = []string{"↵", "transcript"}
+	case tabServices:
+		if m.eval.confirm != nil {
+			return hintFit(width, "y", "confirm", "esc", "cancel")
+		}
+		if m.services != nil && m.eval.pending == "" && m.fetch[keyServices].err == nil {
+			if action := m.services.Eval.Action(); action != "" {
+				key := "e"
+				if m.svcList.id == "eval" {
+					key = "↵"
+				}
+				tabHints = []string{key, action + " Eval"}
+			}
+		}
 	case tabThreads:
 		other := "workers"
 		if m.threads.kind == "workers" {
@@ -428,7 +441,7 @@ func (m *Model) hints(width int) string {
 func (m *Model) helpLines() []string {
 	key := func(k, what string) string { return "    " + keyStyle.Render(pad(k, 24)) + what }
 	out := []string{
-		" " + title.Render("zdx monitor") + dim.Render(" · read-only dashboard"),
+		" " + title.Render("zdx monitor") + dim.Render(" · dashboard"),
 		"",
 		"  " + bold.Render("Everywhere"),
 		key("1-8  tab  ← →", "switch tabs"),
@@ -442,6 +455,7 @@ func (m *Model) helpLines() []string {
 		"  " + bold.Render("Tabs"),
 		key("Agents  ↵", "open the selected run's transcript"),
 		key("Threads  ↵  t", "open transcript · all threads or workers only"),
+		key("Services  e  ↵", "start or stop Eval (↵ on its row) · y confirms · esc cancels"),
 		key("Config  ↵ x n N /", "edit · reset · next/previous override (● rows) · switch workspace; opens on global"),
 		key("Config modes  a e l d", "add a mode · description · alternatives (ordered) · delete one mode (warns if used)"),
 		key("Config modes  ↵ x", "pick the mode's primary · x resets the whole list in this file"),
@@ -499,8 +513,8 @@ func (m *Model) helpLines() []string {
 		"    "+dim.Render("row shows that newer reading."),
 		"    "+dim.Render("Services: read as `zdx service status --json` reads them. Jobs: `zdx jobs list --scheduler --json`;"),
 		"    "+dim.Render("Logs from $ZDX_HOME/logs. Quotas from oauth.json and each provider. Writes only on confirm:"),
-		"    "+dim.Render("Config edits (`zdx config set-setting`) and Jobs R (`zdx jobs run`, detached)."),
-		"    "+dim.Render("Not here yet: service start/stop/restart, bg kill, job model edit (use the zdx CLI),"),
+		"    "+dim.Render("Eval on demand (`zdx service status eval`), Config edits and Jobs R (`zdx jobs run`, detached)."),
+		"    "+dim.Render("Not here yet: launchd controls, bg kill, job model edit (use the zdx CLI),"),
 		"    "+dim.Render("full thread browse and filters."),
 	)
 	return out
