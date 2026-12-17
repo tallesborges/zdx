@@ -218,12 +218,12 @@ type RunUsage struct {
 	Tokens  uint64  `json:"tokens"`
 }
 
-// UsageCounts are request and token counts. UncachedTokens leaves out
-// cache reads.
+// UsageCounts are request and token counts for the daily chart.
 type UsageCounts struct {
-	Requests       uint64 `json:"requests"`
-	Tokens         uint64 `json:"tokens"`
-	UncachedTokens uint64 `json:"uncached_tokens"`
+	Requests         uint64 `json:"requests"`
+	Tokens           uint64 `json:"tokens"`
+	FreshInputTokens uint64 `json:"fresh_input_tokens"`
+	OutputTokens     uint64 `json:"output_tokens"`
 }
 
 // DailyUsage is one UTC day's usage; Day counts days since the Unix epoch.

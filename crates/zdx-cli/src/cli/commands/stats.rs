@@ -34,7 +34,7 @@ fn print_report(report: &UsageReport) {
     );
     println!();
 
-    if stats.threads_scanned == 0 || stats.totals.requests == 0 {
+    if stats.threads_scanned == 0 || stats.totals.tokens() == 0 {
         println!("No usage found in {} thread(s).", stats.threads_scanned);
         print_warnings(stats);
         return;

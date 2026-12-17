@@ -152,11 +152,11 @@
     const parts: string[] = [];
     if (metric !== "requests") parts.push(`${shortCount(c.requests)} req`);
     if (metric !== "tokens") parts.push(`${shortCount(c.tokens)} tokens`);
-    if (metric !== "uncached") parts.push(`${shortCount(c.uncached_tokens)} no cache`);
+    if (metric !== "fresh") parts.push(`${shortCount(c.fresh_input_tokens)} fresh input`);
     return parts.join(" · ");
   }
 
-  let unit = $derived(metric === "requests" ? "requests" : metric === "uncached" ? "uncached tokens" : "tokens");
+  let unit = $derived(metric === "requests" ? "requests" : metric === "fresh" ? "fresh input tokens" : "tokens");
 
   // The change pill: no arrow when it rounds to zero, and words for screen readers.
   let delta = $derived.by(() => {
@@ -252,7 +252,10 @@
         {/each}
       </div>
 
-      {#if total > 0}
+      {#if metric === "fresh"}
+        <p class="m-0 text-xs text-muted-foreground">Includes cache writes. Excludes cache reads and generated output.</p>
+      {/if}
+      {#if span.all.tokens > 0}
         <UsageDayChart {daily} {metric} {groups} {selected} onselect={(d) => (picked = d)} />
 
         {#if groups.length}
@@ -316,6 +319,9 @@
                 </button>
               {/each}
             </div>
+            {#if metric === "fresh"}
+              <div class="mt-1.5 text-xs tabular-nums">Generated output: {shortCount(focus.output_tokens)} tokens</div>
+            {/if}
             {#if focusCompare}
               <div class="mt-1.5 text-xs text-muted-foreground tabular-nums">{focusCompare}</div>
             {/if}

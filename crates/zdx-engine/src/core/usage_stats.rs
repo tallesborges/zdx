@@ -5,7 +5,7 @@
 //! This is the data source for `zdx stats` and the monitor Usage tab.
 //!
 //! To stay fast at thousands of threads, results are backed by a derived,
-//! disposable `SQLite` cache (`$ZDX_HOME/cache/usage-v3.sqlite`) that stores each
+//! disposable `SQLite` cache (`$ZDX_HOME/cache/usage-v4.sqlite`) that stores each
 //! thread's partial aggregate keyed by `(thread_id, mtime, size)`; only
 //! changed or new threads are re-scanned on each run. JSONL stays canonical —
 //! the cache is rebuilt transparently if missing or corrupt, and the
@@ -41,7 +41,7 @@ pub struct UsageRow {
     pub provider: String,
     /// Bare model id. `None` for provider-level rows.
     pub model: Option<String>,
-    /// Number of usage events attributed to this row.
+    /// Number of recorded prompts, excluding output-only stream fragments.
     pub requests: u64,
     pub input: u64,
     pub output: u64,
@@ -95,19 +95,28 @@ pub struct UsageCounts {
     pub tokens: u64,
     /// Tokens without cache reads: input, output, and cache writes.
     pub uncached_tokens: u64,
+    pub fresh_input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 impl UsageCounts {
-    fn add_bucket(&mut self, bucket: &RawBucket) {
-        self.requests += bucket.requests;
-        self.tokens += bucket.tokens();
-        self.uncached_tokens += bucket.input + bucket.output + bucket.cache_write;
+    fn from_bucket(bucket: &RawBucket) -> Self {
+        let fresh_input_tokens = bucket.input + bucket.cache_write;
+        Self {
+            requests: bucket.requests,
+            tokens: bucket.tokens(),
+            uncached_tokens: fresh_input_tokens + bucket.output,
+            fresh_input_tokens,
+            output_tokens: bucket.output,
+        }
     }
 
     fn add(&mut self, other: &UsageCounts) {
         self.requests += other.requests;
         self.tokens += other.tokens;
         self.uncached_tokens += other.uncached_tokens;
+        self.fresh_input_tokens += other.fresh_input_tokens;
+        self.output_tokens += other.output_tokens;
     }
 }
 
@@ -175,7 +184,9 @@ impl RawBucket {
         cache_write: u64,
         estimated: bool,
     ) {
-        self.requests += 1;
+        // One prompt starts a request. Output tails keep their own UTC day
+        // and attribution, but do not start another request, even after midnight.
+        self.requests += u64::from(input > 0 || cache_read > 0 || cache_write > 0);
         self.input += input;
         self.output += output;
         self.cache_read += cache_read;
@@ -638,9 +649,7 @@ fn day_rows(
     day_buckets: &BTreeMap<(String, String, i32), RawBucket>,
 ) -> impl Iterator<Item = (i32, String, UsageCounts)> + '_ {
     day_buckets.iter().map(|((provider, _, day), bucket)| {
-        let mut counts = UsageCounts::default();
-        counts.add_bucket(bucket);
-        (*day, provider.clone(), counts)
+        (*day, provider.clone(), UsageCounts::from_bucket(bucket))
     })
 }
 
@@ -732,7 +741,7 @@ fn mtime_nanos(modified: Option<SystemTime>) -> i64 {
 
 /// Bumped when the cache table layout or row meaning changes; a mismatch drops
 /// and rebuilds the per-thread tables.
-const CACHE_SCHEMA_VERSION: &str = "3";
+const CACHE_SCHEMA_VERSION: &str = "4";
 
 const CREATE_META_SQL: &str =
     "CREATE TABLE IF NOT EXISTS cache_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
@@ -758,11 +767,11 @@ CREATE TABLE IF NOT EXISTS thread_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_thread_usage_day ON thread_usage(day);";
 
-/// A new file name (not only a schema bump) for the default-model-free layout:
-/// builds that still write `usage.sqlite` wipe it whenever their default model
-/// or schema differs, and would keep wiping a shared file.
+/// Older runners would keep invalidating a shared file on schema mismatch.
 fn cache_path() -> PathBuf {
-    paths::zdx_home().join("cache").join("usage-v3.sqlite")
+    paths::zdx_home()
+        .join("cache")
+        .join(format!("usage-v{CACHE_SCHEMA_VERSION}.sqlite"))
 }
 
 /// Opens the cache, recreating the file once only if it is genuinely
@@ -1094,19 +1103,21 @@ fn load_daily_rows(
     min_day: Option<i32>,
 ) -> Result<Vec<(i32, String, UsageCounts)>> {
     let mut stmt = conn.prepare(
-        "SELECT day, provider, SUM(requests), SUM(input + output + cache_read + cache_write), \
-         SUM(input + output + cache_write) \
+        "SELECT day, provider, SUM(requests), SUM(input), SUM(output), SUM(cache_read), SUM(cache_write) \
          FROM thread_usage WHERE day >= ?1 AND day > ?2 GROUP BY day, provider",
     )?;
     let rows = stmt.query_map([min_day.unwrap_or(i32::MIN), UNKNOWN_DAY], |r| {
         Ok((
             r.get::<_, i32>(0)?,
             r.get::<_, String>(1)?,
-            UsageCounts {
+            UsageCounts::from_bucket(&RawBucket {
                 requests: u64_from(r.get::<_, i64>(2)?),
-                tokens: u64_from(r.get::<_, i64>(3)?),
-                uncached_tokens: u64_from(r.get::<_, i64>(4)?),
-            },
+                input: u64_from(r.get::<_, i64>(3)?),
+                output: u64_from(r.get::<_, i64>(4)?),
+                cache_read: u64_from(r.get::<_, i64>(5)?),
+                cache_write: u64_from(r.get::<_, i64>(6)?),
+                estimated: false,
+            }),
         ))
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1543,6 +1554,94 @@ mod tests {
     }
 
     #[test]
+    fn usage_counts_prompts_not_stream_fragments_after_cache_upgrade() {
+        let _home = crate::test_support::temp_zdx_home();
+        let threads = tempfile::tempdir().unwrap();
+        let cache = cache_path();
+        let today = ts_days_ago(0);
+        let claude = |input, output, read, write| {
+            serde_json::json!({
+                "type": "usage", "provider": "claude-cli", "model": "model-a", "ts": today,
+                "input_tokens": input, "output_tokens": output,
+                "cache_read_tokens": read, "cache_write_tokens": write,
+            })
+            .to_string()
+        };
+        write_thread(
+            threads.path(),
+            "split",
+            &[
+                claude(2, 1, 100, 10),
+                claude(0, 9, 0, 0),
+                claude(0, 0, 0, 0),
+                claude(0, 4, 110, 0),
+                claude(0, 2, 0, 0),
+                claude(0, 3, 0, 40),
+                usage_line_at(20, 7, Some("model-b"), Some("openai-codex"), &today),
+            ],
+        );
+        let since = Some(today_utc());
+        let load = || aggregate_cached(threads.path(), &cache, None, since, true).unwrap();
+        load();
+        {
+            let conn = open_cache(&cache).unwrap();
+            conn.execute(
+                "UPDATE thread_usage SET requests = 6 WHERE provider = 'claude-cli'",
+                [],
+            )
+            .unwrap();
+            write_meta(&conn, "schema_version", "3").unwrap();
+        }
+        let (scan, _) = aggregate_scan_all(threads.path(), None, since, true).unwrap();
+        for (stats, rows) in [load(), load()] {
+            assert_eq!(stats.daily, scan.daily);
+            assert_eq!(stats.totals.requests, 4);
+            assert_eq!(stats.totals.tokens(), 308);
+            assert_eq!(stats.totals.subscription_tokens, 308);
+            assert_eq!(rows.iter().map(|row| row.requests).sum::<u64>(), 4);
+            let day = &stats.daily[0];
+            assert_eq!(day.counts.fresh_input_tokens, 72);
+            assert_eq!(day.counts.output_tokens, 26);
+            assert_eq!(day.counts.uncached_tokens, 98);
+            assert_eq!(day.by_provider[0].counts.requests, 3);
+            assert_eq!(day.by_provider[0].counts.fresh_input_tokens, 52);
+            assert_eq!(day.by_provider[1].counts.requests, 1);
+            assert_eq!(day.by_provider[1].counts.fresh_input_tokens, 20);
+        }
+    }
+
+    #[test]
+    fn usage_output_after_midnight_keeps_its_day_and_cost_without_a_new_request() {
+        let _home = crate::test_support::temp_zdx_home();
+        let threads = tempfile::tempdir().unwrap();
+        let event = |input, output, ts| {
+            usage_line_at(
+                input,
+                output,
+                Some("claude-opus-5-5"),
+                Some("anthropic"),
+                ts,
+            )
+        };
+        write_thread(
+            threads.path(),
+            "split",
+            &[
+                event(100, 1, "2026-01-01T23:59:59Z"),
+                event(0, 9, "2026-01-02T00:00:01Z"),
+            ],
+        );
+        let stats = thread_usage_stats_at(threads.path(), "split", "").unwrap();
+        assert_eq!(stats.daily[0].counts.requests, 1);
+        assert_eq!(stats.daily[1].counts.requests, 0);
+        assert_eq!(stats.daily[1].counts.output_tokens, 9);
+        assert_eq!(stats.totals.output, 10);
+        let model = ModelOption::find_by_provider_and_id("anthropic", "claude-opus-5-5").unwrap();
+        let expected = model.pricing.cost(100, 10, 0, 0);
+        assert!((stats.totals.billed_usd - expected).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn cache_rebuilds_when_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let threads = dir.path().join("threads");
@@ -1806,6 +1905,8 @@ mod tests {
             requests,
             tokens,
             uncached_tokens,
+            fresh_input_tokens: uncached_tokens,
+            output_tokens: 0,
         };
         let rows = vec![
             (100, "openai-codex".to_string(), counts(1, 10, 4)),
@@ -1895,6 +1996,8 @@ mod tests {
         assert_eq!(today.counts.requests, 2);
         assert_eq!(today.counts.tokens, 121);
         assert_eq!(today.counts.uncached_tokens, 21);
+        assert_eq!(today.counts.fresh_input_tokens, 14);
+        assert_eq!(today.counts.output_tokens, 7);
         // The unattributed event goes to the caller's default provider.
         assert_eq!(
             today
@@ -1910,7 +2013,9 @@ mod tests {
             Some(UsageCounts {
                 requests: 1,
                 tokens: 50,
-                uncached_tokens: 50
+                uncached_tokens: 50,
+                fresh_input_tokens: 50,
+                output_tokens: 0,
             })
         );
     }

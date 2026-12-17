@@ -16,7 +16,7 @@
     Config modes  a e l d   add a mode · description · alternatives (ordered) · delete one mode (warns if used)
     Config modes  ↵ x       pick the mode's primary · x resets the whole list in this file
     Usage  Q  [ ]           fetch quotas now · token window 1/7/30/90/365 days
-    Usage  m  p             daily chart: tokens, tokens without cache reads, or requests · split by provider
+    Usage  m  p             daily chart: tokens, fresh input (includes cache writes), or requests · split by provider
     Jobs  ↵ R t             run history · run now (asks first) · last run's thread
     Job runs  ↵ R esc       open the run's thread · run now · back to the jobs
     Logs  ↵ l / esc [ ] G   open entry · level · filter text · clear · older/newer day · follow
