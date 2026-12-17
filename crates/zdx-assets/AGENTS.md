@@ -26,6 +26,7 @@ Scope: embedded asset content (prompts, instruction layers, default TOMLs, bundl
 - `bundled_skills/html-artifacts/`: `html-artifact-specialist` auto-loads `SKILL.md`. `src/lib.rs` includes `references/diagrams.md` directly in the specialist prompt. The specialist reads `references/charts.md` only for charts and numerical displays.
 - `bundled_commands/*.md`: built-in bundled custom slash commands; `build.rs` embeds every file under this tree
 - `subagents/*.md`: built-in standalone subagent prompts (`explorer`, `oracle`, and the write-capable `html-artifact-specialist`, registered in `zdx-engine` `built_in_definitions`) plus the reserved persistent `orchestrator` profile (Telegram home base; cannot be overridden by user/project subagent files)
+- `SHARE_WORKER_SOURCE`: `apps/share/src/index.ts`, included from outside this crate so the Worker has one source; `zdx share setup` deploys it (passed in by `zdx-cli`)
 
 ## Conventions
 

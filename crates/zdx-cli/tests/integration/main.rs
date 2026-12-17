@@ -38,6 +38,7 @@ mod peer_orchestrators;
 mod quota;
 mod responses_usage;
 mod service;
+mod share_setup;
 mod stream_stall;
 mod subagent_continuation;
 #[cfg(unix)]

@@ -18,6 +18,7 @@ pub mod monitor;
 pub mod quota;
 pub mod secret;
 pub mod service;
+pub mod share;
 pub mod speak;
 pub mod stats;
 pub mod telegram;

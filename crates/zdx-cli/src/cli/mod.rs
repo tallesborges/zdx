@@ -506,6 +506,13 @@ enum Commands {
         args: Vec<OsString>,
     },
 
+    /// Public links for HTML artifacts, served from your own Cloudflare
+    /// account
+    Share {
+        #[command(subcommand)]
+        command: ShareCommands,
+    },
+
     /// Manage git worktrees
     Worktree {
         #[command(subcommand)]
@@ -1359,6 +1366,15 @@ enum WorktreeCommands {
     },
 }
 
+#[derive(clap::Subcommand)]
+enum ShareCommands {
+    /// Set up artifact sharing in your own Cloudflare account: a private R2
+    /// bucket, the share Worker, an admin token, and `[telegram.share]` in
+    /// the global config. Asks before it changes anything
+    #[command(after_long_help = commands::share::SETUP_AFTER_HELP)]
+    Setup(commands::share::SetupArgs),
+}
+
 /// Returns true when the command will start an alternate-screen Go program
 /// (the chat TUI, the monitor), so tracing stderr output must be suppressed
 /// to avoid painting over it. Keep this in sync with the dispatch paths
@@ -1423,6 +1439,14 @@ fn check_worker_exec_arg(cli: &Cli) -> Result<()> {
 }
 
 async fn dispatch(cli: Cli) -> Result<()> {
+    // Share setup reads and writes only the global config file, so a broken
+    // workspace layer does not block it.
+    if let Some(Commands::Share {
+        command: ShareCommands::Setup(args),
+    }) = cli.command
+    {
+        return commands::share::setup(args).await;
+    }
     // These commands read no merged config, so they run before it loads: an
     // unreadable, broken, or stalled config layer must not block repairing it,
     // the monitor, or the service state the monitor shows.
@@ -1915,6 +1939,9 @@ async fn dispatch_command(command: Commands, context: &DispatchContext<'_>) -> R
             let root = resolve_root(context.root, context.worktree_id)?;
             commands::secret::run(&root, args)
         }
+        Commands::Share {
+            command: ShareCommands::Setup(args),
+        } => commands::share::setup(args).await,
         Commands::Telegram { command } => dispatch_telegram(command, context).await,
         Commands::Helper { file, local } => commands::telegram::helper(&file, local).await,
         Commands::Views { file, local } => {

@@ -135,6 +135,15 @@ pub const HTML_ARTIFACT_SPECIALIST_SUBAGENT: &str = concat!(
 pub const ORCHESTRATOR_SUBAGENT: &str = include_str!("../subagents/orchestrator.md");
 
 // ---------------------------------------------------------------------------
+// Share Worker
+// ---------------------------------------------------------------------------
+
+/// The share Worker's source, `apps/share/src/index.ts`, unchanged:
+/// `zdx share setup` writes it next to a generated wrangler config and
+/// deploys it to the user's own Cloudflare account.
+pub const SHARE_WORKER_SOURCE: &str = include_str!("../../../apps/share/src/index.ts");
+
+// ---------------------------------------------------------------------------
 // Bundled skills (materialized into `$ZDX_HOME/bundled-skills` at runtime)
 // ---------------------------------------------------------------------------
 

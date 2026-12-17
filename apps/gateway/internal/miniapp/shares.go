@@ -397,7 +397,7 @@ func readSnapshot(path string) ([]byte, int) {
 }
 
 func shareNotSetUp(w http.ResponseWriter) {
-	writeText(w, http.StatusServiceUnavailable, "Sharing is not set up on this server. Add [telegram.share] to the bot's config (see apps/share/README.md).")
+	writeText(w, http.StatusServiceUnavailable, "Sharing is not set up on this server, or its [telegram.share] settings are not usable (the bot log says why). Run zdx share setup on the bot's machine, then restart the bot.")
 }
 
 // writeShare answers a link state. It holds a capability URL: never cached.

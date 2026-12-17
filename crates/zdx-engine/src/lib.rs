@@ -19,6 +19,7 @@ pub mod proc_liveness;
 pub mod prompts;
 pub mod providers;
 pub mod service;
+pub mod share_setup;
 pub mod skills;
 pub mod subagents;
 pub mod telegram;

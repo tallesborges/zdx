@@ -137,7 +137,7 @@ func TestShareRoutesNeedSharingSetUp(t *testing.T) {
 	ts, _ := shareFixture(t, nil, func(cfg *Config) { cfg.Shares = nil })
 	got := ts.get("/api/threads/telegram-1/artifacts/share?path=report.html")
 	expect(t, got, http.StatusServiceUnavailable, "")
-	if !strings.Contains(got.body, "[telegram.share]") {
+	if !strings.Contains(got.body, "zdx share setup") {
 		t.Fatalf("body %q", got.body)
 	}
 	for _, route := range []string{"create", "expiry", "revoke"} {

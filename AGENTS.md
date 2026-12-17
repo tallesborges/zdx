@@ -15,7 +15,7 @@ This monorepo now uses scoped `AGENTS.md` files per crate.
 - `crates/zdx-cli/AGENTS.md`: CLI routing/modes/commands map + CLI testing guidance
 - `crates/xtask/AGENTS.md`: maintainer task crate guidance
 - `apps/web/AGENTS.md`: Svelte Mini App frontend (design system + views, consumes the gateway's Mini App HTTP API)
-- `apps/share/AGENTS.md`: Cloudflare Worker for public share links of HTML artifacts (`share.zdx.dev`, private R2); the gateway manages links through its admin API
+- `apps/share/AGENTS.md`: Cloudflare Worker for public share links of HTML artifacts (private R2); the gateway manages links through its admin API. Users deploy it to their own Cloudflare account with `zdx share setup` (`crates/zdx-engine/src/share_setup/`); the maintainer's `share.zdx.dev` is deployed by hand
 - `apps/tui/AGENTS.md`: Go chat TUI `zdx-go tui` (every turn runs in the engine service over its socket)
 - `apps/monitor/AGENTS.md`: Go monitor `zdx-go monitor`: the read-only dashboard `zdx monitor` runs (reads the engine socket views and read-only CLI JSON)
 - `apps/gateway/AGENTS.md`: Go gateway `zdx-go gateway`: the Telegram bot and Mini App server (talks to Rust only through the engine socket and CLI)
