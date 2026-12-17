@@ -13,16 +13,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::ThinkingLevel;
 use crate::core::subagent::{ExecSubagentOptions, run_exec_subagent_with_cancel};
-use crate::zdx_context::build_zdx_context;
+use crate::helper_capabilities::build_helper_capabilities;
 
 /// Timeout for prompt-builder generation subagent (2 minutes).
 const PROMPT_BUILDER_TIMEOUT_SECS: u64 = 120;
 
 /// Builds the prompt-builder generation prompt by substituting the intent.
-fn build_prompt_builder_prompt(intent: &str, zdx_context: &str) -> String {
+fn build_prompt_builder_prompt(intent: &str, capabilities: &str) -> String {
     crate::assets::bundled()
         .prompt_builder_prompt_template
-        .replace("{{ZDX_CONTEXT}}", zdx_context)
+        .replace("{{CAPABILITIES}}", capabilities)
         .replace("{{INTENT}}", intent)
 }
 
@@ -41,7 +41,7 @@ pub async fn generate_prompt_builder(
     let trimmed = intent.trim();
     ensure!(!trimmed.is_empty(), "Prompt-builder intent cannot be empty");
 
-    let generation_prompt = build_prompt_builder_prompt(trimmed, &build_zdx_context(root));
+    let generation_prompt = build_prompt_builder_prompt(trimmed, &build_helper_capabilities(root));
 
     // Honor an optional `@thinking` suffix on the model spec, mirroring the
     // other helper subagents; default to Low when none is present.
@@ -84,7 +84,7 @@ mod tests {
         let prompt = build_prompt_builder_prompt(intent, "");
         assert!(prompt.contains(intent));
         assert!(!prompt.contains("{{INTENT}}"));
-        assert!(!prompt.contains("{{ZDX_CONTEXT}}"));
+        assert!(!prompt.contains("{{CAPABILITIES}}"));
     }
 
     #[test]
@@ -102,7 +102,7 @@ mod tests {
         let prompt = build_prompt_builder_prompt("anything", "");
         // The template must teach the iterative ZDX-style blocks (Rules,
         // loop line, termination contract, deliverables) and take subagent
-        // names from <zdx_context>. If any of these get accidentally stripped
+        // names from <capabilities>. If any of these get accidentally stripped
         // the prompt builder will collapse back to a generic prompt and lose
         // its house style — which is exactly what this test guards against.
         assert!(prompt.contains("Rules:"));
@@ -110,7 +110,7 @@ mod tests {
         assert!(prompt.contains("→"));
         assert!(prompt.contains("At the end, give me:"));
         assert!(prompt.contains("Oracle"));
-        assert!(prompt.contains("Name subagents and skills only when <zdx_context> lists them"));
+        assert!(prompt.contains("Name subagents and skills only when <capabilities> lists them"));
         assert!(!prompt.contains("**Task**"));
     }
 
@@ -126,9 +126,9 @@ mod tests {
     }
 
     #[test]
-    fn substitutes_zdx_context_placeholder() {
+    fn substitutes_capabilities_placeholder() {
         let prompt = build_prompt_builder_prompt("anything", "MY_CTX_MARKER");
         assert!(prompt.contains("MY_CTX_MARKER"));
-        assert!(!prompt.contains("{{ZDX_CONTEXT}}"));
+        assert!(!prompt.contains("{{CAPABILITIES}}"));
     }
 }

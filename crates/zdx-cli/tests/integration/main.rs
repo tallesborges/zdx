@@ -22,6 +22,7 @@ mod exec_subagent;
 mod exec_worker;
 mod git_go;
 mod github_copilot;
+mod helper_context;
 mod imagine;
 mod jobs_go;
 mod jobs_run;
