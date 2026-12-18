@@ -41,8 +41,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # ffmpeg (with libopus) lets the ask-media audio conversion test run
+      # instead of skipping.
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ffmpeg
 
       - name: Install toolchain (pinned)
         uses: dtolnay/rust-toolchain@stable
@@ -67,8 +69,10 @@ jobs:
       - name: Build
         run: cargo build -p zdx --locked
 
+      # --no-fail-fast runs every test binary, so one failure cannot hide
+      # another; the step still fails if any test fails.
       - name: Test
-        run: cargo test --workspace --lib --tests --bins --locked
+        run: cargo test --workspace --lib --tests --bins --locked --no-fail-fast
 
   go:
     name: Go module

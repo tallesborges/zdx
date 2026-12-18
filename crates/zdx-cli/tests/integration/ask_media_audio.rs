@@ -292,16 +292,10 @@ async fn new_custom_provider_and_model_work_from_config_only() {
 /// A format the custom provider does not list is converted to WAV first.
 #[tokio::test]
 async fn custom_provider_gets_unlisted_formats_as_wav() {
-    let server = MockServer::start().await;
-    let seen = mock_chat(&server).await;
-    let run = setup_with_config(
-        Some(ACME_OVERRIDE),
-        Some(&custom_provider_config(
-            &server,
-            "payload = \"base64-with-format\"\nformats = [\"wav\"]\n",
-        )),
-    );
-    let ogg = run.work.path().join("clip.ogg");
+    // The fixture needs ffmpeg with libopus. Make it before mounting the mock:
+    // a skip must not leave an unmet request expectation behind.
+    let media = TempDir::new().unwrap();
+    let ogg = media.path().join("clip.ogg");
     let made = std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -320,6 +314,16 @@ async fn custom_provider_gets_unlisted_formats_as_wav() {
         eprintln!("skipping: ffmpeg with libopus is not available");
         return;
     }
+
+    let server = MockServer::start().await;
+    let seen = mock_chat(&server).await;
+    let run = setup_with_config(
+        Some(ACME_OVERRIDE),
+        Some(&custom_provider_config(
+            &server,
+            "payload = \"base64-with-format\"\nformats = [\"wav\"]\n",
+        )),
+    );
 
     ask_custom(
         &run,

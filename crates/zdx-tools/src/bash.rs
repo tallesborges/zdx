@@ -2252,12 +2252,14 @@ mod handoff_tests {
         }
 
         // Blocks the walk indefinitely: grep opens the FIFO and waits on a
-        // writer that never comes.
+        // writer that never comes. GNU `grep -r` skips FIFOs it finds while
+        // recursing (BSD grep reads them), so the command passes
+        // `--devices=read` to make both open it.
         let fifo = std::ffi::CString::new(root.join("pipe.sock").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
 
         let input = json!({
-            "command":r#"grep -rn "FR-005" --include=* . 2>/dev/null | grep -v "/build/" | head -20"#,
+            "command":r#"grep -rn --devices=read "FR-005" --include=* . 2>/dev/null | grep -v "/build/" | head -20"#,
             "description": "test command"
         });
         let result = run(
